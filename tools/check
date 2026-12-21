@@ -91,6 +91,7 @@ src/session.rs
 src/storage.rs
 src/ui.rs
 tests/alert.rs
+tests/history.rs
 tests/profiles.txt
 tools/check
 tools/isolated
@@ -210,12 +211,18 @@ outcome::tests::late_response_cannot_reopen_operation
 """.split()
 
 APP_TESTS = """
+history_load_preserves_choices_and_keeps_ambiguous_records_separate
+history_load_preserves_order_hidden_keys_unknown_mute_and_unbounded_gain
+history_load_never_attests_a_unique_application_id_and_absent_means_empty
+history_load_rejects_incomplete_or_invalid_files_without_partial_replacement
 storage::tests::history_rejects_lossy_metadata_before_replacement
 session::tests::saves_coalesce_and_never_acknowledge_a_newer_revision
 domain::correction_tests::omitted_fields_require_actual_stereo_and_match_every_known_value
 domain::correction_tests::identity_and_next_playback_follow_raw_scope
 domain::correction_tests::removal_and_rebinding_same_serial_never_reauthorizes_live_click
 domain::correction_tests::reference_profiles_and_homonyms
+domain::correction_tests::notification_homonyms_keep_their_ids_even_without_a_target
+domain::correction_tests::unknown_or_role_only_stream_has_no_display_app
 domain::correction_tests::live_aba_and_notification_consent
 domain::correction_tests::forget_requires_fresh_inactivity
 ui::tests::notification_consent_expires_at_thirty_seconds

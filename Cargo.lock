@@ -1304,7 +1304,12 @@ dependencies = [
  "pipewire",
  "serde",
  "serde_json",
+ "volume-scout-core",
 ]
+
+[[package]]
+name = "volume-scout-core"
+version = "0.1.0"
 
 [[package]]
 name = "which"

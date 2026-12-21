@@ -19,6 +19,49 @@ const ENTRY_LIMIT: usize = 256;
 const STRING_LIMIT: usize = 512;
 const CHANNEL_LIMIT: usize = 64;
 
+/// A failed load leaves the catalog's previous history and choices intact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadHistoryError {
+    /// The existing reader could not obtain a complete, supported history.
+    IncompleteHistory,
+    /// The catalog rejected the complete translated history.
+    InvalidHistory(volume_scout_core::HistoryError),
+}
+
+/// Read visible history through the panel's existing bounded reader.
+///
+/// This never saves the file or supplies evidence that an application ID is
+/// distinct. Missing files supply an empty history; incomplete loads leave the
+/// catalog unchanged. No applications, preferences or playbacks are modified.
+pub fn load_history(
+    path: &Path,
+    catalog: &mut volume_scout_core::Catalog,
+) -> Result<(), LoadHistoryError> {
+    use volume_scout_core::{AppIdScope, HistoryEntry, HistoryKey};
+
+    let (_, history) = HistoryFile::at(Some(path.to_owned()));
+    if history.incomplete {
+        return Err(LoadHistoryError::IncompleteHistory);
+    }
+    let mut visible = Vec::with_capacity(history.known.len());
+    for entry in history.known {
+        let key = match entry.key {
+            Key::AppId(value) => HistoryKey::AppId(value, AppIdScope::SharedOrUnknown),
+            Key::AppName(value) => HistoryKey::AppName(value),
+            Key::SharedNotification => return Err(LoadHistoryError::IncompleteHistory),
+        };
+        visible.push(HistoryEntry {
+            key,
+            title: entry.title,
+            gain: entry.levels.gain,
+            mute: entry.levels.mute,
+        });
+    }
+    catalog
+        .replace_history(&visible)
+        .map_err(LoadHistoryError::InvalidHistory)
+}
+
 fn state_home() -> Option<PathBuf> {
     std::env::var_os("XDG_STATE_HOME")
         .filter(|s| !s.is_empty())

@@ -134,11 +134,18 @@ Remove the temporary export after inspection.
   Resolving versions alone does not verify the compiler flags.
 - `rust` fetches with `--locked`, builds with `--frozen` into an empty target,
   repeats with `--locked`, requires seven reference tests and six Rust
-  [operation tests](../rust-probe/src/outcome.rs) plus 39 application tests to pass,
+  [operation tests](../rust-probe/src/outcome.rs) plus 45 application tests to pass,
   denies Clippy warnings on all targets and checks the feature tree,
   duplicate dependencies and metadata. Duplicate versions are diagnostic.
   The root package and the standalone probe have independent lockfiles and
   disposable targets. The Cargo download cache can be reused.
+  Four of the application tests exercise the [JSON history adapter](../tests/history.rs)
+  with temporary files. They check visible order, hidden keys, numeric gain,
+  unknown mute, unchanged file contents and playback activity, empty history
+  on a missing file and no partial replacement on error. Skyrim keeps its
+  favorite status, requested gain of 0.8 and excluded launcher. A namesake
+  and ambiguous history stay separate. These tests need the root package's
+  GTK and PipeWire build dependencies but no display or audio session.
 - `panel` builds the root application and runs the [Rust GTK cases](#read-only-rust-panel)
   without loading a rule or clicking a correction button.
 - `correction` exercises the [manual Rust reset](#rust-manual-correction)

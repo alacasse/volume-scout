@@ -40,8 +40,8 @@ tools/check interrupted
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
 clean export before sharing results. Expect 15 Python tests, 53 Rust core
-tests, 19 configuration tests, 13 Rust probe tests and 39 Rust application tests. Each successful
-check after `list` ends with an `OK` line.
+tests, 19 configuration tests, 13 Rust probe tests and 45 Rust application
+tests. Each successful check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
 affected check incomplete. Keep isolation enabled when troubleshooting.
@@ -212,6 +212,19 @@ Keep the [public contract](docs/configuration.md) and the
 [tested example](docs/config.example.toml) in sync. Test through the public
 API with disposable paths. Keep file handling and TOML dependencies outside
 the catalog. Run `tools/check core` independently.
+
+### History file
+
+Use `volume_scout::load_history(path, &mut catalog)` to load the existing
+JSON file. Pass an explicit `&Path`. The [root adapter](src/storage.rs)
+reuses the panel reader and calls `Catalog::replace_history` once with
+the visible entries in file order. A missing file clears only history.
+On error the previous catalog stays intact. The adapter never writes the file.
+
+Keep JSON and file handling in the root package. It depends on `core/`
+and requires the panel SDK to build. Run `cargo test --locked --test history`
+for the [four file tests](tests/history.rs) and `tools/check rust` for the
+full application and probe checks. Use synthetic files in temporary directories.
 
 ### Panel and probe
 

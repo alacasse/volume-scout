@@ -49,6 +49,22 @@ settings. Only a complete playback snapshot changes known activity.
 A new application enters preferences when customized. History stays out
 of preferences and must be supplied again on restoration.
 
+The [root Rust package](../Cargo.toml) depends on the catalog for its
+[read-only history adapter](../src/storage.rs). The catalog itself uses
+only the Rust standard library. Neither panel calls `volume_scout::load_history`.
+Given an explicit path, the adapter uses `HistoryFile::at` to read the same
+bounded JSON format as the Rust panel. It passes the visible entries to
+`Catalog::replace_history` in their original order, after the reader has
+filtered forgotten keys. Each entry requires a finite, nonnegative numeric
+`volume`, which may exceed 1, and a boolean or null `mute`. Null means unknown.
+
+Every stored application ID gets `AppIdScope::SharedOrUnknown`. Even a
+single matching application in the catalog cannot establish that the ID
+belongs to it. Imported records therefore appear as `HistoryOnly` rows.
+A missing file supplies an empty history. An incomplete read or invalid
+record leaves the previous history intact. Loading never changes the file,
+applications, preferences or playback activity.
+
 <a id="read-only-rust-preview"></a>
 
 ## Rust preview

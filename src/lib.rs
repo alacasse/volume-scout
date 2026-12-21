@@ -7,4 +7,5 @@ mod local;
 pub mod session;
 mod storage;
 mod ui;
+pub use storage::{LoadHistoryError, load_history};
 pub use ui::run;
