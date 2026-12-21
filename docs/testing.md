@@ -7,6 +7,11 @@ is Fedora 45 x86_64 with Rust and Cargo 1.100.1, PipeWire 1.6.12,
 WirePlumber 0.5.19, GTK 4.24.2 and libadwaita 1.10.0. These are example
 versions. No minimum Rust version has been established.
 
+For `tools/check core` alone, use Python 3, a Rust 2024 toolchain with
+Cargo, rustfmt, Clippy and a linker, and an executable temporary filesystem.
+It runs offline without GTK, PipeWire, a crate cache or an audio session.
+The full set of checks also requires the following tools.
+
 - Provide Git for exports, Python 3, Bash, coreutils, Bubblewrap with
   unprivileged user, network, PID and mount namespaces, and an executable
   temporary filesystem. Use a compatible disposable VM if namespaces
@@ -29,6 +34,7 @@ versions. No minimum Rust version has been established.
 
 ```sh
 tools/check list
+tools/check core
 tools/check static
 tools/check rust
 tools/check panel
@@ -56,6 +62,7 @@ git ls-tree -r HEAD | awk '$1 != "100644" && $1 != "100755" {print; bad=1} END {
 mkdir "$out/src"
 git archive HEAD | tar -x -C "$out/src"
 cd "$out/src"
+tools/check core
 tools/check static
 tools/check rust
 tools/check panel
@@ -71,8 +78,26 @@ An older commit may lack the tools or reference files. Keep generated
 translations, previous binaries, local data and caches out of the export.
 Remove the temporary export after inspection.
 
+- `core` targets [core/Cargo.toml](../core/Cargo.toml) with its own lockfile
+  and an empty temporary target. It checks formatting, rejects declared
+  dependencies, builds and tests with `--frozen`, and denies Clippy warnings
+  on all targets. Six [catalog tests](../core/tests/catalog.rs), seven
+  [grouping tests](../core/tests/grouping.rs) and nine
+  [protection tests](../core/tests/protection.rs) must pass by name. The catalog
+  tests cover independent playbacks, shared profiles and matching labels,
+  favorites after closure, unknown activity and invalid references.
+  The grouping tests move and separate identities, check activity across
+  snapshots and verify each playback's source, measurements and restoration
+  scope. They check both favorite choices and reject stale selections even
+  after a member leaves and returns. The protection tests distinguish
+  requested gains from measurements and targets during suspension. They
+  cover gain validation, inactive checked applications, exclusions, edits
+  before resuming, both grouping choices and separation with the current
+  request. They reject stale previews and preference edits, including
+  round trips. All 22 tests use supplied data in memory. They cannot verify
+  recognition, persistence, rule loading or audio effects.
 - `static` reports tool and SDK versions, checks pkg-config flags and
-  libclang loading, runs rustfmt on both packages, checks the combined
+  libclang loading, runs rustfmt on the preview and probe, checks the combined
   Python and Rust message catalog and named parameters,
   validates a rendered launcher, runs nine reference tests and six
   interruption trace tests in Python with assertions enabled and checks

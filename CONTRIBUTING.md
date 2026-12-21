@@ -25,6 +25,7 @@ Nothing needs to be installed in your desktop audio session.
 
 ```sh
 tools/check list
+tools/check core
 tools/check static
 tools/check rust
 tools/check panel
@@ -37,9 +38,9 @@ tools/check interrupted
 
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
-clean export before sharing results. Expect 15 Python tests, 13 Rust probe
-tests and 39 Rust application tests. Each successful check after `list`
-ends with an `OK` line.
+clean export before sharing results. Expect 15 Python tests, 22 Rust core
+tests, 13 Rust probe tests and 39 Rust application tests. Each successful
+check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
 affected check incomplete. Keep isolation enabled when troubleshooting.
@@ -53,8 +54,49 @@ the observable change and the scenarios you ran in your pull request.
 Mention any skipped checks and update affected guides. Contributors using
 coding agents can also consult [AGENTS.md](AGENTS.md).
 
+### In-memory catalog
+
+For the standalone [library](core/src/lib.rs), run `tools/check list` and
+`tools/check core`. Exercise the public API in the [catalog](core/tests/catalog.rs),
+[grouping](core/tests/grouping.rs) and [protection](core/tests/protection.rs)
+tests. The library uses only the Rust standard library. It never connects
+to a panel or audio server, saves preferences or loads rules.
+
+Capture each application's `membership` when showing a choice. Changes to
+members, protection settings or global suspension invalidate that selection
+even if the old values return. Refresh the affected applications after an
+edit. On a stale selection, show the updated choices before trying again.
+Playback and favorite updates leave the selection valid.
+
+- Use `set_protection` to check an application and `set_custom_gain` to
+  choose a finite, nonnegative value or restore the default of 1 with
+  `None`. Each setting is independent. Use `set_inheritance` to exclude a
+  member or let it inherit again. Unchecking preserves gains and exclusions.
+- Read `checked_applications()` regardless of activity or favorites. For
+  each member, `app.protection.requested_gain(member.inheritance)` gives
+  the request even during suspension. Check `suspended()` separately.
+  `set_suspended(true)` leaves `targets()` empty. Resuming with `false`
+  exposes the current identity and gain pairs. No measurement changes.
+- Pass the identity and both memberships to `preview_group`. Show
+  `current_request()` and `request_after` for both `Inherit` and `Exclude`,
+  including during suspension. Pass the preview and explicit choice to
+  `group`. The destination retains its ID and protection settings and
+  keeps either star. A nonempty source retains its ID, star and preferences.
+  The first remaining identity supplies its label.
+- Use `preview_separation` to offer `suggested_protection()`. Pass the
+  preview, a favorite choice and `KeepRequest` or `Disable` to `separate`.
+  Both choices carry over the current group's gain preference. The new
+  application starts unchecked if the identity was excluded or the group
+  was unchecked. Its single member inherits. Earlier settings from before
+  grouping never return.
+
+Both moves return the application receiving the identity. Read
+`applications()` for the full result.
+
+### Panel and probe
+
 The root Cargo package builds the GTK preview. Keep its lockfile
-and tests separate from `rust-probe/`. Use `SCOUT_NO_RULE=1 tools/check audio` to exercise the Python panel with an explicit synthetic Codex ID and no rule. The [Rust panel check](docs/testing.md#read-only-rust-panel)
+and tests separate from `core/` and `rust-probe/`. Use `SCOUT_NO_RULE=1 tools/check audio` to exercise the Python panel with an explicit synthetic Codex ID and no rule. The [Rust panel check](docs/testing.md#read-only-rust-panel)
 uses a private bus and display because both panels share `local.GainsAudio`.
 Never run the integration drivers directly on your desktop.
 
