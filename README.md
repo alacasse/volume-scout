@@ -49,6 +49,7 @@ for observation alone and [`tools/check correction`](docs/testing.md#rust-manual
 to exercise the button on private synthetic streams.
 Python remains the reference and the desktop launcher is unchanged.
 
+- [TOML preferences for the standalone Rust library](docs/configuration.md)
 - [How the panel works](docs/architecture.md)
 - [Run the tests and reproduce the failure](docs/testing.md)
 - [Compare the experimental Rust client with Python on a disposable audio server](docs/testing.md#experimental-rust-audio-probe)

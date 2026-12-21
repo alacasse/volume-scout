@@ -10,6 +10,8 @@ versions. No minimum Rust version has been established.
 For `tools/check core` alone, use Python 3, a Rust 2024 toolchain with
 Cargo, rustfmt, Clippy and a linker, and an executable temporary filesystem.
 It runs offline without GTK, PipeWire, a crate cache or an audio session.
+For `tools/check config`, also provide a Linux filesystem supporting advisory
+directory locks and hard links, and registry access or a populated Cargo cache.
 The full set of checks also requires the following tools.
 
 - Provide Git for exports, Python 3, Bash, coreutils, Bubblewrap with
@@ -35,6 +37,7 @@ The full set of checks also requires the following tools.
 ```sh
 tools/check list
 tools/check core
+tools/check config
 tools/check static
 tools/check rust
 tools/check panel
@@ -63,6 +66,7 @@ mkdir "$out/src"
 git archive HEAD | tar -x -C "$out/src"
 cd "$out/src"
 tools/check core
+tools/check config
 tools/check static
 tools/check rust
 tools/check panel
@@ -107,6 +111,13 @@ Remove the temporary export after inspection.
   criteria, empty groups, profile-only evidence and out-of-range gains.
   All 39 tests use supplied data in memory. They
   cannot verify live properties, persistence, rule loading or audio effects.
+- `config` fetches the [adapter](../config/Cargo.toml) dependencies with
+  `--locked`, then goes offline for formatting, frozen build, tests and
+  Clippy with warnings denied. All eight [format tests](../config/tests/configuration.rs)
+  and eleven [storage tests](../config/tests/storage.rs) must pass by name.
+  They exercise the [example](config.example.toml), a Skyrim catalog round
+  trip, rejection and reload, comments, external changes, private modes and
+  size limits in disposable directories. No panel or audio session is involved.
 - `static` reports tool and SDK versions, checks pkg-config flags and
   libclang loading, runs rustfmt on the preview and probe, checks the combined
   Python and Rust message catalog and named parameters,

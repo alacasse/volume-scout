@@ -1,0 +1,14 @@
+[package]
+name = "volume-scout-config"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+volume-scout-core = { path = "../core" }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+toml_parser = "1.1"
+
+[lints.rust]
+unsafe_code = "deny"

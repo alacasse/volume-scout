@@ -39,6 +39,15 @@ audio/test_history.py
 audio/test_interrupted.py
 audio/test_localization.py
 audio/test_parity.py
+config/Cargo.lock
+config/Cargo.toml
+config/src/decode.rs
+config/src/edit.rs
+config/src/lib.rs
+config/src/storage.rs
+config/tests/common/mod.rs
+config/tests/configuration.rs
+config/tests/storage.rs
 core/Cargo.lock
 core/Cargo.toml
 core/src/catalog.rs
@@ -53,6 +62,8 @@ core/tests/protection.rs
 core/tests/recognition.rs
 core/tests/validation.rs
 docs/architecture.md
+docs/config.example.toml
+docs/configuration.md
 docs/installation.md
 docs/protection.md
 docs/testing.md
@@ -100,6 +111,28 @@ test_double_terminal_rejected
 test_premature_state_confirmation_rejected
 test_second_attempt_rejected
 test_unrelated_failure_rejected
+""".split()
+
+CONFIG_TESTS = """
+skyrim_catalog_survives_disk_and_restoration_into_a_new_catalog
+documented_example_loads_and_in_place_edits_preserve_comments
+invalid_exclusion_blocks_all_targets_until_a_successful_reload
+independent_format_and_core_errors_point_to_original_members
+invalid_documents_never_produce_a_partial_configuration
+gain_requires_a_finite_number_in_range_and_preserves_explicit_unity
+invalid_snapshot_cannot_create_or_overwrite_a_file
+structural_edits_keep_orphan_comments_and_quoted_keys
+injected_paths_follow_xdg_and_home_without_relative_paths
+absent_file_stays_absent_until_private_first_save
+unchanged_private_file_preserves_bytes_comments_and_inode
+saving_existing_insecure_file_makes_it_private
+external_edit_blocks_even_noop_save_and_reload_recovers
+external_removal_and_appearance_are_conflicts
+identical_replacement_is_detected_by_file_identity
+stale_writer_cannot_overwrite_another_adapter_save
+symlink_destination_never_overwrites_its_target
+unusable_parent_fails_without_replacing_existing_data
+oversized_input_and_output_are_rejected_without_truncation
 """.split()
 
 CORE_TESTS = """
@@ -204,6 +237,7 @@ session::tests::publication_race
 
 
 MANIFEST = ["--manifest-path", "rust-probe/Cargo.toml"]
+CONFIG_MANIFEST = ["--manifest-path", "config/Cargo.toml"]
 CORE_MANIFEST = ["--manifest-path", "core/Cargo.toml"]
 PROBE = "volume-scout-probe"
 CORRECTIONS = ("happy", "voluntary", "veto-active", "veto-unknown", "veto-stale",
@@ -332,9 +366,9 @@ def core_dependencies():
         raise ValueError("expected standalone volume-scout-core with no dependencies")
 
 
-def core_tests():
-    output = run("cargo", "test", "--frozen", *CORE_MANIFEST, capture=True)
-    check_tests(output, CORE_TESTS, r"^test ([\w:]+) \.\.\. ok$")
+def library_tests(manifest, required):
+    output = run("cargo", "test", "--frozen", *manifest, capture=True)
+    check_tests(output, required, r"^test ([\w:]+) \.\.\. ok$")
 
 
 def app_tests():
@@ -366,13 +400,18 @@ def check(mode, target):
             failures.append(label)
             return False
 
-    if mode == "core":
+    if mode in ("core", "config"):
+        if mode == "config":
+            manifest, required = CONFIG_MANIFEST, CONFIG_TESTS
+            attempt("config dependencies", run, "cargo", "fetch", "--locked", *manifest)
+        else:
+            manifest, required = CORE_MANIFEST, CORE_TESTS
         os.environ["CARGO_NET_OFFLINE"] = "true"
-        attempt("core format", run, "cargo", "fmt", *CORE_MANIFEST, "--all", "--", "--check")
-        if attempt("core dependencies", core_dependencies):
-            attempt("core build", run, "cargo", "build", "--frozen", *CORE_MANIFEST)
-            attempt("core tests", core_tests)
-            attempt("core Clippy", run, "cargo", "clippy", "--frozen", *CORE_MANIFEST,
+        attempt(f"{mode} format", run, "cargo", "fmt", *manifest, "--all", "--", "--check")
+        if mode == "config" or attempt("core dependencies", core_dependencies):
+            attempt(f"{mode} build", run, "cargo", "build", "--frozen", *manifest)
+            attempt(f"{mode} tests", library_tests, manifest, required)
+            attempt(f"{mode} Clippy", run, "cargo", "clippy", "--frozen", *manifest,
                     "--all-targets", "--", "-D", "warnings",
                     env=dict(os.environ, CARGO_BUILD_WARNINGS="deny"))
     elif mode == "static":
@@ -426,7 +465,7 @@ def check(mode, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", "core", "static", "rust", "control", "audio", "interrupted", "panel", "correction", "parity"))
+    parser.add_argument("mode", choices=("list", "core", "config", "static", "rust", "control", "audio", "interrupted", "panel", "correction", "parity"))
     mode = parser.parse_args().mode
     inventory()
     if mode == "list":

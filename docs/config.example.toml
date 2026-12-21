@@ -1,0 +1,27 @@
+# Volume Scout preferences. This file does not activate a rule.
+version = 1
+
+[protection]
+suspended = true # Retain choices while requesting no automatic corrections.
+
+[applications.skyrim]
+name = "Skyrim" # Display name, independent of the persistent key skyrim.
+favorite = true
+protected = true
+gain = 0.8
+
+[[applications.skyrim.identities]]
+binary = "SkyrimSE.exe"
+
+[[applications.skyrim.identities]]
+binary = "SkyrimSELauncher.exe"
+excluded = true # Keep the launcher in the group without inheriting protection.
+
+[applications.codex]
+name = "Codex"
+favorite = true
+protected = true # No explicit gain, so the requested gain defaults to 1.
+
+[[applications.codex.identities]]
+name = "Chromium" # Exact audio name. Both criteria must match.
+binary = "ChatGPT"

@@ -26,6 +26,7 @@ Nothing needs to be installed in your desktop audio session.
 ```sh
 tools/check list
 tools/check core
+tools/check config
 tools/check static
 tools/check rust
 tools/check panel
@@ -39,7 +40,7 @@ tools/check interrupted
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
 clean export before sharing results. Expect 15 Python tests, 39 Rust core
-tests, 13 Rust probe tests and 39 Rust application tests. Each successful
+tests, 19 configuration tests, 13 Rust probe tests and 39 Rust application tests. Each successful
 check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
@@ -165,10 +166,18 @@ and selections, read the new applications and recognize each opening again.
 Caller-assigned identity numbers are local and may overlap another catalog's
 numbers. A persistent key never identifies a playback.
 
+### Preferences file
+
+Use `tools/check config` for the standalone [TOML adapter](config/src/lib.rs).
+Keep the [public contract](docs/configuration.md) and the
+[tested example](docs/config.example.toml) in sync. Test through the public
+API with disposable paths. Keep file handling and TOML dependencies outside
+the catalog. Run `tools/check core` independently.
+
 ### Panel and probe
 
 The root Cargo package builds the GTK preview. Keep its lockfile
-and tests separate from `core/` and `rust-probe/`. Use `SCOUT_NO_RULE=1 tools/check audio` to exercise the Python panel with an explicit synthetic Codex ID and no rule. The [Rust panel check](docs/testing.md#read-only-rust-panel)
+and tests separate from `core/`, `config/` and `rust-probe/`. Use `SCOUT_NO_RULE=1 tools/check audio` to exercise the Python panel with an explicit synthetic Codex ID and no rule. The [Rust panel check](docs/testing.md#read-only-rust-panel)
 uses a private bus and display because both panels share `local.GainsAudio`.
 Never run the integration drivers directly on your desktop.
 
