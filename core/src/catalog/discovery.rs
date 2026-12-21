@@ -156,7 +156,10 @@ impl Catalog {
         Ok(id)
     }
 
-    fn resolve(&self, observed: AudioProperties<'_>) -> Result<Option<IdentityId>, DiscoveryError> {
+    pub(super) fn resolve(
+        &self,
+        observed: AudioProperties<'_>,
+    ) -> Result<Option<IdentityId>, DiscoveryError> {
         let matched = match self.recognize(observed) {
             Recognition::Ambiguous => return Err(DiscoveryError::Ambiguous),
             Recognition::NameOnly(_) => return Err(DiscoveryError::InsufficientProperties),

@@ -212,6 +212,7 @@ impl Catalog {
             known,
             criteria,
             history: Vec::new(),
+            profiles: Default::default(),
             suspended: snapshot.suspended,
             unattributed: None,
             last_live: BTreeMap::new(),

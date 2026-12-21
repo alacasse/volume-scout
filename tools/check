@@ -54,6 +54,7 @@ core/src/catalog.rs
 core/src/catalog/discovery.rs
 core/src/catalog/live.rs
 core/src/catalog/preferences.rs
+core/src/catalog/profiles.rs
 core/src/lib.rs
 core/src/protection.rs
 core/src/recognition.rs
@@ -62,6 +63,7 @@ core/tests/discovery.rs
 core/tests/grouping.rs
 core/tests/live.rs
 core/tests/preferences.rs
+core/tests/profiles.rs
 core/tests/protection.rs
 core/tests/recognition.rs
 core/tests/validation.rs
@@ -90,6 +92,7 @@ src/local.rs
 src/local_vm_tests.rs
 src/main.rs
 src/observation.rs
+src/profiles.rs
 src/reset.rs
 src/session.rs
 src/startup.rs
@@ -99,6 +102,7 @@ tests/alert.rs
 tests/history.rs
 tests/live.rs
 tests/observation.rs
+tests/profiles.rs
 tests/profiles.txt
 tests/startup.rs
 tools/check
@@ -147,6 +151,10 @@ oversized_input_and_output_are_rejected_without_truncation
 """.split()
 
 CORE_TESTS = """
+dedicated_scope_and_unique_resolution_are_both_required_and_rechecked
+dedicated_profile_cannot_bypass_missing_or_competing_requirements
+invalid_and_partial_scans_never_merge_into_complete_profiles
+typed_masks_survive_history_replacement_and_profile_refreshes
 closing_one_playback_preserves_the_other
 shared_scope_and_label_do_not_identify_a_sender
 favorite_survives_last_close_without_duplication
@@ -221,6 +229,14 @@ outcome::tests::late_response_cannot_reopen_operation
 """.split()
 
 APP_TESTS = """
+skyrim_profiles_change_independently_of_two_playbacks_history_and_preferences
+only_an_open_current_stream_unmasks_its_exact_application_key
+live_display_key_wins_over_restoration_scope_and_name_only_needs_no_member
+startup_masks_are_typed_and_survive_disk_changes_and_history_only_loads
+unreadable_history_suppresses_profiles_but_not_favorites_or_live_activity
+missing_and_empty_history_allow_ordered_profiles_with_optional_levels
+partial_diagnostics_keep_decoded_duplicates_without_promoting_any_line
+read_errors_and_limits_keep_last_complete_until_empty_or_missing_file
 observation::tests::exhausted_ids_preserve_openings_and_never_wrap
 codex_display_key_never_replaces_raw_properties
 homonyms_with_one_app_id_remain_distinguishable_by_binary

@@ -2,6 +2,7 @@
 use crate::{
     PlaybackIds, PlaybackObservation,
     domain::{Connection, Epoch, Event, Identity, LIMIT, Levels, StreamId},
+    storage::profile_key,
 };
 use volume_scout_core::{Catalog, Playback};
 
@@ -152,6 +153,9 @@ impl LivePlaybacks {
                 match event {
                     Event::Identified(_, source) if source.label.is_none() => {
                         self.open[index].identify(catalog, source);
+                        if let Some(key) = &source.app {
+                            catalog.unmask_live_application(&profile_key(key));
+                        }
                     }
                     Event::Props(_, levels) => {
                         let Some(next) = self.received.checked_add(1) else {
@@ -185,6 +189,8 @@ mod tests {
     #[test]
     fn reserved_player_with_early_props_never_becomes_a_catalog_member() {
         let mut catalog = Catalog::new([]).unwrap();
+        let key = volume_scout_core::ProfileKey::AppName("Game".into());
+        catalog.restrict_profiles(Some(vec![key.clone()]));
         let epoch = Epoch(3);
         let stream = StreamId {
             epoch,
@@ -210,6 +216,7 @@ mod tests {
         ] {
             live.audio_event(&mut catalog, epoch, &event);
         }
+        assert!(catalog.profile_masks().unwrap().contains(&key));
         assert_eq!(catalog.applications().count(), 0);
         assert_eq!(catalog.unattributed(), Some([].as_slice()));
     }

@@ -34,7 +34,7 @@ can go undetected.
 ## Standalone Rust catalog
 
 The [in-memory library](../core/src/lib.rs) accepts restored preferences,
-visible history and newly observed application properties independently.
+visible history, saved profiles and observed application properties independently.
 Neither panel uses it yet. History preserves the panel's ordered keys,
 titles, gains and mute values. A key can refer to several sources and a
 value can come from a saved profile. The combined view links a record to a member
@@ -73,6 +73,31 @@ and preserve usable history. The caller receives both results and must block
 managed corrections on configuration failure. This instruction neither sets
 suspension nor confirms that a rule stopped. Activity starts unknown in all
 cases. Neither panel calls this API and startup writes no files.
+
+The same startup history read supplies the forgotten keys. Missing history
+and a valid empty list both allow profiles. Unreadable history leaves the
+mask set unknown and hides saved rows without hiding favorites or playbacks.
+A mask matches the exact key type and value. Profile refreshes and history
+replacement cannot lift one. The tracker lifts a known mask in memory
+when an open, nontechnical stream in the current epoch supplies the matching
+application key. It uses `Identity.app` even if the restoration scope differs.
+This neither attributes the stream nor updates history. A role alone cannot
+lift a mask. An unknown mask set stays unknown.
+
+The [profile adapter](../src/profiles.rs) reads one explicit path on demand.
+It shares the bounded panel parser but accepts independently absent gain,
+mute and channel levels. A present invalid value makes a scan incomplete.
+The report retains parsed occurrences, original lines including unknown fields
+and line diagnostics. The [catalog](../core/src/catalog/profiles.rs) keeps
+profiles in file order separately from history, activity and preferences.
+A complete scan replaces only profiles, including when the file is absent
+or empty. Errors and decoded duplicates leave the last complete scan stale
+or the state unknown if none succeeded. Partial data is diagnostic only.
+
+Only an independently attested dedicated application ID that resolves to a
+single member can link a profile. Excluded members still count. Disk data
+cannot attest exclusive scope. Notification is shared, and a profile alone
+never adds an application. Neither panel uses this catalog adapter.
 
 The [playback adapter](../src/observation.rs) translates one backend reading
 in memory. It passes the raw application ID, name and binary to the caller

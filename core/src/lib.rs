@@ -12,6 +12,7 @@ pub use catalog::discovery::{
 pub use catalog::preferences::{
     ApplicationPreference, MemberPreference, PreferenceError, Preferences,
 };
+pub use catalog::profiles::{ProfileKey, ProfileScan, ProfileScope, ProfileStatus, SavedProfile};
 pub use catalog::{
     Activity, Application, ApplicationId, Catalog, CatalogError, Identity, Membership,
 };

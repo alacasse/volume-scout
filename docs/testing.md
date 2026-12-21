@@ -91,7 +91,8 @@ Remove the temporary export after inspection.
   [recognition tests](../core/tests/recognition.rs), three
   [preference tests](../core/tests/preferences.rs), five
   [validation tests](../core/tests/validation.rs), two
-  [live measurement tests](../core/tests/live.rs) and 14
+  [live measurement tests](../core/tests/live.rs), four
+  [profile tests](../core/tests/profiles.rs) and 14
   [discovery tests](../core/tests/discovery.rs) must pass by name. The catalog
   tests cover independent playbacks, shared profiles and matching labels,
   favorites after closure, unknown activity and invalid references.
@@ -118,7 +119,9 @@ Remove the temporary export after inspection.
   It checks historical links before and after discovery and collisions
   between independently discovered IDs and binaries in both orders.
   Live measurements require a known member and valid gain and retain
-  reception order independently of inventory updates. All 55 tests use supplied data in memory. They
+  reception order independently of inventory updates. Profile tests cover
+  independent scope evidence, excluded candidates, typed masks and stale
+  snapshots after partial scans. All 59 tests use supplied data in memory. They
   cannot verify live properties, persistence, rule loading or audio effects.
 - `config` fetches the [adapter](../config/Cargo.toml) dependencies with
   `--locked`, then goes offline for formatting, frozen build, tests and
@@ -136,7 +139,7 @@ Remove the temporary export after inspection.
   Resolving versions alone does not verify the compiler flags.
 - `rust` fetches with `--locked`, builds with `--frozen` into an empty target,
   repeats with `--locked`, requires seven reference tests and six Rust
-  [operation tests](../rust-probe/src/outcome.rs) plus 65 application tests to pass,
+  [operation tests](../rust-probe/src/outcome.rs) plus 73 application tests to pass,
   denies Clippy warnings on all targets and checks the feature tree,
   duplicate dependencies and metadata. Duplicate versions are diagnostic.
   The root package and the standalone probe have independent lockfiles and
@@ -152,6 +155,13 @@ Remove the temporary export after inspection.
   using explicit temporary paths. They verify unknown activity, independent
   failures, the instruction to block managed corrections on invalid preferences,
   and that startup leaves missing and existing files alone.
+  Eight [profile adapter tests](../tests/profiles.rs) verify masks from startup,
+  unknown visibility, duplicates, line diagnostics, limits, optional levels,
+  read errors and empty scans. Changing the shared Skyrim profile leaves
+  two live readings, history and exported preferences unchanged. The same
+  catalog retains last readings through closure, disconnection and a partial
+  scan in a new epoch. Only a current identified opening can unmask its
+  application key. Tests distinguish names, IDs and notification scope.
   Seven [playback adapter tests](../tests/observation.rs) use synthetic
   identities, levels and stream IDs to check raw properties, homonyms,
   notification scope, missing or invalid measurements and distinct openings

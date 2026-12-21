@@ -39,8 +39,8 @@ tools/check interrupted
 
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
-clean export before sharing results. Expect 15 Python tests, 55 Rust core
-tests, 19 configuration tests, 13 Rust probe tests and 65 Rust application
+clean export before sharing results. Expect 15 Python tests, 59 Rust core
+tests, 19 configuration tests, 13 Rust probe tests and 73 Rust application
 tests. Each successful check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
@@ -59,8 +59,9 @@ coding agents can also consult [AGENTS.md](AGENTS.md).
 
 For the standalone [library](core/src/lib.rs), run `tools/check list` and
 `tools/check core`. Exercise the public API in the [catalog](core/tests/catalog.rs),
-[discovery](core/tests/discovery.rs), [live readings](core/tests/live.rs), [recognition](core/tests/recognition.rs),
-[grouping](core/tests/grouping.rs),
+[discovery](core/tests/discovery.rs), [live readings](core/tests/live.rs),
+[recognition](core/tests/recognition.rs), [grouping](core/tests/grouping.rs),
+[profiles](core/tests/profiles.rs),
 [protection](core/tests/protection.rs), [preferences](core/tests/preferences.rs)
 and [validation](core/tests/validation.rs) tests. The library uses only the
 Rust standard library. It never connects to a panel or audio server,
@@ -235,6 +236,25 @@ the [client responsibilities](docs/configuration.md#client-responsibilities)
 even when history also failed. Run `cargo test --locked --test startup`
 for the [read-only startup cases](tests/startup.rs).
 
+### Read saved profiles
+
+Use the catalog returned by `load_catalog`. Startup takes visible history and
+forgotten keys from one read. Check `catalog.profile_masks()` for a known set
+(possibly empty) or `None` on failure. The standalone `load_history` API still
+replaces only visible history. Never derive masks from missing history rows.
+
+Pass an explicit path and the same `&mut catalog` to
+`volume_scout::load_profiles`. Keep its [report](src/profiles.rs) for
+diagnostics. Inspect I/O errors separately. Read `catalog.profile_status()`
+and iterate `catalog.profiles()` for visible profiles and optional member IDs.
+Neither the raw report nor `partial_profiles()` filters forgotten keys.
+Run `cargo test --locked --test profiles` for the [file cases](tests/profiles.rs).
+
+For in-memory use, call `restrict_profiles` with the startup exclusions and
+`update_profiles` with a complete or partial `ProfileScan`. Supply
+`ProfileScope::Dedicated` only with independent evidence. An excluded member
+still participates in resolution. A link does not change its protection.
+
 ### Translate a playback
 
 Keep one `volume_scout::PlaybackIds` per catalog. Call `id_for(stream)` for
@@ -264,6 +284,11 @@ reserved player's identity announcement so its pending opening can be
 removed. Forward `Gap` only for stream inventory loss. A failed profile
 read stays on the profile path, even when the panel uses the same event
 name for both failures. Profile scans have no effect here.
+
+An accepted identification clears only the mask matching `Identity.app`.
+No reading or catalog member is required. Keep `unmask_live_application`
+on this path. A role, stale event, unknown stream or technical player cannot
+lift a mask. Unknown visibility stays unknown.
 
 Read `catalog.last_live(member_id)` for the latest measured gain and the
 other fields received with it. The tracker supplies the original Props

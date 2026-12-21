@@ -9,6 +9,7 @@ use crate::{
 pub(crate) mod discovery;
 mod live;
 pub(crate) mod preferences;
+pub(crate) mod profiles;
 
 impl IdentityId {
     // Restoration and discovery share a sequence. A caller can also supply
@@ -159,6 +160,7 @@ impl Entry {
 pub struct Catalog {
     known: BTreeMap<ApplicationId, Entry>,
     history: Vec<discovery::HistoryEntry>,
+    profiles: profiles::Profiles,
     // Membership and protection edits never change the set of candidates.
     pub(crate) criteria: BTreeMap<IdentityId, Criteria>,
     suspended: bool,
@@ -222,6 +224,7 @@ impl Catalog {
             known,
             criteria,
             history: Vec::new(),
+            profiles: Default::default(),
             suspended: false,
             unattributed: None,
             last_live: BTreeMap::new(),

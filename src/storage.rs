@@ -13,6 +13,7 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
+use volume_scout_core::ProfileKey;
 
 const FILE_LIMIT: usize = 1024 * 1024;
 const ENTRY_LIMIT: usize = 256;
@@ -37,6 +38,13 @@ pub fn load_history(
     path: &Path,
     catalog: &mut volume_scout_core::Catalog,
 ) -> Result<(), LoadHistoryError> {
+    load_history_with_masks(path, catalog).map(|_| ())
+}
+
+pub(crate) fn load_history_with_masks(
+    path: &Path,
+    catalog: &mut volume_scout_core::Catalog,
+) -> Result<Vec<ProfileKey>, LoadHistoryError> {
     use volume_scout_core::{AppIdScope, HistoryEntry, HistoryKey};
 
     let (_, history) = HistoryFile::at(Some(path.to_owned()));
@@ -59,7 +67,8 @@ pub fn load_history(
     }
     catalog
         .replace_history(&visible)
-        .map_err(LoadHistoryError::InvalidHistory)
+        .map_err(LoadHistoryError::InvalidHistory)?;
+    Ok(history.forgotten.iter().map(profile_key).collect())
 }
 
 fn state_home() -> Option<PathBuf> {
@@ -69,7 +78,7 @@ fn state_home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
 }
 
-fn read(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn read(path: &Path) -> io::Result<Option<String>> {
     match path.metadata() {
         Ok(metadata) if !metadata.is_file() => {
             return Err(io::Error::other("state path is not a regular file"));
@@ -310,13 +319,14 @@ fn key(text: &str) -> Option<Key> {
         .flatten()
 }
 
-fn levels(value: &Value) -> Levels {
+fn levels(value: &Value, require_gain: bool) -> Levels {
     let mut result = Levels::default();
     result.gain = value
         .get("volume")
         .and_then(Value::as_f64)
         .filter(|n| n.is_finite() && *n >= 0.0);
-    result.invalid = result.gain.is_none();
+    result.invalid = !value.is_object()
+        || (result.gain.is_none() && (require_gain || value.get("volume").is_some()));
     if let Some(mute) = value.get("mute") {
         result.mute = mute.as_bool();
         result.invalid |= !mute.is_null() && result.mute.is_none();
@@ -451,7 +461,7 @@ fn parse_history(text: &str) -> History {
             result.incomplete = true;
             continue;
         };
-        let levels = levels(data);
+        let levels = levels(data, true);
         result.incomplete |=
             parsed == Key::SharedNotification || levels.invalid || data.get("mute").is_none();
         if result.forgotten.contains(&parsed) {
@@ -468,23 +478,70 @@ fn parse_history(text: &str) -> History {
     result
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileProblem {
+    InvalidLine,
+    WrongSection,
+    InvalidKey,
+    DuplicateKey,
+    TooManyEntries,
+    InvalidJson,
+    InvalidLevels,
+    ChannelLayout,
+}
+
+pub(crate) fn profile_key(key: &Key) -> ProfileKey {
+    match key {
+        Key::AppId(id) => ProfileKey::AppId(id.clone()),
+        Key::AppName(name) => ProfileKey::AppName(name.clone()),
+        Key::SharedNotification => ProfileKey::SharedNotification,
+    }
+}
+
 pub(crate) fn parse_profiles(text: &str) -> Scan {
+    parse_profiles_with(text, ProfileReader::Panel)
+}
+
+pub(crate) enum ProfileReader<'a> {
+    Panel,
+    Catalog(&'a mut Vec<(usize, ProfileProblem)>),
+}
+
+pub(crate) fn parse_profiles_with(text: &str, mut reader: ProfileReader<'_>) -> Scan {
+    let panel = matches!(reader, ProfileReader::Panel);
     let mut result = Scan::default();
     let mut active = true;
     let mut seen = HashSet::new();
-    for line in text.lines() {
+    for (index, line) in text.lines().enumerate() {
+        let mut problem = |cause| {
+            if let ProfileReader::Catalog(problems) = &mut reader {
+                problems.push((index + 1, cause));
+            }
+        };
         if line.starts_with('[') {
+            if !line.trim_end().ends_with(']') {
+                problem(ProfileProblem::InvalidLine);
+            }
             active = line == "[stream-properties]";
             continue;
         }
         let Some(raw) = line.strip_prefix("Output/Audio:") else {
+            let trimmed = line.trim();
+            if !trimmed.is_empty()
+                && !trimmed.starts_with(['#', ';'])
+                && (!trimmed.contains('=') || trimmed.starts_with("Output/Audio"))
+            {
+                problem(ProfileProblem::InvalidLine);
+            }
             continue;
         };
         if !active {
+            problem(ProfileProblem::WrongSection);
             result.incomplete = true;
             continue;
         }
         let Some((raw_key, data)) = raw.split_once('=') else {
+            problem(ProfileProblem::InvalidLine);
             result.incomplete = true;
             continue;
         };
@@ -493,23 +550,41 @@ pub(crate) fn parse_profiles(text: &str) -> Scan {
             .replace(r"\o", "[")
             .replace(r"\c", "]");
         let Some(parsed) = key(&decoded) else {
+            problem(ProfileProblem::InvalidKey);
             result.incomplete = true;
             continue;
         };
         if !seen.insert(decoded.clone()) {
+            problem(ProfileProblem::DuplicateKey);
             result.incomplete = true;
         }
         if result.entries.len() >= ENTRY_LIMIT {
+            problem(ProfileProblem::TooManyEntries);
             result.incomplete = true;
             break;
         }
         let Ok(Unique(value)) = serde_json::from_str::<Unique>(data) else {
+            problem(ProfileProblem::InvalidJson);
             result.incomplete = true;
             continue;
         };
-        let mut levels = levels(&value);
+        let mut levels = levels(&value, panel);
         levels.invalid |= value.get("mute").is_some_and(Value::is_null);
-        result.incomplete |= levels.invalid;
+        if levels.invalid {
+            problem(ProfileProblem::InvalidLevels);
+            result.incomplete = true;
+        }
+        if levels.map.as_ref().is_some_and(Vec::is_empty)
+            || levels.channels.as_ref().is_some_and(|v| {
+                v.is_empty() || levels.map.as_ref().is_some_and(|map| map.len() != v.len())
+            })
+        {
+            problem(ProfileProblem::ChannelLayout);
+            if !panel {
+                levels.invalid = true;
+                levels.channels = None;
+            }
+        }
         let title = match &parsed {
             Key::AppId(s) | Key::AppName(s) => s.clone(),
             Key::SharedNotification => "Notification".to_owned(),
@@ -773,6 +848,9 @@ else:
 
     #[test]
     fn malformed_levels_remain_unknown_and_limits_are_explicit() {
+        let no_gain = parse_profiles(r#"Output/Audio:application.name:A={"mute":false}"#);
+        assert!(no_gain.incomplete);
+        assert!(no_gain.entries[0].levels.invalid);
         let scan =
             parse_profiles("Output/Audio:application.name:A={\"volume\":-1,\"mute\":\"false\"}\n");
         assert!(scan.incomplete);
