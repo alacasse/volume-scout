@@ -30,3 +30,36 @@ reuse `0.25` on the next opening. A saved value alone cannot establish the
 original gain, the writer or the user's intent. The prototype detects a
 specific helper command line with `pgrep`. A different helper path or command
 can go undetected.
+
+## Read-only Rust preview
+
+The [root package](../Cargo.toml) runs on demand and shares the Python
+desktop ID, profile keys and history location. GTK 4 and libadwaita own
+the main thread. The [audio adapter](../src/audio.rs) owns PipeWire on a
+second thread and binds only playback nodes. The registry ID indexes a
+binding. A connection epoch and object serial identify a live row. Each
+launch opens at most one connection. Reopen the window after a disconnect.
+
+The [model](../src/domain.rs) processes additions, identity, Props and
+removals before publishing a view. A pending stream hides the saved row
+even when its gain is unknown. The display key prefers the dedicated Codex
+identity for Chromium with the ChatGPT binary, then application ID, then
+name. The restoration scope comes from the raw properties. A Notification
+role has shared scope and cannot identify the sender of a past alert.
+A saved value takes precedence over a last observation after playback.
+Disconnection leaves the last available data visible with an explicit
+warning that live state is unknown.
+
+The [reader](../src/storage.rs) loads history once, preserves insertion order
+and honors hidden keys until new playback. It scans saved profiles initially,
+after removals and about every 600 ms on a worker. The preamble and
+`[stream-properties]` section are supported. Malformed or duplicate data
+and observation gaps are flagged. Limits include 1 MiB per file, 256
+entries per collection, 512 bytes per identity field and 64 channels.
+The preview never writes either file or creates a player.
+
+[Session delivery](../src/session.rs) keeps one replaceable view and one
+pending refresh. The audio loop checks for stop and completed reads between
+dispatches with a 40 ms maximum idle wait. Closing the window cancels
+the GLib receive task. Worker joins happen outside GTK dispatch. The
+[isolated check](testing.md#read-only-rust-panel) exercises both loops.

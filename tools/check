@@ -3,6 +3,7 @@
 
 import argparse
 import ctypes
+import gettext
 from ctypes.util import find_library
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ PUBLIC = """
 .gitignore
 AGENTS.md
 CONTRIBUTING.md
+Cargo.lock
+Cargo.toml
 LICENSE
 Makefile
 README.md
@@ -24,6 +27,7 @@ audio/check_inactive.py
 audio/check_panel.py
 audio/check_profiles.py
 audio/check_rust.py
+audio/check_rust_panel.py
 audio/codex-gain.lua
 audio/gains.py
 audio/local.GainsAudio.desktop.in
@@ -43,6 +47,15 @@ rust-probe/src/inactive.rs
 rust-probe/src/main.rs
 rust-probe/src/outcome.rs
 rust-probe/src/profiles.rs
+src/audio.rs
+src/bench.rs
+src/domain.rs
+src/lib.rs
+src/main.rs
+src/session.rs
+src/storage.rs
+src/ui.rs
+tests/alert.rs
 tools/check
 tools/isolated
 """.split()
@@ -80,9 +93,31 @@ outcome::tests::duplicate_loss_has_one_terminal
 outcome::tests::late_response_cannot_reopen_operation
 """.split()
 
+APP_TESTS = """
+ui::tests::language_order_and_small_gain
+ui::tests::closing_with_queued_view_detaches_renderer
+scope_is_separate_from_display_identity
+anonymous_notification_cannot_vanish_silently
+forgotten_profile_requires_new_stream_and_stale_events_do_nothing
+overflow_marks_gap_and_keeps_other_rows
+closed_alert_then_homonyms_then_loss
+stalled_consumer_keeps_final_observation_and_wakeup
+storage::tests::history_preserves_order_nullable_mute_and_forgotten
+storage::tests::profiles_preserve_occurrences_and_flag_decoded_duplicates
+storage::tests::shared_notification_does_not_invent_sender
+storage::tests::ambiguous_json_is_rejected_and_valid_lines_survive
+storage::tests::malformed_levels_remain_unknown_and_limits_are_explicit
+session::tests::saturation_cancel_disconnect_close
+session::tests::publication_race
+""".split()
+
+
 MANIFEST = ["--manifest-path", "rust-probe/Cargo.toml"]
 PROBE = "volume-scout-probe"
 OBSERVATIONS = {
+    "panel-fr": "PASS: Rust panel fr",
+    "panel-mixed": "PASS: Rust panel mixed",
+    "panel-en": "PASS: Rust panel en",
     "control": "CONTROL: no correction; saved and reopened at 0.25",
     "rust": "PASS: probe detected server loss and exited",
     "profiles": "PASS: after both close, saved 0.125 on server",
@@ -132,9 +167,9 @@ def isolated(case):
     output = run("timeout", "-k", "5", "120", "tools/isolated", case, capture=True)
     if case == "unit":
         check_tests(output, PYTHON_TESTS, r"^(test_\w+) \(.*\) \.\.\. ok$")
-    elif case == "interrupted":
+    elif case == "interrupted" or case.startswith("panel-"):
         if output.splitlines().count(OBSERVATIONS[case]) != 1:
-            raise ValueError("expected one complete interruption result")
+            raise ValueError("expected one complete driver result")
     elif case in OBSERVATIONS and OBSERVATIONS[case] not in output:
         raise ValueError(f"missing observation: {OBSERVATIONS[case]}")
     if re.search(r"(?im)^.*(?:codex-gain|\.lua\b).*(?:error|failed)|"
@@ -161,7 +196,19 @@ def catalog():
     run("make", "translations")
     pot = Path("messages.pot")
     run("xgettext", "--keyword=tr", "--from-code=UTF-8", "-o", pot, "audio/gains.py")
+    run("xgettext", "--language=Rust", "--keyword=tr", "--from-code=UTF-8",
+        "--join-existing", "-o", pot, "src/ui.rs")
     run("msgcmp", "po/fr.po", pot)
+    # Named placeholders must survive translation unchanged.
+    with open("build/locale/fr/LC_MESSAGES/volume-scout.mo", "rb") as stream:
+        translations = gettext.GNUTranslations(stream)
+    def named(text):
+        return sorted(re.findall(r"\{([A-Za-z_]\w*)\}", text))
+
+    for source, translated in translations._catalog.items():
+        if isinstance(source, str) and source:
+            if named(source) != named(translated):
+                raise ValueError(f"changed named placeholders: {source}")
 
 
 def desktop():
@@ -171,10 +218,15 @@ def desktop():
     run("desktop-file-validate", launcher)
 
 
-def build():
-    run("cargo", "fetch", "--locked", *MANIFEST)
-    run("cargo", "build", "--frozen", *MANIFEST)
-    run("cargo", "build", "--locked", *MANIFEST)
+def build(manifest=MANIFEST):
+    run("cargo", "fetch", "--locked", *manifest)
+    run("cargo", "build", "--frozen", *manifest)
+    run("cargo", "build", "--locked", *manifest)
+
+
+def app_tests():
+    output = run("cargo", "test", "--frozen", "--all-features", capture=True)
+    check_tests(output, APP_TESTS, r"^test ([\w:]+) \.\.\. ok$")
 
 
 def rust_tests():
@@ -182,10 +234,10 @@ def rust_tests():
     check_tests(output, RUST_TESTS, r"^test ([\w:]+) \.\.\. ok$")
 
 
-def graph():
-    run("cargo", "tree", "--locked", *MANIFEST, "-e", "features")
-    run("cargo", "tree", "--locked", *MANIFEST, "-d")
-    run("cargo", "metadata", "--locked", *MANIFEST, "--format-version", "1",
+def graph(manifest=MANIFEST):
+    run("cargo", "tree", "--locked", *manifest, "-e", "features")
+    run("cargo", "tree", "--locked", *manifest, "-d")
+    run("cargo", "metadata", "--locked", *manifest, "--format-version", "1",
         stdout=subprocess.DEVNULL)
 
 
@@ -208,11 +260,28 @@ def check(mode, target):
             attempt(cmd, run, *cmd.split())
         attempt("SDK", sdk)
         attempt("format", run, "cargo", "fmt", *MANIFEST, "--all", "--", "--check")
+        attempt("app format", run, "cargo", "fmt", "--all", "--", "--check")
         attempt("gettext", catalog)
         attempt("launcher", desktop)
         attempt("Python", isolated, "unit")
         attempt("bench prerequisites", isolated, "preflight")
+    elif mode == "panel":
+        built = attempt("app cold build", build, [])
+        if built and attempt("bench build", run, "cargo", "build", "--frozen", "--features", "bench"):
+            shutil.copy(target / "debug" / "volume-scout", "volume-scout")
+            if attempt("gettext", catalog):
+                for language in ("fr", "en", "mixed"):
+                    attempt("panel-" + language, isolated, "panel-" + language)
     else:
+        if mode == "rust":
+            if attempt("app cold build", build, []):
+                attempt("app tests", app_tests)
+                for features in ([], ["--all-features"]):
+                    attempt("app Clippy", run, "cargo", "clippy", "--frozen",
+                            "--all-targets", *features, "--", "-D", "warnings",
+                            env=dict(os.environ, CARGO_BUILD_WARNINGS="deny"))
+                attempt("app dependencies", graph, [])
+            os.environ["CARGO_TARGET_DIR"] = str(target / "probe")
         built = attempt("cold build", build)
         if built and mode == "rust":
             attempt("Rust tests", rust_tests)
@@ -235,7 +304,7 @@ def check(mode, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", "static", "rust", "control", "audio", "interrupted"))
+    parser.add_argument("mode", choices=("list", "static", "rust", "control", "audio", "interrupted", "panel"))
     mode = parser.parse_args().mode
     inventory()
     if mode == "list":

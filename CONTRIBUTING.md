@@ -27,6 +27,7 @@ Nothing needs to be installed in your desktop audio session.
 tools/check list
 tools/check static
 tools/check rust
+tools/check panel
 tools/check control
 tools/check audio
 tools/check interrupted
@@ -34,9 +35,9 @@ tools/check interrupted
 
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
-clean export before sharing results. Expect 14 Python and 13 Rust tests
-(the eight and seven reference tests plus six new tests per language)
-and a final `OK` line per successful command after `list`.
+clean export before sharing results. Expect 14 Python tests, 13 Rust probe
+tests and 15 Rust application tests. Each successful check after `list`
+ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
 affected check incomplete. Keep isolation enabled when troubleshooting.
@@ -46,9 +47,14 @@ the observable change and the scenarios you ran in your pull request.
 Mention any skipped checks and update affected guides. Contributors using
 coding agents can also consult [AGENTS.md](AGENTS.md).
 
+The root Cargo package builds the read-only GTK application. Keep its lockfile
+and tests separate from `rust-probe/`. The [Rust panel check](docs/testing.md#read-only-rust-panel)
+uses a private bus and display because both panels share `local.GainsAudio`.
+Never run the integration drivers directly on your desktop.
+
 ## Translate the panel
 
-Wrap complete English UI messages in `tr(...)` in `audio/gains.py`. Keep
+Wrap complete English UI messages in `tr(...)` in `audio/gains.py` or `src/ui.rs`. Keep
 named placeholders such as `{serial}` in the translation. Edit
 [`po/fr.po`](po/fr.po) or add a `po/<language>.po` catalog. Translate the
 launcher comment and keywords separately in the [desktop template](audio/local.GainsAudio.desktop.in).

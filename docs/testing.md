@@ -18,7 +18,7 @@ versions. No minimum Rust version has been established.
   `cargo`, `rustfmt`, `clippy`, `gcc`, `pkgconf-pkg-config`, `clang-libs`,
   `pipewire-devel`, `gtk4-devel` and `libadwaita-devel`. Cargo needs registry
   access or a populated cache for the locked crates.
-- Provide Make, GNU gettext, desktop-file-utils and the
+- Provide Make, GNU gettext with Rust extraction, desktop-file-utils and the
   [panel dependencies](installation.md), including PyGObject with Wp 0.5,
   Gtk 4.0 and Adw 1. The bench uses system tools under `/usr/bin`, including
   Python, `dbus-run-session`, `gdbus`, `gtk4-broadwayd`, `pgrep`, `pipewire`,
@@ -31,6 +31,7 @@ versions. No minimum Rust version has been established.
 tools/check list
 tools/check static
 tools/check rust
+tools/check panel
 tools/check control
 tools/check audio
 tools/check interrupted
@@ -55,6 +56,7 @@ git archive HEAD | tar -x -C "$out/src"
 cd "$out/src"
 tools/check static
 tools/check rust
+tools/check panel
 tools/check control
 tools/check audio
 tools/check interrupted
@@ -66,24 +68,28 @@ translations, previous binaries, local data and caches out of the export.
 Remove the temporary export after inspection.
 
 - `static` reports tool and SDK versions, checks pkg-config flags and
-  libclang loading, runs rustfmt, builds and compares the French catalog,
+  libclang loading, runs rustfmt on both packages, checks the combined
+  Python and Rust message catalog and named parameters,
   validates a rendered launcher, runs eight reference tests and six
   interruption trace tests in Python with assertions enabled and checks
   the bus, locales, tools and Broadway.
   Resolving versions alone does not verify the compiler flags.
 - `rust` fetches with `--locked`, builds with `--frozen` into an empty target,
   repeats with `--locked`, requires seven reference tests and six Rust
-  [operation tests](../rust-probe/src/outcome.rs) to pass,
+  [operation tests](../rust-probe/src/outcome.rs) plus 15 application tests to pass,
   denies Clippy warnings on all targets and checks the feature tree,
   duplicate dependencies and metadata. Duplicate versions are diagnostic.
-  The target is disposable. The Cargo download cache can be reused.
+  The root package and the standalone probe have independent lockfiles and
+  disposable targets. The Cargo download cache can be reused.
+- `panel` builds the root application and runs the [Rust GTK cases](#read-only-rust-panel)
+  without loading a rule.
 - `control` builds the probe afresh and runs only the
   [inactive control](#correct-an-inactive-stereo-profile). Require
   `CONTROL: no correction; saved and reopened at 0.25` with preserved mute,
   channels and witness before interpreting any comparisons.
 - `audio` rebuilds the probe and runs `check_rust.py`, `check_profiles.py`
   and `check_inactive.py` on separate servers. It builds translations and
-  runs `check_panel.py` once per Canadian locale. Only the panel cases load
+  runs `check_panel.py` once per Canadian locale. Only the Python GTK cases load
   the two test rule files. No case launches the external dictation program.
 - `interrupted` rebuilds the probe for a separate
   [server loss during correction](#interrupt-an-inactive-correction).
@@ -124,11 +130,10 @@ and rediscovery, separate identities, unchanged files and failed saves.
 Importing the panel requires its GI libraries even without an audio server.
 The [localization tests](../audio/test_localization.py) check gain formatting,
 language preferences and fallback. The catalog test needs GNU gettext's
-`msgfmt`. To check all French messages against the panel source, run
+`msgfmt`. To check the shared French catalog against both panels, run
 
 ```sh
-make translations
-xgettext --keyword=tr --from-code=UTF-8 -o - audio/gains.py | msgcmp po/fr.po -
+tools/check static
 ```
 
 ## GTK and playback
@@ -147,6 +152,47 @@ These commands assume both Canadian locales are available (`locale -a`).
 the actual buttons. It verifies active and closed resets, the live stream's
 mute and asymmetric channels, list order, hiding an entry across a panel
 restart and its return on new playback. It does not need the Codex helper.
+
+## Read-only Rust panel
+
+Run `tools/check panel` from the public root. The normal build is
+`cargo build --locked`. The check also builds with `--frozen --features bench`
+and compiles `build/locale/fr/LC_MESSAGES/volume-scout.mo`. Launch from the
+public root inside the bench so the preview can find the catalog. The default
+build has no test protocol. The Python launcher and hook are independent.
+
+The [driver](../audio/check_rust_panel.py) expects one `PASS: Rust panel` line
+per case with suffix `fr`, `en` or `mixed`, then the suite prints `OK panel`.
+Each case uses a new namespace, private Broadway display and bus, TestSink
+and a server without the rule. Mixed preferences select English before
+French with French numeric formatting. A history fixture includes an unknown
+mute state, gain 0.000061 and a hidden entry.
+
+1. Close synthetic players before launching the window. Read the mapped GTK
+   labels, including a muted saved 0.25 with FL 0.125 and FR 0.5, the last
+   observation and a shared notification with no inferred sender.
+2. Check both live serials at 0.5 and 0.125 against the graph. Require one
+   remaining stream after the first closes and the updated saved 0.125
+   after both close.
+3. Stall the GTK thread by handshake. Observe three short players through
+   Props and removal on the PipeWire thread. Resume GTK and require the
+   final 0.875 or an explicit gap. Stop the private server by handle, check
+   that live state becomes unknown and close the window cleanly.
+4. Compare history and profile bytes, inode and modification time across
+   quiet intervals. WirePlumber can legitimately save the driver's changes.
+   Verify TestSink and the playback population. A private Unix socket relay
+   checks the panel's entire outgoing native message sequence, including
+   five binds and five subscriptions. Unexpected requests, missing headers
+   or incomplete teardown fail the case. The exact sequence depends on the
+   tested PipeWire version. Review protocol changes before updating it.
+
+The harness inspects actual mapped label text. It does not check pixel layout,
+measure audio samples or test a desktop launcher. The deterministic tests
+also exercise pending gains, identity changes and bounded delivery. A fake
+profile reader exercises the same admission, cancellation and terminal
+result handling used for background scans. A separate GLib test closes a
+subscription with a view already queued. The application has no correction
+controls, audio write path or history writer.
 
 ## Experimental Rust audio probe
 

@@ -71,3 +71,45 @@ msgstr "Les applications apparaîtront dès qu’elles ouvriront un flux de lect
 
 msgid "A gain of 1 leaves the signal unchanged. Forgotten applications return on their next audio stream."
 msgstr "Un gain de 1 laisse le signal inchangé. Une application oubliée reviendra au prochain flux audio."
+
+msgid "Shared notification"
+msgstr "Notification partagée"
+
+msgid "Unknown application"
+msgstr "Application inconnue"
+
+msgid "Live #{serial}"
+msgstr "En direct #{serial}"
+
+msgid "Saved profile"
+msgstr "Profil mémorisé"
+
+msgid "Last observation"
+msgstr "Dernière observation"
+
+msgid "gain {value}"
+msgstr "gain {value}"
+
+msgid "gain unknown"
+msgstr "gain inconnu"
+
+msgid "muted"
+msgstr "son coupé"
+
+msgid "unmuted"
+msgstr "son activé"
+
+msgid "mute unknown"
+msgstr "sourdine inconnue"
+
+msgid "Discovering streams…"
+msgstr "Recherche de flux…"
+
+msgid "Connected"
+msgstr "Connecté"
+
+msgid "Disconnected · live state unknown"
+msgstr "Déconnecté · état du direct inconnu"
+
+msgid " · observation gap"
+msgstr " · lacune d’observation"

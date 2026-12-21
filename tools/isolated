@@ -2,7 +2,7 @@
 # Internal entry point. tools/check supplies a fresh public tree and build.
 set -euo pipefail
 case ${1-} in
-    unit|preflight|control|interrupted|rust|profiles|inactive|fr|en) ;;
+    unit|preflight|control|interrupted|rust|profiles|inactive|fr|en|panel-fr|panel-en|panel-mixed) ;;
     *) echo "Unknown bench case" >&2; exit 2 ;;
 esac
 
@@ -15,12 +15,19 @@ done <<< "$files"
 case $1 in
     control|interrupted|rust|profiles|inactive) artifact=volume-scout-probe ;;
     fr|en) artifact=build/locale/fr/LC_MESSAGES/volume-scout.mo ;;
+    panel-fr|panel-en|panel-mixed) artifact=volume-scout ;;
     *) artifact= ;;
 esac
 if [[ -n $artifact ]]; then
     [[ -f $artifact && $(realpath "$artifact") == "$PWD/$artifact" ]] ||
         { echo "Missing or linked $artifact" >&2; exit 1; }
     mounts+=(--ro-bind "$PWD/$artifact" "/sc/$artifact")
+fi
+if [[ $1 == panel-* ]]; then
+    catalog=build/locale/fr/LC_MESSAGES/volume-scout.mo
+    [[ -f $catalog && $(realpath "$catalog") == "$PWD/$catalog" ]] ||
+        { echo "Missing or linked $catalog" >&2; exit 1; }
+    mounts+=(--ro-bind "$PWD/$catalog" "/sc/$catalog")
 fi
 mask=()
 if [[ -d /usr/lib/chatgpt ]]; then
@@ -31,7 +38,7 @@ exec bwrap --die-with-parent --unshare-all --new-session --clearenv \
     --symlink usr/lib64 /lib64 --symlink usr/lib /lib --symlink usr/bin /bin \
     --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run \
     --tmpfs /usr/share/dbus-1/services "${mounts[@]}" --chdir /sc \
-    --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
+    --setenv SCOUT_ISOLATED 1 --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
     --setenv HOME /tmp/home --setenv XDG_RUNTIME_DIR /run/scout \
     --setenv XDG_CONFIG_HOME /tmp/home/config --setenv XDG_STATE_HOME /tmp/home/state \
     --setenv XDG_DATA_HOME /tmp/home/data --setenv XDG_CACHE_HOME /tmp/home/cache \
@@ -64,8 +71,10 @@ print("PyGObject", gi.__version__)
 for language in ("fr", "en"):
     print(locale.setlocale(locale.LC_ALL, language + "_CA.UTF-8"))'
         ;;
-    fr|en)
-        export LANGUAGE="$1" LC_ALL="${1}_CA.UTF-8"
+    fr|en|panel-fr|panel-en|panel-mixed)
+        language=${1#panel-}
+        if [[ $language == mixed ]]; then language=fr; fi
+        export LANGUAGE="$language" LC_ALL="${language}_CA.UTF-8"
         python3 -B -c '
 import locale, os
 print(locale.setlocale(locale.LC_ALL, ""))
@@ -88,7 +97,9 @@ raise SystemExit(Gdk.Display.get_default() is None)'; do
     if (( SECONDS >= deadline )); then echo "Broadway unavailable" >&2; exit 1; fi
     sleep 0.1
 done
-if [[ $1 != preflight ]]; then
+if [[ $1 == panel-* ]]; then
+    python3 -B audio/check_rust_panel.py /sc/volume-scout "${1#panel-}"
+elif [[ $1 != preflight ]]; then
     python3 -B audio/check_panel.py
 fi
 CASE

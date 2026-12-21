@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 /build/locale/
 /rust-probe/target/
+
+/target/

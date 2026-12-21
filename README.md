@@ -40,6 +40,10 @@ before using them.
 
 ## Development
 
+The [Rust panel](docs/testing.md#read-only-rust-panel) is a read-only preview.
+Run `tools/check panel` to try it on synthetic streams in a private display.
+Python remains the reference and the desktop launcher is unchanged.
+
 - [How the panel works](docs/architecture.md)
 - [Run the tests and reproduce the failure](docs/testing.md)
 - [Compare the experimental Rust client with Python on a disposable audio server](docs/testing.md#experimental-rust-audio-probe)
