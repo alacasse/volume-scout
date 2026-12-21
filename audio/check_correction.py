@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from unittest.mock import patch
 
 import gains
 import repro
@@ -16,7 +17,8 @@ from check_rust import KEY, CHANNELS, configure, nodes, observed, play, wait
 from check_rust_panel import Panel
 
 LOSSES = ("before", "after", "read-loss")
-VETOES = ("veto-active", "veto-unknown", "veto-stale", "veto-final")
+EARLY_VETOES = ("veto-active", "veto-unknown", "veto-stale")
+VETOES = (*EARLY_VETOES, "veto-final", "veto-final-unknown", "veto-final-stale")
 CASES = (
     *LOSSES,
     *VETOES,
@@ -62,8 +64,10 @@ class CorrectionPanel(Panel):
         assert count("TERMINAL") == int(
             case not in ("voluntary", "refusals")
         ), self.transcript
-        player = case not in ("voluntary", "refusals", *VETOES[:3])
+        player = case not in ("voluntary", "refusals", *EARLY_VETOES)
         assert count("PREPARED") == count("REAPED") == int(player), self.transcript
+        if case in LOSSES:
+            assert count("READY") == 2 and count("CORE_LOST") == 1, self.transcript
         if player:
             prepared = next(
                 line for line in self.transcript if line.startswith("PREPARED ")
@@ -73,6 +77,9 @@ class CorrectionPanel(Panel):
                 f"REAPED {pid}" in self.transcript and not Path(f"/proc/{pid}").exists()
             )
             for line in self.transcript:
+                # Object serials are scoped to the core generation.
+                if line == "READY 2":
+                    break
                 if line.startswith("{"):
                     assert not any(
                         f"#{serial} " in detail
@@ -104,7 +111,7 @@ def verify(props, gain, peer=False):
     assert props["channelVolumes"] == (PEER if peer else CHANNELS), props
 
 
-def disconnect(stack, home, panel, server, case):
+def disconnect(stack, services, home, panel, server, case, temporary):
     server.terminate()
     assert server.wait(timeout=3) == 0
     terminal, message = {
@@ -114,23 +121,86 @@ def disconnect(stack, home, panel, server, case):
     }[case]
     panel.line("CORE_LOST 1")
     panel.line("TERMINAL " + terminal)
-    panel.view(
+    lost = panel.view(
         lambda v: "Déconnecté" in v["status"] and message in v["correction"],
         "private server loss",
     )
-    # Only the core is needed to prove discovery on a second connection.
-    repro.start(stack, "pipewire")
-    wait(lambda: (home / "pipewire-0").exists(), "replacement private socket")
+    # Reap the first policy manager and Pulse server before rebuilding the
+    # complete private stack. Never edit WirePlumber state to force recovery.
+    services.close()
+    # Match the first stack's runtime directory, independently of Broadway.
+    with patch.dict(os.environ, XDG_RUNTIME_DIR=str(home),
+                    DBUS_SESSION_BUS_ADDRESS=f"unix:path={home}/no-bus"):
+        core = repro.start(stack, "pipewire")
+        wait(lambda: (home / "pipewire-0").is_socket(), "replacement private socket")
+        manager = repro.start(stack, "wireplumber", "-p", "policy")
+        pulse = repro.start(stack, "pipewire-pulse")
+
+    def sink_ready():
+        result = subprocess.run(
+            ["pactl", "get-default-sink"], capture_output=True, text=True, timeout=3
+        )
+        return result.returncode == 0 and result.stdout.strip() == "TestSink"
+
+    wait(sink_ready, "replacement policy and Pulse stack")
+    assert manager.poll() is None
+    # After dispatch, measure the persisted value without predicting it.
+    profiles = gains.saved_profiles()
+    target = profiles[KEY]
+    expected = target["volume"]
+    verify(target, expected)
+    if case == "before":
+        assert expected == 0.25
+    verify(profiles["application.name:" + WITNESS], 0.5, True)
+    peer_details = "gain 0,5 · son activé · FL 0,75 · FR 0,25"
+    retained = lost["correction"]
+    assert "Profil après fermeture : pas encore observé" in retained
+    if case == "read-loss":
+        assert f"Relecture du flux temporaire #{temporary} : {details_for(1)}" in retained
     panel.send("reconnect")
     panel.line("READY 2")
     panel.view(
-        lambda v: v["status"] == "Connecté" and message in v["correction"],
+        lambda v: v["status"] == "Connecté" and retained == v["correction"]
+        and ["ScoutBench", "Profil mémorisé · " + details_for(expected)] in v["rows"]
+        and [WITNESS, "Profil mémorisé · " + peer_details] in v["rows"],
         "new connection, old result retained",
     )
-    assert not list(nodes(None))
+    wait(lambda: not list(nodes(None)), "old streams removed")
+    player, serial = play(stack)
+    wait(lambda: observed(serial).get("volume") == expected, "recovered target")
+    verify(observed(serial), expected)
+    panel.view(
+        lambda v: any(
+            title == "ScoutBench" and f"#{serial} · {details_for(expected)}" in detail
+            for title, detail in v["rows"]
+        ) and v["correction"] == retained,
+        "new generation target and retained result",
+    )
+    # This non-default saved profile proves that the replacement manager
+    # restored policy; READY and a default gain of one cannot prove that.
+    key = "application.name:" + WITNESS
+    verify(gains.saved_profiles()[key], 0.5, True)
+    _, peer = play(stack, name=WITNESS)
+    wait(lambda: observed(peer).get("volume") == 0.5, "replacement policy restore")
+    verify(observed(peer), 0.5, True)
+    panel.view(
+        lambda v: [WITNESS, f"En direct #{peer} · {peer_details}"] in v["rows"]
+        and v["correction"] == retained,
+        "replacement witness and unchanged prior evidence",
+    )
+    assert all(proc.poll() is None for proc in (core, manager, pulse))
+    sinks = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sinks"]))
+    sink = next(s["index"] for s in sinks if s["name"] == "TestSink")
+    inputs = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"]))
+    assert len(inputs) == 2 and all(i["sink"] == sink for i in inputs), inputs
+    assert len(list(nodes(None))) == 2, "unexpected technical reader after recovery"
+    print(f"RESTORED {case} manager={manager.pid} target=#{serial} disk/live={expected} "
+          f"witness=#{peer} disk/live=0.5 sink=TestSink")
+    player.terminate()
+    player.wait(timeout=3)
 
 
-def exercise(stack, home, server, panel, case, witness, baseline):
+def exercise(stack, services, home, server, panel, case, witness, baseline):
     panel.line("READY 1")
 
     def displayed(v):
@@ -184,7 +254,7 @@ def exercise(stack, home, server, panel, case, witness, baseline):
     if case == "read-loss":
         panel.line(f"READ {temporary}")
     if case in LOSSES:
-        disconnect(stack, home, panel, server, case)
+        disconnect(stack, services, home, panel, server, case, temporary)
         return
     value = 1
     if case == "happy":
@@ -225,7 +295,9 @@ def exercise(stack, home, server, panel, case, witness, baseline):
 
 
 def details_for(value):
-    return f"gain {value} · son coupé · FL 0,125 · FR 0,5".replace(".", ",")
+    # WirePlumber JSON can represent unity as either 1 or 1.0.
+    gain = f"{value:.6f}".rstrip("0").rstrip(".").replace(".", ",")
+    return f"gain {gain} · son coupé · FL 0,125 · FR 0,5"
 
 
 def reopen(stack, panel, case, witness_player, witness, baseline):
@@ -274,7 +346,8 @@ def run(binary, case):
     assert bus.startswith("unix:")
     with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
         home = Path(folder)
-        server = repro.session(stack, home, False)
+        services = stack.enter_context(ExitStack())
+        server = repro.session(services, home, False)
         os.environ.update(
             XDG_RUNTIME_DIR=runtime,
             DBUS_SESSION_BUS_ADDRESS=bus,
@@ -305,6 +378,13 @@ def run(binary, case):
         configure(witness, 0.5, False, PEER)
         baseline = observed(witness)
         verify(baseline, 0.5, True)
+        if case in LOSSES:
+            key = "application.name:" + WITNESS
+            wait(
+                lambda: gains.saved_profiles().get(key, {}).get("volume") == 0.5,
+                "discriminating witness saved before loss",
+            )
+            verify(gains.saved_profiles()[key], 0.5, True)
         verify(gains.saved_profiles()[KEY], 0.25)
         if case == "voluntary":
             player, serial = play(stack)
@@ -316,7 +396,7 @@ def run(binary, case):
                 "voluntary gain",
             )
         panel = CorrectionPanel(stack, binary)
-        exercise(stack, home, server, panel, case, witness, baseline)
+        exercise(stack, services, home, server, panel, case, witness, baseline)
         if case not in LOSSES:
             assert observed(witness) == baseline
             if case != "close":

@@ -37,11 +37,15 @@ tools/check interrupted
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
 clean export before sharing results. Expect 14 Python tests, 13 Rust probe
-tests and 23 Rust application tests. Each successful check after `list`
+tests and 26 Rust application tests. Each successful check after `list`
 ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
 affected check incomplete. Keep isolation enabled when troubleshooting.
+
+For detector changes, also run the separate [diskless VM check](docs/testing.md#normal-dictation-detector).
+The GTK bench simulates detector results. Never run the ignored detector test
+directly on the host.
 
 Check that channel levels, mute and unrelated streams are preserved. Describe
 the observable change and the scenarios you ran in your pull request.

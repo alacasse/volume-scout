@@ -146,6 +146,7 @@ pub struct Evidence {
     closed: bool,
     retired: bool,
     start: Instant,
+    cleaned_at: Option<Instant>,
 }
 impl Evidence {
     pub(crate) fn new(request: u64, t: &Target, now: Instant) -> Self {
@@ -170,6 +171,7 @@ impl Evidence {
             closed: false,
             retired: false,
             start: now,
+            cleaned_at: None,
         }
     }
     pub(crate) fn expired(&self, now: Instant) -> bool {
@@ -190,11 +192,12 @@ impl Evidence {
     pub(crate) fn retired(&mut self) {
         self.retired = true;
     }
-    pub(crate) fn finish(&mut self) -> Option<Outcome> {
+    pub(crate) fn finish(&mut self, now: Instant) -> Option<Outcome> {
         if self.outcome.is_some() {
             return None;
         }
         self.retired = !self.cleanup_failed;
+        self.cleaned_at = self.retired.then_some(now);
         self.outcome = Some(if self.read.is_some() {
             Outcome::ReadBack
         } else if self.sent.is_some() {
@@ -205,7 +208,7 @@ impl Evidence {
         self.outcome
     }
     pub(crate) fn scan(&mut self, scan: &Scan, now: Instant) {
-        if self.outcome != Some(Outcome::ReadBack) || self.cleanup_failed {
+        if self.outcome != Some(Outcome::ReadBack) {
             return;
         }
         if self
@@ -215,7 +218,10 @@ impl Evidence {
         {
             return;
         }
-        self.late |= now.duration_since(self.start) >= Duration::from_secs(5);
+        let Some(elapsed) = self.cleaned_at.and_then(|t| now.checked_duration_since(t)) else {
+            return;
+        };
+        self.late |= elapsed >= Duration::from_secs(5);
         if let Some(e) = scan.unique(&self.name) {
             self.saved = Some(e.levels.clone());
         }

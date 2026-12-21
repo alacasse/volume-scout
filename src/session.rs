@@ -231,7 +231,7 @@ impl Session {
     }
     pub fn finish(&self, command: &Command) {
         self.update(|e| {
-            if let Some(outcome) = e.finish() {
+            if let Some(outcome) = e.finish(Instant::now()) {
                 command.complete();
                 #[cfg(feature = "bench")]
                 crate::bench::emit(format!(

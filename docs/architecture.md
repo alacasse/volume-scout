@@ -82,9 +82,12 @@ atomic transition decides cancellation versus dispatch. Intermediate views
 can be skipped, but every subsequent view carries the result until another
 gesture. A [worker](../src/local.rs) checks disk and the known dictation
 process signature before launch and again before dispatch. Active, unavailable
-or stale detection blocks correction. As in the Python panel, an unknown
-signature or an invisible process may escape detection. Only the isolated
-test build can simulate a clear result.
+or stale detection blocks correction. A sample expires at 250 ms. The normal
+detector treats `pgrep` exit 1 as no visible match. A live process outside
+its PID namespace can produce exactly that result, as can an unrecognized
+signature. Neither check establishes full visibility or covers the entire
+interval between checks. The [VM test](testing.md#normal-dictation-detector)
+exercises the normal detector separately from the simulated GTK bench.
 
 A separate supervisor launches a silent stereo `pacat` on the local Pulse
 socket, checks the child handle and reaps it on teardown. The graph owner
@@ -106,6 +109,11 @@ nor the subscription cache proves the value. Missing proof leaves the
 request unconfirmed. A different value is reported without retry.
 
 After removal, the panel tracks the first compatible real playback and
-scans admitted after cleanup separately. A missed observation, delayed
-save or mismatch does not trigger another write. Closing the window ends
+scans admitted after cleanup separately. The five-second save observation
+window starts at successful cleanup. A scan at or beyond that threshold
+flags a delay if no earlier scan established the expected values. A later
+match retains the warning. This measures when evidence became available to
+the panel. It cannot date the actual disk write. The original 20-second
+operation limit and five-second phase waits are independent. A missed
+observation, delayed save or mismatch does not trigger another write. Closing the window ends
 tracking. See the [isolated checks](testing.md#rust-manual-correction).

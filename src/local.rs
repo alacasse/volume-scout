@@ -44,11 +44,15 @@ fn veto(final_check: bool) -> Veto {
     // A bench binary never falls through to host detection.
     match scenario().as_deref() {
         Some("veto-active") => Veto::Active,
-        Some("veto-final") if final_check => Veto::Active,
-        Some("veto-stale") => Veto::Clear(Instant::now() - std::time::Duration::from_secs(1)),
+        Some("veto-final" | "veto-final-unknown" | "veto-final-stale") if !final_check => {
+            Veto::Clear(Instant::now())
+        }
+        Some("veto-final") => Veto::Active,
+        Some("veto-stale" | "veto-final-stale") => {
+            Veto::Clear(Instant::now() - std::time::Duration::from_secs(1))
+        }
         Some(
-            "happy" | "after" | "before" | "close" | "race" | "veto-final" | "cancel" | "read-loss"
-            | "diverge",
+            "happy" | "after" | "before" | "close" | "race" | "cancel" | "read-loss" | "diverge",
         ) => Veto::Clear(Instant::now()),
         _ => Veto::Unknown,
     }
@@ -203,3 +207,7 @@ impl Players {
         })
     }
 }
+
+#[cfg(all(test, not(feature = "bench")))]
+#[path = "local_vm_tests.rs"]
+mod vm_tests;

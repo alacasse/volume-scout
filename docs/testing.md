@@ -78,7 +78,7 @@ Remove the temporary export after inspection.
   Resolving versions alone does not verify the compiler flags.
 - `rust` fetches with `--locked`, builds with `--frozen` into an empty target,
   repeats with `--locked`, requires seven reference tests and six Rust
-  [operation tests](../rust-probe/src/outcome.rs) plus 23 application tests to pass,
+  [operation tests](../rust-probe/src/outcome.rs) plus 26 application tests to pass,
   denies Clippy warnings on all targets and checks the feature tree,
   duplicate dependencies and metadata. Duplicate versions are diagnostic.
   The root package and the standalone probe have independent lockfiles and
@@ -223,22 +223,64 @@ build has none of those controls.
   shared notification, history-only row and active witness have no action.
   **race** introduces and removes a second client before releasing the
   prepared player. **cancel** and **close** interrupt preparation.
-  **veto-active**, **veto-stale**, **veto-unknown** and **veto-final**
-  require zero attempts. The last blocks only the second check.
+  **veto-active**, **veto-stale** and **veto-unknown** block admission.
+  **veto-final**, **veto-final-stale** and **veto-final-unknown** block
+  the second check after preparation. Require zero attempts, one refusal,
+  no replay and, for the latter three, a reaped player.
 - **diverge** uses a separate client to set 0.375 after the request and
   before the fresh read. Require that discrepancy through reopening with
   no retry. **before**, **after** and **read-loss** stop the private core
   at preparation, after dispatch with the read held, or after acquiring the
   read. Require respectively zero attempts, one unconfirmed attempt and
-  one retained read. Check a single terminal result and reconnect to a new
-  core on the same private path. This checks discovery and absence of replay,
-  not restoration by a replacement policy manager.
+  one retained read. Require one terminal result, then reap the original
+  services and restart PipeWire, WirePlumber policy and Pulse on the same
+  private state. On generation two, compare saved rows, two new streams and
+  mapped labels with the independent disk observations. Require the exact
+  non-default witness levels, both streams routed to TestSink and no other
+  playback. The prior correction evidence must stay unchanged through
+  playback. A restored gain cannot establish whether an interrupted request
+  took effect on the first server.
 
-The model tests inject monotonic time for expiry, late disk updates and
-playback that changes or disappears before complete Props. They also cover
-a changed unknown profile field, stale generations and replacement identities.
-These cases do not measure server save latency or detect inaudible frames.
-No test runs the actual dictation helper or validates desktop detection.
+The 16 cases use synthetic playback. Model tests separately inject monotonic
+time for a seven-second preparation with immediate save, scans before
+cleanup, failed cleanup, the five-second boundary, missing or differing
+values and a later match. They also inject stale events after serial reuse.
+These tests measure neither native save latency nor the first audio frames.
+
+## Normal dictation detector
+
+Run this **separate** qualification from a clean public export on Fedora
+x86-64 with the Rust prerequisites above and a populated locked Cargo
+cache. Provide QEMU with TCG and PC firmware, cpio, ldd, procps-ng,
+util-linux and a trusted, readable kernel with initramfs, devtmpfs, serial
+console and PID/mount namespaces built in. For example, with a suitable
+distribution kernel and an empty temporary Cargo target, run
+
+```sh
+tools/veto-vm "/boot/vmlinuz-$(uname -r)"
+```
+
+The [runner](../tools/veto-vm) compiles the library tests with no features,
+checks Cargo's feature list and boots a fresh RAM-only guest. It supplies
+only the test executable, guest init, inert fixtures, pgrep, unshare and
+system libraries. No host initrd, disk, shared folder, network adapter,
+audio device or external helper is supplied. The ignored [test](../src/local_vm_tests.rs)
+requires a guest boot token. Never invoke that test directly on the host.
+A missing prerequisite or evidence line leaves this check incomplete.
+
+Require `Library test features: []`, the individual guest observations and
+`OK veto-vm`. The normal worker samples at both stages. The guest starts
+without a matching process, then launches a supervised inert child and a
+second inert process with the exact helper argv. A visible match vetoes
+dispatch and admission. The test closes the lease and verifies reaping.
+Missing pgrep yields unknown. A clear sample at age 250 ms is rejected.
+
+**Known limitation.** A nested PID namespace with its own procfs sees no
+match even while the outer guest detects the same fixture before and after.
+Exit 1 cannot distinguish these cases. Passing this test reproduces that
+blind spot. The guest has no audio stack or saved profile. The separate GTK
+cases above exercise actual cancellation, attempt counts and teardown using
+simulated vetoes. Neither suite establishes desktop-wide visibility.
 
 ## Experimental Rust audio probe
 

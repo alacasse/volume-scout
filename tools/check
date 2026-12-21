@@ -55,6 +55,7 @@ src/correction_tests.rs
 src/domain.rs
 src/lib.rs
 src/local.rs
+src/local_vm_tests.rs
 src/main.rs
 src/reset.rs
 src/session.rs
@@ -63,6 +64,7 @@ src/ui.rs
 tests/alert.rs
 tools/check
 tools/isolated
+tools/veto-vm
 """.split()
 
 PYTHON_TESTS = """
@@ -104,6 +106,9 @@ audio::reset::tests::scalar_only
 audio::reset::tests::pinned_identity_cannot_be_replaced
 domain::correction_tests::version_and_fleeting_arrivals_invalidate_click
 domain::correction_tests::strict_profile_and_veto
+domain::correction_tests::slow_preparation_immediate_save
+domain::correction_tests::reused_serial_cannot_complete_old_request_after_reconnect
+domain::correction_tests::save_threshold_and_cleanup_are_independent_of_request_expiry
 domain::correction_tests::stale_replies_deadline_and_single_terminal
 domain::correction_tests::late_save_real_playback_and_missed_alert
 session::correction_queue::double_click_cancel_close_and_saturated_views
@@ -128,7 +133,8 @@ session::tests::publication_race
 MANIFEST = ["--manifest-path", "rust-probe/Cargo.toml"]
 PROBE = "volume-scout-probe"
 CORRECTIONS = ("happy", "voluntary", "veto-active", "veto-unknown", "veto-stale",
-               "veto-final", "race", "before", "after", "close", "cancel", "read-loss", "diverge", "refusals")
+               "veto-final", "veto-final-unknown", "veto-final-stale",
+               "race", "before", "after", "close", "cancel", "read-loss", "diverge", "refusals")
 OBSERVATIONS = {
     **{"correction-" + case: "PASS: correction " + case for case in CORRECTIONS},
     "panel-fr": "PASS: Rust panel fr",
