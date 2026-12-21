@@ -12,6 +12,14 @@ pub struct AudioProperties<'a> {
 }
 
 impl AudioProperties<'_> {
+    pub(crate) fn nonempty(self) -> Self {
+        Self {
+            app_id: self.app_id.filter(|s| !s.is_empty()),
+            name: self.name.filter(|s| !s.is_empty()),
+            binary: self.binary.filter(|s| !s.is_empty()),
+        }
+    }
+
     pub(crate) fn is_codex_profile_only(self) -> bool {
         self.app_id == Some("local.codex.playback") && self.name.is_none() && self.binary.is_none()
     }
@@ -91,6 +99,7 @@ impl Criteria {
     /// distinct ID, otherwise keep the available name and binary together.
     /// A suggested name alone still requires more evidence for attribution.
     pub fn suggest(observed: AudioProperties<'_>, scope: AppIdScope) -> Option<Self> {
+        let observed = observed.nonempty();
         let required = if observed.is_codex() {
             AudioProperties {
                 app_id: None,
@@ -98,7 +107,7 @@ impl Criteria {
                 binary: Some("ChatGPT"),
             }
         } else if scope == AppIdScope::Distinct
-            && !matches!(observed.app_id, None | Some("" | "local.codex.playback"))
+            && !matches!(observed.app_id, None | Some("local.codex.playback"))
         {
             AudioProperties {
                 app_id: observed.app_id,
@@ -107,11 +116,44 @@ impl Criteria {
         } else {
             AudioProperties {
                 app_id: None,
-                name: observed.name.filter(|s| !s.is_empty()),
-                binary: observed.binary.filter(|s| !s.is_empty()),
+                name: observed.name,
+                binary: observed.binary,
             }
         };
         Self::new(required).ok()
+    }
+
+    // A missing requirement could conceal a second match, e.g. the
+    // excluded launcher when the shared ID is present but its binary is not.
+    pub(crate) fn shares_field(&self, observed: AudioProperties<'_>) -> bool {
+        let required = self.properties();
+        (required.app_id.is_some() && observed.app_id.is_some())
+            || (required.name.is_some() && observed.name.is_some())
+            || (required.binary.is_some() && observed.binary.is_some())
+    }
+
+    pub(crate) fn could_match(&self, observed: AudioProperties<'_>) -> bool {
+        let required = self.properties();
+        self.matches(AudioProperties {
+            app_id: observed.app_id.or(required.app_id),
+            name: observed.name.or(required.name),
+            binary: observed.binary.or(required.binary),
+        })
+    }
+
+    // Can one opening satisfy both conjunctions? Try both binary spellings
+    // through the regular matcher, including asymmetric Codex aliases.
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        let a = self.properties();
+        let b = other.properties();
+        [a.binary, b.binary].into_iter().any(|binary| {
+            let opening = AudioProperties {
+                app_id: a.app_id.or(b.app_id),
+                name: a.name.or(b.name),
+                binary,
+            };
+            self.matches(opening) && other.matches(opening)
+        })
     }
 
     fn matches(&self, observed: AudioProperties<'_>) -> bool {
@@ -150,7 +192,7 @@ impl Catalog {
 
     /// Consider every identity with criteria, even excluded members of the
     /// same application. A second match always makes attribution ambiguous.
-    /// A catalog built with Catalog::new has no criteria.
+    /// Catalog::new starts with no criteria.
     pub fn recognize(&self, observed: AudioProperties<'_>) -> Recognition {
         let mut matches = self.criteria.iter().filter(|(_, c)| c.matches(observed));
         let Some((&id, criteria)) = matches.next() else {

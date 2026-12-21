@@ -6,7 +6,20 @@ use crate::{
     SeparationChoice, SeparationPreview,
 };
 
+pub(crate) mod discovery;
 pub(crate) mod preferences;
+
+impl IdentityId {
+    // Restoration and discovery share a sequence. A caller can also supply
+    // arbitrary numbers, so discovery checks the current catalog for clashes.
+    fn generated() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
+        Self(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("generated identity IDs exhausted"),
+        )
+    }
+}
 
 /// Process-local handle. A removed application never lends its ID to a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -144,6 +157,7 @@ impl Entry {
 
 pub struct Catalog {
     known: BTreeMap<ApplicationId, Entry>,
+    history: Vec<discovery::HistoryEntry>,
     // Membership and protection edits never change the set of candidates.
     pub(crate) criteria: BTreeMap<IdentityId, Criteria>,
     suspended: bool,
@@ -205,6 +219,7 @@ impl Catalog {
         Ok(Self {
             known,
             criteria,
+            history: Vec::new(),
             suspended: false,
             unattributed: None,
         })

@@ -89,8 +89,9 @@ Remove the temporary export after inspection.
   [grouping tests](../core/tests/grouping.rs), nine
   [protection tests](../core/tests/protection.rs), nine
   [recognition tests](../core/tests/recognition.rs), three
-  [preference tests](../core/tests/preferences.rs) and five
-  [validation tests](../core/tests/validation.rs) must pass by name. The catalog
+  [preference tests](../core/tests/preferences.rs), five
+  [validation tests](../core/tests/validation.rs) and 14
+  [discovery tests](../core/tests/discovery.rs) must pass by name. The catalog
   tests cover independent playbacks, shared profiles and matching labels,
   favorites after closure, unknown activity and invalid references.
   The grouping tests move and separate identities, check activity across
@@ -109,7 +110,13 @@ Remove the temporary export after inspection.
   They check key stability, homonyms, explicit gains and fresh observations.
   Validation covers multiple simultaneous errors, duplicates, missing
   criteria, empty groups, profile-only evidence and out-of-range gains.
-  All 39 tests use supplied data in memory. They
+  Discovery checks historical keys, partial and ambiguous observations,
+  handle collisions and repeated openings. It adds a player and a Skyrim
+  homonym while suspended, verifies separate measurements and resumes
+  only the game's request. A newly starred application survives a round trip.
+  It checks historical links before and after discovery and collisions
+  between independently discovered IDs and binaries in both orders.
+  All 53 tests use supplied data in memory. They
   cannot verify live properties, persistence, rule loading or audio effects.
 - `config` fetches the [adapter](../config/Cargo.toml) dependencies with
   `--locked`, then goes offline for formatting, frozen build, tests and

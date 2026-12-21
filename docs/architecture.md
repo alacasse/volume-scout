@@ -31,6 +31,24 @@ original gain, the writer or the user's intent. The prototype detects a
 specific helper command line with `pgrep`. A different helper path or command
 can go undetected.
 
+## Standalone Rust catalog
+
+The [in-memory library](../core/src/lib.rs) accepts restored preferences,
+visible history and newly observed application properties independently.
+Neither panel uses it yet. History preserves the panel's ordered keys,
+titles, gains and mute values. A key can refer to several sources and a
+value can come from a saved profile. The combined view links a record to a member
+only when the caller confirms a distinct application ID and the ID alone
+identifies that member unambiguously. Names and other unresolved keys stay
+visible as separate historical entries. Historical facts supply no playback,
+live measurement, profile or requested gain.
+
+[Discovery](../CONTRIBUTING.md#add-history-and-discover-new-applications)
+reuses a recognized identity or adds a separate application with default
+settings. Only a complete playback snapshot changes known activity.
+A new application enters preferences when customized. History stays out
+of preferences and must be supplied again on restoration.
+
 <a id="read-only-rust-preview"></a>
 
 ## Rust preview

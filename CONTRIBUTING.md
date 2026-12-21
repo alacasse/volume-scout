@@ -39,7 +39,7 @@ tools/check interrupted
 
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
-clean export before sharing results. Expect 15 Python tests, 39 Rust core
+clean export before sharing results. Expect 15 Python tests, 53 Rust core
 tests, 19 configuration tests, 13 Rust probe tests and 39 Rust application tests. Each successful
 check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
@@ -59,7 +59,8 @@ coding agents can also consult [AGENTS.md](AGENTS.md).
 
 For the standalone [library](core/src/lib.rs), run `tools/check list` and
 `tools/check core`. Exercise the public API in the [catalog](core/tests/catalog.rs),
-[recognition](core/tests/recognition.rs), [grouping](core/tests/grouping.rs),
+[discovery](core/tests/discovery.rs), [recognition](core/tests/recognition.rs),
+[grouping](core/tests/grouping.rs),
 [protection](core/tests/protection.rs), [preferences](core/tests/preferences.rs)
 and [validation](core/tests/validation.rs) tests. The library uses only the
 Rust standard library. It never connects to a panel or audio server,
@@ -95,6 +96,44 @@ Only `Unique` returns an `IdentityId` through `attributed_identity()`.
 Submit the complete snapshot with `replace_playbacks`. A profile, role,
 PID or display title cannot establish the source. Neither recognition
 nor a protection request authorizes an audio write.
+
+#### Add history and discover new applications
+
+After restoring preferences, call `catalog.replace_history(&visible)` with
+the complete ordered list of visible `HistoryEntry` values. The caller
+filters forgotten keys and supplies the stored title, optional gain and
+optional mute. Use `HistoryKey::AppId(value, scope)` for `application.id` and
+`HistoryKey::AppName` for `application.name`. Read the entries through
+`catalog.history()`. A repeated, empty or NUL-containing key rejects the
+whole update. Replacing history leaves applications and playbacks intact.
+
+Use `catalog.entries()` for the combined list. Each application appears
+once with historical records tagged by member. All unlinked records follow
+as `HistoryOnly` rows in history order. Only supply `AppIdScope::Distinct`
+when independent evidence establishes the ID's scope. The stored key does
+not provide this evidence. A link requires that ID alone to resolve to a
+single member. Links are recalculated after discovery and grouping.
+
+For each opening, call `catalog.discover(label, properties, scope)` to
+reuse a recognized member or add a new application. Use the returned
+identity in the next complete playback snapshot. Discovery itself never
+changes activity. A label is used only at creation. To star the discovery,
+find its member in `applications()` and pass the application's ID to
+`set_favorite`. It will survive preference export and restoration.
+
+- An excluded member keeps its identity and exclusion. Missing properties
+  that could complete a competing partial match block attribution. Within
+  the same group, check every other member even if its fields are missing.
+- A new application requires a suggestion stronger than a name. When
+  criteria share a field and could match the same opening, discovery tries
+  all nonempty observed properties together. If these still overlap, it
+  refuses the addition. A binary alone cannot replace a requirement for
+  that binary and a specific name.
+- Different applications can use independent fields. A radio player known
+  by ID can coexist with a game known by binary. An opening matching both
+  is ambiguous.
+- On either discovery error, keep the playback with no identity. Retry
+  with more evidence. No existing criteria, choices or handles change.
 
 #### Edit preferences and groups
 

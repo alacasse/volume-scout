@@ -1,6 +1,5 @@
 //! Detached transfer values. Only the catalog manages live choices.
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{ApplicationId, Catalog, Entry, Identity};
 use crate::{Criteria, IdentityId, Inheritance, Protection};
@@ -188,7 +187,7 @@ impl Catalog {
         for app in snapshot.applications {
             let mut identities = Vec::new();
             for member in app.members {
-                let id = restored_identity();
+                let id = IdentityId::generated();
                 criteria.insert(id, member.criteria);
                 identities.push(Identity {
                     id,
@@ -212,18 +211,9 @@ impl Catalog {
         Ok(Self {
             known,
             criteria,
+            history: Vec::new(),
             suspended: snapshot.suspended,
             unattributed: None,
         })
     }
-}
-
-// Use the upper half for generated handles. Caller-assigned numbers in
-// other catalogs are unrestricted and have no meaning here.
-fn restored_identity() -> IdentityId {
-    static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
-    IdentityId(
-        NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .expect("restored identity IDs exhausted"),
-    )
 }
