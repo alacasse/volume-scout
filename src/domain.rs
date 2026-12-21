@@ -8,11 +8,11 @@ pub use correction::*;
 pub const LIMIT: usize = 256;
 const CODEX: &str = "local.codex.playback";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Epoch(pub u64);
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Serial(pub u64);
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StreamId {
     pub epoch: Epoch,
     pub serial: Serial,
@@ -64,6 +64,12 @@ pub struct Identity {
     role: Option<String>,
 }
 impl Identity {
+    pub(crate) fn raw_app_id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+    pub(crate) fn binary(&self) -> Option<&str> {
+        self.binary.as_deref()
+    }
     fn collides(&self, key: &Key) -> bool {
         self.app.as_ref() == Some(key)
             || self.scope.as_ref() == Some(key)

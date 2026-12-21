@@ -74,6 +74,14 @@ managed corrections on configuration failure. This instruction neither sets
 suspension nor confirms that a rule stopped. Activity starts unknown in all
 cases. Neither panel calls this API and startup writes no files.
 
+The [playback adapter](../src/observation.rs) translates one backend reading
+in memory. It passes the raw application ID, name and binary to the caller
+for catalog recognition, even when the panel displays a different Codex key.
+The playback starts unattributed. A Notification has shared restoration
+scope even without a sender. An ID or name alone leaves scope unknown.
+The adapter copies channel levels in backend order. The channel map stays
+with the original reading. Neither panel calls this adapter yet.
+
 <a id="read-only-rust-preview"></a>
 
 ## Rust preview

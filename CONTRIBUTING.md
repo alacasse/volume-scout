@@ -40,7 +40,7 @@ tools/check interrupted
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
 clean export before sharing results. Expect 15 Python tests, 53 Rust core
-tests, 19 configuration tests, 13 Rust probe tests and 50 Rust application
+tests, 19 configuration tests, 13 Rust probe tests and 58 Rust application
 tests. Each successful check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
@@ -234,6 +234,21 @@ loaded `Config` on success. On `LoadError::BlockManagedCorrections`, follow
 the [client responsibilities](docs/configuration.md#client-responsibilities)
 even when history also failed. Run `cargo test --locked --test startup`
 for the [read-only startup cases](tests/startup.rs).
+
+### Translate a playback
+
+Keep one `volume_scout::PlaybackIds` per catalog. Call `id_for(stream)` for
+each reading, `release(stream)` on close and `clear()` on disconnect. An
+exhausted allocator returns `None` for new openings. Never restart it while
+the catalog survives.
+
+Use `PlaybackObservation::new(id, identity.as_ref(), &levels)` in the root
+package. Pass its `properties` to the catalog, with
+`PlaybackObservation::APP_ID_SCOPE` for discovery. Only the catalog can
+provide the identity to assign to `playback.identity`. Check `invalid_levels`
+for backend errors, invalid values or inconsistent channel counts. A bad
+gain or channel vector becomes unknown independently of other measurements.
+Run `cargo test --locked --test observation` for the public adapter cases.
 
 ### Panel and probe
 
