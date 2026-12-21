@@ -3,9 +3,19 @@
 use gtk4::{self as gtk, glib, prelude::*};
 use std::{
     io::{self, Write},
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
+pub static MODIFIED: AtomicBool = AtomicBool::new(false);
+pub static PROCEED: AtomicBool = AtomicBool::new(false);
+pub static FINISH: AtomicBool = AtomicBool::new(false);
+static CASE: OnceLock<String> = OnceLock::new();
+pub fn case() -> &'static str {
+    CASE.get().map_or("", String::as_str)
+}
 static OUTPUT: OnceLock<async_channel::Sender<String>> = OnceLock::new();
 
 pub fn start() -> Option<thread::JoinHandle<()>> {
@@ -15,6 +25,7 @@ pub fn start() -> Option<thread::JoinHandle<()>> {
     {
         return None;
     }
+    let _ = CASE.set(crate::local::scenario().unwrap_or_default());
     let (tx, rx) = async_channel::bounded(64);
     OUTPUT.set(tx).ok()?;
     Some(thread::spawn(move || {
@@ -39,11 +50,19 @@ pub fn emit(line: String) {
         let _ = tx.try_send(line);
     }
 }
-pub fn attach(window: &libadwaita::ApplicationWindow) {
+pub fn attach(
+    window: &libadwaita::ApplicationWindow,
+    list: &gtk::ListBox,
+    cancel: &gtk::Button,
+    reconnect: &gtk::Button,
+) {
     if OUTPUT.get().is_none() {
         return;
     }
     let weak = window.downgrade();
+    let weak_list = list.downgrade();
+    let weak_cancel = cancel.downgrade();
+    let weak_reconnect = reconnect.downgrade();
     let (tx, rx) = async_channel::bounded(1);
     let reader = thread::spawn(move || {
         for line in io::stdin().lines().map_while(Result::ok) {
@@ -54,10 +73,59 @@ pub fn attach(window: &libadwaita::ApplicationWindow) {
         }
     });
     glib::spawn_future_local(async move {
-        if rx.recv().await.as_deref() == Ok("stall") {
-            emit("STALLED".into());
-            if rx.recv_blocking().as_deref() == Ok("resume") {
-                let _ = rx.recv().await;
+        while let Ok(command) = rx.recv().await {
+            match command.as_str() {
+                "stall" => {
+                    emit("STALLED".into());
+                    if rx.recv_blocking().as_deref() != Ok("resume") {
+                        break;
+                    }
+                }
+                "proceed" => {
+                    PROCEED.store(true, Ordering::Release);
+                }
+                "modified" => MODIFIED.store(true, Ordering::Release),
+                "finish" => {
+                    FINISH.store(true, Ordering::Release);
+                }
+                "cancel" => {
+                    if let Some(button) = weak_cancel.upgrade() {
+                        button.emit_clicked();
+                    }
+                }
+                "reconnect" => {
+                    if let Some(button) = weak_reconnect.upgrade() {
+                        button.emit_clicked();
+                    }
+                }
+                "close" => break,
+                name if name.starts_with("click ") => {
+                    let name = &name[6..];
+                    let mut clicked = false;
+                    if let Some(list) = weak_list.upgrade() {
+                        let mut index = 0;
+                        while let Some(row) = list.row_at_index(index) {
+                            index += 1;
+                            let Some(group) = row.child() else { continue };
+                            if group.first_child().and_then(read_label).as_deref() != Some(name) {
+                                continue;
+                            }
+                            let Some(button) = group
+                                .last_child()
+                                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                            else {
+                                continue;
+                            };
+                            if button.is_mapped() && button.is_sensitive() {
+                                button.emit_clicked();
+                                clicked = true;
+                            }
+                            break;
+                        }
+                    }
+                    emit(if clicked { "CLICKED" } else { "CLICK_REFUSED" }.into());
+                }
+                _ => {}
             }
         }
         if let Some(window) = weak.upgrade() {
@@ -71,7 +139,7 @@ fn read_label(widget: gtk::Widget) -> Option<String> {
     let label = widget.downcast::<gtk::Label>().ok()?;
     label.is_mapped().then(|| label.text().to_string())
 }
-pub fn report(status: &gtk::Label, list: &gtk::ListBox) {
+pub fn report(status: &gtk::Label, list: &gtk::ListBox, correction: Option<&gtk::Label>) {
     if OUTPUT.get().is_none() || !status.is_mapped() {
         return;
     }
@@ -81,10 +149,14 @@ pub fn report(status: &gtk::Label, list: &gtk::ListBox) {
         let Some(title) = group.first_child().and_then(read_label) else {
             return;
         };
-        let Some(detail) = group.last_child().and_then(read_label) else {
+        let Some(detail) = group
+            .first_child()
+            .and_then(|w| w.next_sibling())
+            .and_then(read_label)
+        else {
             return;
         };
         rows.push([title, detail]);
     }
-    emit(serde_json::json!({"status":status.text().as_str(),"rows":rows}).to_string());
+    emit(serde_json::json!({"status":status.text().as_str(),"rows":rows,"correction":correction.map(|l| l.text().to_string())}).to_string());
 }

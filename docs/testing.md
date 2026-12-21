@@ -32,6 +32,7 @@ tools/check list
 tools/check static
 tools/check rust
 tools/check panel
+tools/check correction
 tools/check control
 tools/check audio
 tools/check interrupted
@@ -57,6 +58,7 @@ cd "$out/src"
 tools/check static
 tools/check rust
 tools/check panel
+tools/check correction
 tools/check control
 tools/check audio
 tools/check interrupted
@@ -76,13 +78,15 @@ Remove the temporary export after inspection.
   Resolving versions alone does not verify the compiler flags.
 - `rust` fetches with `--locked`, builds with `--frozen` into an empty target,
   repeats with `--locked`, requires seven reference tests and six Rust
-  [operation tests](../rust-probe/src/outcome.rs) plus 15 application tests to pass,
+  [operation tests](../rust-probe/src/outcome.rs) plus 23 application tests to pass,
   denies Clippy warnings on all targets and checks the feature tree,
   duplicate dependencies and metadata. Duplicate versions are diagnostic.
   The root package and the standalone probe have independent lockfiles and
   disposable targets. The Cargo download cache can be reused.
 - `panel` builds the root application and runs the [Rust GTK cases](#read-only-rust-panel)
-  without loading a rule.
+  without loading a rule or clicking a correction button.
+- `correction` exercises the [manual Rust reset](#rust-manual-correction)
+  on separate private servers without the rule.
 - `control` builds the probe afresh and runs only the
   [inactive control](#correct-an-inactive-stereo-profile). Require
   `CONTROL: no correction; saved and reopened at 0.25` with preserved mute,
@@ -191,8 +195,50 @@ measure audio samples or test a desktop launcher. The deterministic tests
 also exercise pending gains, identity changes and bounded delivery. A fake
 profile reader exercises the same admission, cancellation and terminal
 result handling used for background scans. A separate GLib test closes a
-subscription with a view already queued. The application has no correction
-controls, audio write path or history writer.
+subscription with a view already queued. No correction button is pressed in this suite.
+
+## Rust manual correction
+
+Run `tools/check correction`. Each [driver case](../audio/check_correction.py)
+runs with a fresh private bus, Broadway display and synthetic audio stack.
+The wrapper checks each exact `PASS: correction <case>` line. The final
+line is `OK correction`. Use only the wrapper. The bench feature provides
+mapped widget inspection, a simulated veto and phase gates. The default
+build has none of those controls.
+
+- **happy** starts after the alert closes. The driver activates the mapped
+  GTK button, inspects the silent player at 0.25, then releases dispatch.
+  The bench queues a native subscription on a second binding immediately
+  before SetParam on the same connection with no dispatch in between.
+  Its first callback must deliver the old 0.25 after the request and
+  before the independent read.
+  The separate unsubscribed proxy must read 1. Inspect that live value
+  independently before releasing cleanup. Require a post-close profile at 1
+  on disk and in the window before playing again. Check the new serial and
+  its observed gain in both GTK and the graph.
+- Require target mute and FL/FR 0.125 and 0.5 throughout. Check the unmuted
+  witness at 0.5 with FL/FR 0.75 and 0.25 while live, on disk and after
+  reopening. Check TestSink, the unchanged history fixture and child exit.
+- **voluntary** keeps 0.5 without a click. **refusals** checks that an ID,
+  shared notification, history-only row and active witness have no action.
+  **race** introduces and removes a second client before releasing the
+  prepared player. **cancel** and **close** interrupt preparation.
+  **veto-active**, **veto-stale**, **veto-unknown** and **veto-final**
+  require zero attempts. The last blocks only the second check.
+- **diverge** uses a separate client to set 0.375 after the request and
+  before the fresh read. Require that discrepancy through reopening with
+  no retry. **before**, **after** and **read-loss** stop the private core
+  at preparation, after dispatch with the read held, or after acquiring the
+  read. Require respectively zero attempts, one unconfirmed attempt and
+  one retained read. Check a single terminal result and reconnect to a new
+  core on the same private path. This checks discovery and absence of replay,
+  not restoration by a replacement policy manager.
+
+The model tests inject monotonic time for expiry, late disk updates and
+playback that changes or disappears before complete Props. They also cover
+a changed unknown profile field, stale generations and replacement identities.
+These cases do not measure server save latency or detect inaudible frames.
+No test runs the actual dictation helper or validates desktop detection.
 
 ## Experimental Rust audio probe
 

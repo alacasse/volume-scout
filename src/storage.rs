@@ -186,6 +186,7 @@ fn parse_history(text: &str) -> History {
         let levels = levels(data);
         result.incomplete |= levels.invalid || data.get("mute").is_none();
         result.known.push(Entry {
+            raw: None,
             key: parsed,
             title: title.to_owned(),
             levels,
@@ -194,7 +195,7 @@ fn parse_history(text: &str) -> History {
     result
 }
 
-fn parse_profiles(text: &str) -> Scan {
+pub(crate) fn parse_profiles(text: &str) -> Scan {
     let mut result = Scan::default();
     let mut active = true;
     let mut seen = HashSet::new();
@@ -240,6 +241,7 @@ fn parse_profiles(text: &str) -> Scan {
             Key::SharedNotification => "Notification".to_owned(),
         };
         result.entries.push(Entry {
+            raw: Some(line.into()),
             key: parsed,
             title,
             levels,

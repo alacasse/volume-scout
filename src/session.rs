@@ -13,12 +13,21 @@ pub fn views() -> (Sender<View>, Receiver<View>) {
 }
 
 pub(crate) struct Session {
-    model: RefCell<Model>,
+    pub model: RefCell<Model>,
+    pub temp: RefCell<Option<audio::Temporary>>,
+    pub players: crate::local::Players,
+    pub checks: crate::local::Checks,
+    input: Input,
     output: Sender<View>,
     refresh: Cell<bool>,
 }
 impl Session {
     pub fn event(&self, event: Event) {
+        if let Some(temp) = self.temp.borrow_mut().as_mut()
+            && temp.intercept(&event, &mut self.model.borrow_mut())
+        {
+            return;
+        }
         if matches!(event, Event::Removed(_)) {
             self.refresh.set(true);
         }
@@ -103,54 +112,146 @@ impl Reads {
     }
 }
 
-pub(crate) fn run(output: Sender<View>) {
-    // Startup reads precede discovery, off GTK and before entering PipeWire.
-    let model = Model::new(Epoch(1), storage::history(), storage::profiles());
-    let (mut reads, requests) = Reads::new();
-    let reader = thread::spawn(move || {
-        while let Ok(reply) = requests.recv_blocking() {
-            if !reply.is_closed() {
-                let _ = reply.try_send(storage::profiles());
-            }
-        }
-    });
+pub(crate) fn run(output: Sender<View>, input: Input) {
+    let mut epoch = Epoch(1);
+    let model = Model::new(epoch, storage::history(), storage::profiles());
+    let (checks, checker) = crate::local::Checks::start();
+    let (players, supervisor) = crate::local::Players::start();
     let session = Rc::new(Session {
         model: RefCell::new(model),
         output,
         refresh: Cell::new(false),
+        input,
+        players,
+        checks,
+        temp: RefCell::default(),
     });
     let mut previous = None;
-    let mut next = Instant::now() + Duration::from_millis(600);
-    let _ = audio::observe(session.clone(), || {
-        let now = Instant::now();
-        if let Some(result) = reads.consume() {
-            match result {
-                Ok(scan) => session.event(Event::Profiles(scan)),
-                Err(_) => session.event(Event::Gap),
+    loop {
+        let (mut reads, requests) = Reads::new();
+        let reader = thread::spawn(move || {
+            while let Ok(reply) = requests.recv_blocking() {
+                if !reply.is_closed() {
+                    let _ = reply.try_send(storage::profiles());
+                }
             }
-        }
-        if (now >= next || session.refresh.get()) && reads.admit() {
-            session.refresh.set(false);
-            next = now + Duration::from_millis(600);
-        }
-        session.publish(&mut previous);
-    });
-    if !session.stopped() {
+        });
+        let mut next = Instant::now() + Duration::from_millis(600);
+        // Only a scan admitted after cleanup can supply post-close evidence.
+        let mut for_request = None;
+        let _ = audio::observe(session.clone(), epoch, || {
+            let now = Instant::now();
+            if let Some(result) = reads.consume() {
+                match result {
+                    Ok(scan) => {
+                        let mut m = session.model.borrow_mut();
+                        if let Some(e) = &mut m.evidence
+                            && Some(e.request) == for_request
+                            && e.sent.is_some_and(|s| s.epoch == epoch)
+                        {
+                            let previous = e.clone();
+                            e.scan(&scan, now);
+                            if *e != previous {
+                                m.touch();
+                            }
+                        }
+                        m.step(Event::Profiles(scan), now);
+                    }
+                    Err(_) => session.event(Event::Gap),
+                }
+            }
+            if (now >= next || session.refresh.get()) && reads.admit() {
+                session.refresh.set(false);
+                next = now + Duration::from_millis(600);
+                for_request = session
+                    .model
+                    .borrow()
+                    .evidence
+                    .as_ref()
+                    .filter(|e| e.outcome == Some(Outcome::ReadBack))
+                    .map(|e| e.request);
+            }
+            session.publish(&mut previous);
+        });
         session.event(Event::Lost);
+        if session.stopped() {
+            reads.cancel(End::Cancelled);
+        }
+        reads.stop(if session.stopped() {
+            End::Closed
+        } else {
+            End::Disconnected
+        });
+        let _ = reads.consume();
+        if reader.join().is_err() {
+            session.event(Event::Gap);
+        }
+        loop {
+            if let Ok(command) = session.input.queue.try_recv() {
+                session.begin(&command);
+                session.finish(&command);
+            }
+            session.publish(&mut previous);
+            if session.stopped() || session.input.connect.try_recv().is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        if session.stopped() {
+            break;
+        }
+        epoch.0 += 1;
+        session
+            .model
+            .borrow_mut()
+            .reconnect(epoch, storage::profiles());
         session.publish(&mut previous);
     }
-    if session.stopped() {
-        reads.cancel(End::Cancelled);
-        reads.stop(End::Closed);
-    } else {
-        reads.stop(End::Disconnected);
-    }
-    let _ = reads.consume();
-    if reader.join().is_err() {
-        eprintln!("Profile reader stopped unexpectedly")
+    drop(session);
+    if supervisor.join().is_err() || checker.join().is_err() {
+        eprintln!("Correction worker failed");
     }
 }
-
+impl Session {
+    pub fn begin(&self, command: &Command) {
+        let mut model = self.model.borrow_mut();
+        model.evidence = Some(Evidence::new(
+            command.request,
+            &command.target,
+            Instant::now(),
+        ));
+        model.touch();
+    }
+    pub fn update(&self, f: impl FnOnce(&mut Evidence)) {
+        let mut model = self.model.borrow_mut();
+        if let Some(e) = &mut model.evidence {
+            f(e);
+            model.touch();
+        }
+    }
+    pub fn finish(&self, command: &Command) {
+        self.update(|e| {
+            if let Some(outcome) = e.finish() {
+                command.complete();
+                #[cfg(feature = "bench")]
+                crate::bench::emit(format!(
+                    "TERMINAL {}",
+                    match outcome {
+                        Outcome::NotSent => "not-sent",
+                        Outcome::Unconfirmed => "unconfirmed",
+                        Outcome::ReadBack => "read-back",
+                    }
+                ));
+                #[cfg(not(feature = "bench"))]
+                let _ = outcome;
+            }
+        });
+        self.refresh.set(true);
+    }
+    pub fn next(&self) -> Option<Command> {
+        self.input.queue.try_recv().ok()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +312,139 @@ mod tests {
         reads.stop(End::Closed);
         assert!(reads.consume().unwrap().is_ok());
         assert!(reads.consume().is_none());
+    }
+}
+
+#[cfg(test)]
+mod correction_queue {
+    use super::*;
+    #[test]
+    fn double_click_cancel_close_and_saturated_views() {
+        let (ui, input) = commands();
+        let (tx, rx) = views();
+        let model = Model::new(Epoch(1), History::default(), Scan::default());
+        let target = Target::fixture();
+        let first = ui.submit(target.clone()).unwrap();
+        assert!(ui.submit(target.clone()).is_none());
+        let command = input.queue.try_recv().unwrap();
+        for _ in 0..50 {
+            tx.force_send(model.view()).unwrap();
+        }
+        assert_eq!(rx.len(), 1);
+        assert!(ui.submit(target.clone()).is_none());
+        ui.cancel();
+        assert!(!command.attempt());
+        ui.ack(first + 1);
+        assert!(ui.busy());
+        command.complete();
+        ui.ack(first);
+        let second = ui.submit(target.clone()).unwrap();
+        let command = input.queue.try_recv().unwrap();
+        assert!(command.attempt());
+        ui.cancel();
+        assert!(!command.attempt());
+        command.complete();
+        ui.ack(first);
+        assert!(ui.busy());
+        ui.ack(second);
+        drop(input);
+        assert!(ui.submit(target).is_none());
+        assert!(!ui.busy());
+    }
+}
+// One reserved terminal per gesture. Ack follows rendering, so replacing a
+// snapshot can never release the ticket or discard its terminal evidence.
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering::SeqCst},
+};
+const OPEN: u64 = 0;
+const CANCELLED: u64 = 1;
+const ATTEMPT: u64 = 2;
+const DONE: u64 = 3;
+#[derive(Clone)]
+pub(crate) struct Controls {
+    queue: Sender<Command>,
+    state: Arc<AtomicU64>,
+    counter: Arc<AtomicU64>,
+    connect: Sender<()>,
+}
+pub(crate) struct Input {
+    queue: Receiver<Command>,
+    connect: Receiver<()>,
+}
+pub(crate) struct Command {
+    pub request: u64,
+    pub target: Target,
+    state: Arc<AtomicU64>,
+}
+impl Command {
+    pub fn attempt(&self) -> bool {
+        self.state
+            .compare_exchange(self.request | OPEN, self.request | ATTEMPT, SeqCst, SeqCst)
+            .is_ok()
+    }
+    pub fn cancelled(&self) -> bool {
+        self.state.load(SeqCst) == self.request | CANCELLED
+    }
+    pub fn complete(&self) {
+        self.state.store(self.request | DONE, SeqCst);
+    }
+}
+pub(crate) fn commands() -> (Controls, Input) {
+    let (tx, queue) = bounded(1);
+    let (reconnect, connect) = bounded(1);
+    (
+        Controls {
+            queue: tx,
+            state: Arc::default(),
+            counter: Arc::default(),
+            connect: reconnect,
+        },
+        Input { queue, connect },
+    )
+}
+impl Controls {
+    pub fn submit(&self, target: Target) -> Option<u64> {
+        let request = self
+            .counter
+            .try_update(SeqCst, SeqCst, |n| n.checked_add(4))
+            .ok()?
+            + 4;
+        self.state
+            .compare_exchange(0, request, SeqCst, SeqCst)
+            .ok()?;
+        if self
+            .queue
+            .try_send(Command {
+                request,
+                target,
+                state: self.state.clone(),
+            })
+            .is_err()
+        {
+            self.state.store(0, SeqCst);
+            return None;
+        }
+        Some(request)
+    }
+    pub fn busy(&self) -> bool {
+        self.state.load(SeqCst) != 0
+    }
+    pub fn cancel(&self) {
+        let n = self.state.load(SeqCst);
+        if n != 0 && n & 3 == OPEN {
+            let _ = self
+                .state
+                .compare_exchange(n, n | CANCELLED, SeqCst, SeqCst);
+        }
+    }
+    pub fn ack(&self, request: u64) {
+        let _ = self
+            .state
+            .compare_exchange(request | DONE, 0, SeqCst, SeqCst);
+    }
+    pub fn reconnect(&self) {
+        let _ = self.connect.try_send(());
     }
 }

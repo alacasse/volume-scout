@@ -55,22 +55,30 @@ impl Locale {
         if row.shared && !row.anonymous {
             parts.push(tr("Shared notification").into())
         }
-        parts.push(match row.levels.gain {
+        parts.push(self.values(&row.levels));
+        (
+            title.replace('\0', "�"),
+            parts.join(" · ").replace('\0', "�"),
+        )
+    }
+    fn values(&self, levels: &Levels) -> String {
+        let tr = |s| self.catalog.gettext(s);
+        let mut parts = Vec::new();
+        parts.push(match levels.gain {
             Some(n) => tr("gain {value}").replace("{value}", &self.number(n)),
             None => tr("gain unknown").into(),
         });
         parts.push(
-            match row.levels.mute {
+            match levels.mute {
                 Some(true) => tr("muted"),
                 Some(false) => tr("unmuted"),
                 None => tr("mute unknown"),
             }
             .into(),
         );
-        if let Some(channels) = &row.levels.channels {
+        if let Some(channels) = &levels.channels {
             for (index, n) in channels.iter().enumerate() {
-                let channel = row
-                    .levels
+                let channel = levels
                     .map
                     .as_ref()
                     .and_then(|m| m.get(index))
@@ -79,10 +87,76 @@ impl Locale {
                 parts.push(format!("{} {}", channel, self.number(*n)));
             }
         }
-        (
-            title.replace('\0', "�"),
-            parts.join(" · ").replace('\0', "�"),
-        )
+        parts.join(" · ")
+    }
+    fn evidence(&self, evidence: &Evidence) -> Vec<String> {
+        let tr = |s| self.catalog.gettext(s);
+        let values = |levels| self.values(levels);
+        let mut lines = vec![tr("Request for {name}: gain 1").replace("{name}", &evidence.name)];
+        if let Some(id) = evidence.sent {
+            lines.push(
+                tr("Gain 1 requested on temporary stream #{serial}")
+                    .replace("{serial}", &id.serial.0.to_string()),
+            );
+        }
+        lines.push(match evidence.outcome {
+            Some(Outcome::NotSent) => tr("Correction not sent").into(),
+            Some(Outcome::Unconfirmed) => tr("Correction not confirmed").into(),
+            Some(Outcome::ReadBack) => tr("Fresh temporary-stream read acquired").into(),
+            None if evidence.sent.is_some() => tr("Gain 1 requested · awaiting fresh read").into(),
+            None => tr("Checking profile and dictation veto…").into(),
+        });
+        if evidence.vetoed {
+            lines.push(tr("Dictation veto unavailable or active · no correction").into());
+        }
+        if let Some(levels) = &evidence.read {
+            let serial = evidence
+                .sent
+                .map(|id| id.serial.0.to_string())
+                .unwrap_or_else(|| "?".into());
+            lines.push(
+                tr("Temporary-stream read #{serial}: {values}")
+                    .replace("{serial}", &serial)
+                    .replace("{values}", &values(levels)),
+            );
+            if !evidence.expected.matches(levels) {
+                lines.push(tr("Temporary-stream values differ from the request").into());
+            }
+        }
+        lines.push(match &evidence.saved {
+            Some(levels) => {
+                tr("Saved profile after closure: {values}").replace("{values}", &values(levels))
+            }
+            None => tr("Saved profile after closure: not yet observed").into(),
+        });
+        if evidence
+            .saved
+            .as_ref()
+            .is_some_and(|levels| !evidence.expected.matches(levels))
+        {
+            lines.push(tr("Saved profile differs from the request · no further correction").into());
+        }
+        if evidence.late {
+            lines.push(
+                tr("Profile save deadline missed · observing without further correction").into(),
+            );
+        }
+        lines.push(match &evidence.next {
+            Some((id, levels)) => tr("Next real playback #{serial}: {values}")
+                .replace("{serial}", &id.serial.0.to_string())
+                .replace("{values}", &values(levels)),
+            None => tr("Next real playback: not yet observed").into(),
+        });
+        if evidence.changed {
+            lines.push(tr("Next playback differs from the request · no further correction").into());
+        }
+        if evidence.cleanup_failed {
+            lines.push(tr("Temporary-player cleanup not confirmed").into());
+        }
+        if evidence.missed {
+            lines.push(tr("Playback observation missed or interrupted").into());
+        }
+        lines
     }
     fn status(&self, view: &View) -> String {
         let tr = |s| self.catalog.gettext(s);
@@ -153,6 +227,24 @@ fn panel(app: &adw::Application, locale: Rc<Locale>) -> (Rc<Subscription>, threa
     status.set_margin_start(24);
     status.set_margin_end(24);
     body.append(&status);
+    let correction = label("");
+    correction.set_margin_start(24);
+    correction.set_margin_end(24);
+    body.append(&correction);
+    let (controls, input) = session::commands();
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    actions.set_margin_start(24);
+    let cancel = gtk::Button::with_label(tr("Cancel correction"));
+    cancel.set_sensitive(false);
+    let cancel_controls = controls.clone();
+    cancel.connect_clicked(move |_| cancel_controls.cancel());
+    actions.append(&cancel);
+    let reconnect = gtk::Button::with_label(tr("Reconnect"));
+    reconnect.set_sensitive(false);
+    let reconnect_controls = controls.clone();
+    reconnect.connect_clicked(move |_| reconnect_controls.reconnect());
+    actions.append(&reconnect);
+    body.append(&actions);
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .margin_start(24)
@@ -171,16 +263,45 @@ fn panel(app: &adw::Application, locale: Rc<Locale>) -> (Rc<Subscription>, threa
     window.set_content(Some(&body));
     window.present();
     #[cfg(feature = "bench")]
-    crate::bench::attach(&window);
+    crate::bench::attach(&window, &list, &cancel, &reconnect);
     let (tx, rx) = session::views();
 
     let weak_list = list.downgrade();
     let weak_status = status.downgrade();
+    let weak_correction = correction.downgrade();
+    let render_controls = controls.clone();
+    let weak_cancel = cancel.downgrade();
+    let weak_reconnect = reconnect.downgrade();
     let subscription = Subscription::start(rx, move |view| {
         let (Some(list), Some(status)) = (weak_list.upgrade(), weak_status.upgrade()) else {
             return false;
         };
+        let tr = |s| locale.catalog.gettext(s);
         status.set_text(&locale.status(&view));
+        if let Some(cancel) = weak_cancel.upgrade() {
+            cancel.set_sensitive(
+                view.evidence
+                    .as_ref()
+                    .is_some_and(|e| e.sent.is_none() && e.outcome.is_none()),
+            );
+        }
+        if let Some(reconnect) = weak_reconnect.upgrade() {
+            reconnect.set_sensitive(view.connection == Connection::Disconnected);
+        }
+        if let Some(correction) = weak_correction.upgrade() {
+            correction.set_text(
+                &view
+                    .evidence
+                    .as_ref()
+                    .map(|e| locale.evidence(e).join("\n"))
+                    .unwrap_or_default(),
+            );
+        }
+        if let Some(e) = &view.evidence
+            && e.outcome.is_some()
+        {
+            render_controls.ack(e.request);
+        }
         while let Some(child) = list.row_at_index(0) {
             list.remove(&child)
         }
@@ -200,19 +321,39 @@ fn panel(app: &adw::Application, locale: Rc<Locale>) -> (Rc<Subscription>, threa
             let subtitle = label(&detail);
             subtitle.add_css_class("dim-label");
             group.append(&subtitle);
+            if let Some(target) = &row.target {
+                let warning = label(&tr("The name {name} may be shared by other applications. Resetting it can change their next playback.").replace("{name}", &target.name));
+                group.append(&warning);
+                let button = gtk::Button::with_label(tr("Reset to 1"));
+                button.set_sensitive(!render_controls.busy());
+                let target = target.clone();
+                let commands = render_controls.clone();
+                let weak_feedback = weak_correction.clone();
+                let busy_text = tr("Busy or disconnected · no correction admitted").to_owned();
+                button.connect_clicked(move |button| {
+                    button.set_sensitive(false);
+                    if commands.submit(target.clone()).is_none()
+                        && let Some(feedback) = weak_feedback.upgrade()
+                    {
+                        feedback.set_text(&busy_text);
+                    }
+                });
+                group.append(&button);
+            }
             list.append(&group);
         }
         #[cfg(feature = "bench")]
-        crate::bench::report(&status, &list);
+        crate::bench::report(&status, &list, weak_correction.upgrade().as_ref());
         true
     });
     let subscription = Rc::new(subscription);
     let stop = subscription.clone();
     window.connect_close_request(move |_| {
+        controls.cancel();
         stop.stop();
         glib::Propagation::Proceed
     });
-    (subscription, thread::spawn(move || session::run(tx)))
+    (subscription, thread::spawn(move || session::run(tx, input)))
 }
 
 pub fn run() -> glib::ExitCode {

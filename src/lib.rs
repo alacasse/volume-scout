@@ -3,6 +3,7 @@ mod audio;
 #[cfg(feature = "bench")]
 mod bench;
 pub mod domain;
+mod local;
 pub mod session;
 mod storage;
 mod ui;

@@ -1,6 +1,8 @@
 //! PipeWire objects never leave this thread. Registry IDs only index bindings.
 use crate::{domain::*, session::Session};
 use pipewire as pw;
+#[path = "reset.rs"]
+mod reset;
 use pw::{
     node::{Node, NodeChangeMask, NodeListener},
     spa::{
@@ -13,6 +15,7 @@ use pw::{
         utils::{Id, dict::DictRef},
     },
 };
+pub(crate) use reset::Temporary;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -37,10 +40,31 @@ fn identity(props: &DictRef, id: StreamId) -> Option<Identity> {
         return None;
     }
     let [app, name, binary, role] = raw;
-    Some(Identity::new(app, name, binary, role))
+    let mut value = Identity::new(app, name, binary, role);
+    if binary == Some("pacat") {
+        value.pid = props
+            .get("application.process.id")
+            .and_then(|s| s.parse().ok());
+        value.label = props
+            .get("media.name")
+            .filter(|s| s.starts_with("Volume Scout ") && s.len() < 128)
+            .map(str::to_owned);
+    }
+    Some(value)
 }
 fn levels(pod: &Pod) -> Option<Levels> {
     let obj = pod.as_object().ok()?;
+    if [
+        SPA_PROP_volume,
+        SPA_PROP_mute,
+        SPA_PROP_channelMap,
+        SPA_PROP_channelVolumes,
+    ]
+    .iter()
+    .any(|key| obj.props().filter(|p| p.key() == Id(*key)).count() > 1)
+    {
+        return None;
+    }
     let field = |key| obj.find_prop(Id(key)).map(|p| p.value());
     let mut levels = Levels::default();
     if let Some(p) = field(SPA_PROP_volume) {
@@ -93,7 +117,7 @@ fn levels(pod: &Pod) -> Option<Levels> {
 
 struct Binding {
     _listener: NodeListener,
-    _node: Node,
+    node: Node,
     id: StreamId,
 }
 impl Binding {
@@ -129,7 +153,7 @@ impl Binding {
         node.subscribe_params(&[ParamType::Props]);
         Self {
             _listener: listener,
-            _node: node,
+            node,
             id,
         }
     }
@@ -137,6 +161,7 @@ impl Binding {
 
 pub(crate) fn observe(
     session: Rc<Session>,
+    epoch: Epoch,
     mut publish: impl FnMut(),
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
@@ -168,7 +193,7 @@ pub(crate) fn observe(
                 return;
             };
             let id = StreamId {
-                epoch: Epoch(1),
+                epoch,
                 serial: Serial(serial),
             };
             if let Some(registry) = weak.upgrade()
@@ -197,6 +222,10 @@ pub(crate) fn observe(
         .add_listener_local()
         .error(move |id, _, _, _| {
             if id == pw::core::PW_ID_CORE {
+                #[cfg(feature = "bench")]
+                if !failed.get() {
+                    crate::bench::emit(format!("CORE_LOST {}", epoch.0));
+                }
                 failed.set(true)
             } else {
                 errors.event(Event::Gap)
@@ -236,9 +265,31 @@ pub(crate) fn observe(
         }
     }
     session.event(Event::Ready);
-    publish();
-    while !session.stopped() && dispatch() {
-        publish()
+    #[cfg(feature = "bench")]
+    crate::bench::emit(format!("READY {}", epoch.0));
+    let publish = RefCell::new(&mut publish);
+    let pump = || {
+        (publish.borrow_mut())();
+        if !dispatch() {
+            lost.set(true);
+        }
+        !lost.get()
+    };
+    while !session.stopped() && pump() {
+        if let Some(command) = session.next() {
+            reset::Operation {
+                session: &session,
+                core: &core,
+                command: &command,
+                bindings: &bindings,
+                pump: &pump,
+                lost: &lost,
+            }
+            .run();
+            if lost.get() {
+                break;
+            }
+        }
     }
     Ok(())
 }

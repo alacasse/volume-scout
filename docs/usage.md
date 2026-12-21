@@ -37,3 +37,18 @@ identifiers, latest gains, mute states and hidden entries locally in
 When you choose **Forget**, the saved WirePlumber profile stays intact.
 The panel remembers to hide the entry across restarts until it observes
 another live stream for that key.
+
+## Rust preview on the isolated bench
+
+The [preview](architecture.md#rust-preview) keeps history read-only. After
+an alert ends, find its **Saved profile** (**Profil mémorisé**) by name.
+Other applications may use that name. Choose **Reset to 1** only if that
+shared change is intended. The button requires an inactive profile with
+explicit stereo levels and mute. It never unmutes playback.
+
+Read the request, temporary-stream reading, saved profile after closure and
+next real playback separately. **Correction not confirmed** means the gain
+may already have changed. Check the next playback before deciding whether
+to act again. A saved gain alone cannot identify an alert or its cause.
+Use **Reconnect** after server loss. The previous request stays in the
+window without being sent again.

@@ -113,3 +113,72 @@ msgstr "Déconnecté · état du direct inconnu"
 
 msgid " · observation gap"
 msgstr " · lacune d’observation"
+
+msgid "Request for {name}: gain 1"
+msgstr "Demande pour {name} : gain 1"
+
+msgid "Correction not sent"
+msgstr "Correction non envoyée"
+
+msgid "Correction not confirmed"
+msgstr "Correction non confirmée"
+
+msgid "Fresh temporary-stream read acquired"
+msgstr "Relecture fraîche du flux temporaire acquise"
+
+msgid "Gain 1 requested · awaiting fresh read"
+msgstr "Gain demandé à 1 · relecture fraîche en attente"
+
+msgid "Checking profile and dictation veto…"
+msgstr "Vérification du profil et du veto de dictée…"
+
+msgid "Dictation veto unavailable or active · no correction"
+msgstr "Veto de dictée indisponible ou actif · aucune correction"
+
+msgid "Temporary-stream read #{serial}: {values}"
+msgstr "Relecture du flux temporaire #{serial} : {values}"
+
+msgid "Temporary-stream values differ from the request"
+msgstr "Les valeurs du flux temporaire diffèrent de la demande"
+
+msgid "Saved profile after closure: {values}"
+msgstr "Profil relu après fermeture : {values}"
+
+msgid "Saved profile after closure: not yet observed"
+msgstr "Profil après fermeture : pas encore observé"
+
+msgid "Profile save deadline missed · observing without further correction"
+msgstr "Délai de sauvegarde du profil dépassé · observation sans nouvelle correction"
+
+msgid "Next real playback #{serial}: {values}"
+msgstr "Prochaine lecture réelle #{serial} : {values}"
+
+msgid "Next real playback: not yet observed"
+msgstr "Prochaine lecture réelle : pas encore observée"
+
+msgid "Next playback differs from the request · no further correction"
+msgstr "La prochaine lecture diffère de la demande · aucune nouvelle correction"
+
+msgid "Playback observation missed or interrupted"
+msgstr "Observation de lecture manquée ou interrompue"
+
+msgid "Cancel correction"
+msgstr "Annuler la correction"
+
+msgid "Reconnect"
+msgstr "Reconnecter"
+
+msgid "The name {name} may be shared by other applications. Resetting it can change their next playback."
+msgstr "Le nom {name} peut être partagé par d’autres applications. Le remettre à 1 peut changer leur prochaine lecture."
+
+msgid "Busy or disconnected · no correction admitted"
+msgstr "Occupé ou déconnecté · aucune correction admise"
+
+msgid "Saved profile differs from the request · no further correction"
+msgstr "Le profil mémorisé diffère de la demande · aucune nouvelle correction"
+
+msgid "Gain 1 requested on temporary stream #{serial}"
+msgstr "Gain demandé à 1 sur le flux temporaire #{serial}"
+
+msgid "Temporary-player cleanup not confirmed"
+msgstr "Nettoyage du lecteur temporaire non confirmé"

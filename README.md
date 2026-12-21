@@ -40,8 +40,10 @@ before using them.
 
 ## Development
 
-The [Rust panel](docs/testing.md#read-only-rust-panel) is a read-only preview.
-Run `tools/check panel` to try it on synthetic streams in a private display.
+The [Rust preview](docs/architecture.md#rust-preview) can request unity gain
+for an inactive, explicitly stereo profile saved by name. Run `tools/check panel`
+for observation alone and [`tools/check correction`](docs/testing.md#rust-manual-correction)
+to exercise the button on private synthetic streams.
 Python remains the reference and the desktop launcher is unchanged.
 
 - [How the panel works](docs/architecture.md)

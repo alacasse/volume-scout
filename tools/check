@@ -23,6 +23,7 @@ LICENSE
 Makefile
 README.md
 audio/90-codex-gain.conf
+audio/check_correction.py
 audio/check_inactive.py
 audio/check_panel.py
 audio/check_profiles.py
@@ -49,9 +50,13 @@ rust-probe/src/outcome.rs
 rust-probe/src/profiles.rs
 src/audio.rs
 src/bench.rs
+src/correction.rs
+src/correction_tests.rs
 src/domain.rs
 src/lib.rs
+src/local.rs
 src/main.rs
+src/reset.rs
 src/session.rs
 src/storage.rs
 src/ui.rs
@@ -94,6 +99,14 @@ outcome::tests::late_response_cannot_reopen_operation
 """.split()
 
 APP_TESTS = """
+domain::correction_tests::first_real_stream_after_removal_before_terminal
+audio::reset::tests::scalar_only
+audio::reset::tests::pinned_identity_cannot_be_replaced
+domain::correction_tests::version_and_fleeting_arrivals_invalidate_click
+domain::correction_tests::strict_profile_and_veto
+domain::correction_tests::stale_replies_deadline_and_single_terminal
+domain::correction_tests::late_save_real_playback_and_missed_alert
+session::correction_queue::double_click_cancel_close_and_saturated_views
 ui::tests::language_order_and_small_gain
 ui::tests::closing_with_queued_view_detaches_renderer
 scope_is_separate_from_display_identity
@@ -114,7 +127,10 @@ session::tests::publication_race
 
 MANIFEST = ["--manifest-path", "rust-probe/Cargo.toml"]
 PROBE = "volume-scout-probe"
+CORRECTIONS = ("happy", "voluntary", "veto-active", "veto-unknown", "veto-stale",
+               "veto-final", "race", "before", "after", "close", "cancel", "read-loss", "diverge", "refusals")
 OBSERVATIONS = {
+    **{"correction-" + case: "PASS: correction " + case for case in CORRECTIONS},
     "panel-fr": "PASS: Rust panel fr",
     "panel-mixed": "PASS: Rust panel mixed",
     "panel-en": "PASS: Rust panel en",
@@ -167,7 +183,7 @@ def isolated(case):
     output = run("timeout", "-k", "5", "120", "tools/isolated", case, capture=True)
     if case == "unit":
         check_tests(output, PYTHON_TESTS, r"^(test_\w+) \(.*\) \.\.\. ok$")
-    elif case == "interrupted" or case.startswith("panel-"):
+    elif case == "interrupted" or case.startswith(("panel-", "correction-")):
         if output.splitlines().count(OBSERVATIONS[case]) != 1:
             raise ValueError("expected one complete driver result")
     elif case in OBSERVATIONS and OBSERVATIONS[case] not in output:
@@ -265,13 +281,13 @@ def check(mode, target):
         attempt("launcher", desktop)
         attempt("Python", isolated, "unit")
         attempt("bench prerequisites", isolated, "preflight")
-    elif mode == "panel":
+    elif mode in ("panel", "correction"):
         built = attempt("app cold build", build, [])
         if built and attempt("bench build", run, "cargo", "build", "--frozen", "--features", "bench"):
             shutil.copy(target / "debug" / "volume-scout", "volume-scout")
             if attempt("gettext", catalog):
-                for language in ("fr", "en", "mixed"):
-                    attempt("panel-" + language, isolated, "panel-" + language)
+                for case in (CORRECTIONS if mode == "correction" else ("fr", "en", "mixed")):
+                    attempt(mode + "-" + case, isolated, mode + "-" + case)
     else:
         if mode == "rust":
             if attempt("app cold build", build, []):
@@ -304,7 +320,7 @@ def check(mode, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", "static", "rust", "control", "audio", "interrupted", "panel"))
+    parser.add_argument("mode", choices=("list", "static", "rust", "control", "audio", "interrupted", "panel", "correction"))
     mode = parser.parse_args().mode
     inventory()
     if mode == "list":

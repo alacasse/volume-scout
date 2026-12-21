@@ -22,6 +22,7 @@ fn identity(name: &str) -> Identity {
 fn saved() -> Scan {
     Scan {
         entries: vec![Entry {
+            raw: None,
             key: Key::AppName("ScoutBench".into()),
             title: "ScoutBench".into(),
             levels: levels(0.25),
@@ -115,6 +116,7 @@ fn scope_is_separate_from_display_identity() {
         History::default(),
         Scan {
             entries: vec![Entry {
+                raw: None,
                 key: Key::SharedNotification,
                 title: "Notification".into(),
                 levels: levels(0.25),
