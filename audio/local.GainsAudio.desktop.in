@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Volume Scout
+Comment=Inspect and reset application playback gains in PipeWire
+Comment[en]=Inspect and reset application playback gains in PipeWire
+Comment[fr]=Voir et rétablir les gains des applications dans PipeWire
+Exec=/usr/bin/python3 "@GAINS_PY@"
+Icon=audio-volume-high-symbolic
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=volume;sound;gain;PipeWire;Codex;ChatGPT;
+Keywords[en]=volume;sound;gain;PipeWire;Codex;ChatGPT;
+Keywords[fr]=volume;son;gain;PipeWire;Codex;ChatGPT;

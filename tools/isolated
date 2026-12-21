@@ -1,0 +1,94 @@
+#!/usr/bin/bash
+# Internal entry point. tools/check supplies a fresh public tree and build.
+set -euo pipefail
+case ${1-} in
+    unit|preflight|control|interrupted|rust|profiles|inactive|fr|en) ;;
+    *) echo "Unknown bench case" >&2; exit 2 ;;
+esac
+
+# Bind individual inputs even if someone invokes this directly in a checkout.
+files=$(tools/check list)
+mounts=()
+while read -r file; do
+    mounts+=(--ro-bind "$PWD/$file" "/sc/$file")
+done <<< "$files"
+case $1 in
+    control|interrupted|rust|profiles|inactive) artifact=volume-scout-probe ;;
+    fr|en) artifact=build/locale/fr/LC_MESSAGES/volume-scout.mo ;;
+    *) artifact= ;;
+esac
+if [[ -n $artifact ]]; then
+    [[ -f $artifact && $(realpath "$artifact") == "$PWD/$artifact" ]] ||
+        { echo "Missing or linked $artifact" >&2; exit 1; }
+    mounts+=(--ro-bind "$PWD/$artifact" "/sc/$artifact")
+fi
+mask=()
+if [[ -d /usr/lib/chatgpt ]]; then
+    mask+=(--tmpfs /usr/lib/chatgpt)
+fi
+exec bwrap --die-with-parent --unshare-all --new-session --clearenv \
+    --ro-bind /usr /usr --ro-bind /etc /etc "${mask[@]}" \
+    --symlink usr/lib64 /lib64 --symlink usr/lib /lib --symlink usr/bin /bin \
+    --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run \
+    --tmpfs /usr/share/dbus-1/services "${mounts[@]}" --chdir /sc \
+    --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
+    --setenv HOME /tmp/home --setenv XDG_RUNTIME_DIR /run/scout \
+    --setenv XDG_CONFIG_HOME /tmp/home/config --setenv XDG_STATE_HOME /tmp/home/state \
+    --setenv XDG_DATA_HOME /tmp/home/data --setenv XDG_CACHE_HOME /tmp/home/cache \
+    --setenv GSETTINGS_BACKEND memory --setenv GIO_USE_VFS local \
+    --setenv GTK_A11Y none --setenv NO_AT_BRIDGE 1 --setenv GSK_RENDERER cairo \
+    --setenv GDK_BACKEND broadway --setenv BROADWAY_DISPLAY :5 \
+    --setenv DBUS_SYSTEM_BUS_ADDRESS unix:path=/run/no-bus \
+    --setenv PULSE_SERVER unix:/run/no-pulse --setenv PIPEWIRE_RUNTIME_DIR /run/scout \
+    --setenv PIPEWIRE_REMOTE pipewire-0 \
+    bash -ec 'mkdir -m700 "$HOME" "$XDG_RUNTIME_DIR"; exec dbus-run-session -- bash -s -- "$1"' bench "$1" <<'CASE'
+set -euo pipefail
+gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.GetId >/dev/null
+python3 -B -c 'import sys; print(sys.version); sys.exit(0 if __debug__ else "assertions disabled")'
+if [[ $1 == unit ]]; then
+    exec python3 -B -m unittest discover -s audio -v
+fi
+for tool in pipewire wireplumber pipewire-pulse pw-cli pw-dump pactl /usr/bin/pacat pgrep; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+done
+case $1 in
+    control|interrupted) exec python3 -B audio/check_inactive.py ./volume-scout-probe "--$1" ;;
+    rust|profiles|inactive) exec python3 -B "audio/check_$1.py" ./volume-scout-probe ;;
+    preflight)
+        pipewire --version
+        wireplumber --version
+        python3 -B -c '
+import gi, locale
+print("PyGObject", gi.__version__)
+for language in ("fr", "en"):
+    print(locale.setlocale(locale.LC_ALL, language + "_CA.UTF-8"))'
+        ;;
+    fr|en)
+        export LANGUAGE="$1" LC_ALL="${1}_CA.UTF-8"
+        python3 -B -c '
+import locale, os
+print(locale.setlocale(locale.LC_ALL, ""))
+assert locale.setlocale(locale.LC_ALL) == os.environ["LC_ALL"]'
+        ;;
+esac
+
+gtk4-broadwayd :5 &
+display=$!
+trap 'kill "$display" 2>/dev/null || true' EXIT
+# A running process alone does not establish that GTK can open its display.
+deadline=$((SECONDS + 10))
+until python3 -B -c '
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, Gdk
+Gtk.init()
+raise SystemExit(Gdk.Display.get_default() is None)'; do
+    kill -0 "$display"
+    if (( SECONDS >= deadline )); then echo "Broadway unavailable" >&2; exit 1; fi
+    sleep 0.1
+done
+if [[ $1 != preflight ]]; then
+    python3 -B audio/check_panel.py
+fi
+CASE

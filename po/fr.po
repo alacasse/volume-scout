@@ -1,0 +1,73 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Volume Scout\n"
+"PO-Revision-Date: 2026-12-19 17:00-0500\n"
+"Last-Translator: Volume Scout contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "PipeWire is unavailable."
+msgstr "PipeWire est inaccessible."
+
+msgid "Applications"
+msgstr "Applications"
+
+msgid "This application has an open stream again."
+msgstr "Cette application a de nouveau un flux ouvert."
+
+msgid "Wait for dictation to finish."
+msgstr "Attends la fin de la dictée."
+
+msgid "Could not open the silent stream."
+msgstr "Impossible d’ouvrir le flux silencieux."
+
+msgid "Requested a gain of 1"
+msgstr "Gain demandé à 1"
+
+msgid "No change. Check the stream and dictation status."
+msgstr "Aucun changement. Vérifie le flux et la dictée."
+
+#, python-brace-format
+msgid "Active · stream {serial}"
+msgstr "Actif · flux {serial}"
+
+msgid "Inactive · saved gain"
+msgstr "Inactif · gain mémorisé"
+
+msgid "Inactive · last observed gain"
+msgstr "Inactif · dernier gain observé"
+
+msgid "Reset to 1"
+msgstr "Remettre à 1"
+
+msgid "Forget"
+msgstr "Oublier"
+
+msgid "Hide until the next audio stream"
+msgstr "Retirer de la liste jusqu’au prochain flux audio"
+
+msgid "Chromium (shared profile)"
+msgstr "Chromium (profil partagé)"
+
+#, python-brace-format
+msgid "{detail} · Muted"
+msgstr "{detail} · Son coupé"
+
+msgid "Could not save the list. Changes are temporary."
+msgstr "Impossible d’enregistrer la liste. Les changements sont temporaires."
+
+msgid "PipeWire disconnected. Reopen Volume Scout."
+msgstr "PipeWire est déconnecté. Rouvre Volume Scout."
+
+msgid "Playback is quieter during dictation. You can adjust gains when dictation ends."
+msgstr "Atténuation de dictée en cours. Les gains pourront être réglés après la dictée."
+
+msgid "Applications will appear when they open a playback stream."
+msgstr "Les applications apparaîtront dès qu’elles ouvriront un flux de lecture."
+
+msgid "A gain of 1 leaves the signal unchanged. Forgotten applications return on their next audio stream."
+msgstr "Un gain de 1 laisse le signal inchangé. Une application oubliée reviendra au prochain flux audio."

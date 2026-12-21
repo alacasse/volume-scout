@@ -1,0 +1,315 @@
+# Testing Volume Scout
+
+## Public checks
+
+Use a regular user and run from the public root. The reference environment
+is Fedora 45 x86_64 with Rust and Cargo 1.100.1, PipeWire 1.6.12,
+WirePlumber 0.5.19, GTK 4.24.2 and libadwaita 1.10.0. These are example
+versions. No minimum Rust version has been established.
+
+- Provide Git for exports, Python 3, Bash, coreutils, Bubblewrap with
+  unprivileged user, network, PID and mount namespaces, and an executable
+  temporary filesystem. Use a compatible disposable VM if namespaces
+  are disabled.
+- Provide Cargo, rustc, the standard library, rustfmt, Clippy, a C compiler
+  and linker, pkg-config, libclang with its resource headers and the
+  development packages for PipeWire, GTK 4 and libadwaita, including
+  transitive dependencies. Fedora packages include `rust`, `rust-std-static`,
+  `cargo`, `rustfmt`, `clippy`, `gcc`, `pkgconf-pkg-config`, `clang-libs`,
+  `pipewire-devel`, `gtk4-devel` and `libadwaita-devel`. Cargo needs registry
+  access or a populated cache for the locked crates.
+- Provide Make, GNU gettext, desktop-file-utils and the
+  [panel dependencies](installation.md), including PyGObject with Wp 0.5,
+  Gtk 4.0 and Adw 1. The bench uses system tools under `/usr/bin`, including
+  Python, `dbus-run-session`, `gdbus`, `gtk4-broadwayd`, `pgrep`, `pipewire`,
+  `wireplumber` with the policy profile, `pipewire-pulse`, `pw-cli`,
+  `pw-dump`, `pactl` and `pacat`. Fedora supplies the client tools in
+  `pipewire-utils` and `pulseaudio-utils`. Provide both `fr_CA.UTF-8` and
+  `en_CA.UTF-8`.
+
+```sh
+tools/check list
+tools/check static
+tools/check rust
+tools/check control
+tools/check audio
+tools/check interrupted
+```
+
+`list` writes one required path per line. All modes reject missing inputs
+and symlinks, including linked parent directories. Other files are ignored.
+Each check copies the listed working files to a fresh temporary tree. This
+can include uncommitted changes. To verify a proposed public Git tree, review
+its path list and modes first, then export that tree alone. For example,
+for a commit containing all the inputs, run in Bash with a clean checkout
+
+```bash
+set -euo pipefail
+out=$(mktemp -d)
+tools/check list > "$out/inputs"
+git ls-tree -r --name-only HEAD > "$out/tracked"
+diff -u "$out/inputs" "$out/tracked"
+git ls-tree -r HEAD | awk '$1 != "100644" && $1 != "100755" {print; bad=1} END {exit bad}'
+mkdir "$out/src"
+git archive HEAD | tar -x -C "$out/src"
+cd "$out/src"
+tools/check static
+tools/check rust
+tools/check control
+tools/check audio
+tools/check interrupted
+```
+
+Only use this example when the reviewed list matches the whole tree.
+An older commit may lack the tools or reference files. Keep generated
+translations, previous binaries, local data and caches out of the export.
+Remove the temporary export after inspection.
+
+- `static` reports tool and SDK versions, checks pkg-config flags and
+  libclang loading, runs rustfmt, builds and compares the French catalog,
+  validates a rendered launcher, runs eight reference tests and six
+  interruption trace tests in Python with assertions enabled and checks
+  the bus, locales, tools and Broadway.
+  Resolving versions alone does not verify the compiler flags.
+- `rust` fetches with `--locked`, builds with `--frozen` into an empty target,
+  repeats with `--locked`, requires seven reference tests and six Rust
+  [operation tests](../rust-probe/src/outcome.rs) to pass,
+  denies Clippy warnings on all targets and checks the feature tree,
+  duplicate dependencies and metadata. Duplicate versions are diagnostic.
+  The target is disposable. The Cargo download cache can be reused.
+- `control` builds the probe afresh and runs only the
+  [inactive control](#correct-an-inactive-stereo-profile). Require
+  `CONTROL: no correction; saved and reopened at 0.25` with preserved mute,
+  channels and witness before interpreting any comparisons.
+- `audio` rebuilds the probe and runs `check_rust.py`, `check_profiles.py`
+  and `check_inactive.py` on separate servers. It builds translations and
+  runs `check_panel.py` once per Canadian locale. Only the panel cases load
+  the two test rule files. No case launches the external dictation program.
+- `interrupted` rebuilds the probe for a separate
+  [server loss during correction](#interrupt-an-inactive-correction).
+  Require one attempt and one unconfirmed result.
+
+A successful suite ends with `OK` and its name. A missing required test,
+failed command, timeout or unavailable prerequisite produces a nonzero exit.
+Independent checks can still run after a failure. Keep output local and
+redact paths before sharing logs.
+
+### Isolation and scope
+
+[The wrapper](../tools/isolated) starts each case with a cleared environment
+inside a new Bubblewrap namespace. The system trees and selected inputs are
+read-only. The bench uses private temporary storage, HOME, XDG directories,
+a session bus and private socket paths. It masks session service activation
+and uses in-memory settings. Graphical checks wait for a private Broadway
+display. Each audio driver starts its own servers, verifies the virtual
+stereo `TestSink` and uses synthetic playback. The outer deadline is 120
+seconds per case. A refused namespace must fail before any driver starts.
+There is no host-session fallback.
+
+The sections below explain the individual checks. **Use the commands above
+for isolation.** The driver commands below describe what runs inside the
+bench and do not create the outer namespace on their own. The separate
+optional dictation regression is outside these suites. These checks do
+not exercise real devices, measure audio samples or establish how a desktop
+session behaves.
+
+## History and localization
+
+```sh
+python3 -B -m unittest discover -s audio -v
+```
+
+[Six tests](../audio/test_history.py) cover latest values, ordering, forgetting
+and rediscovery, separate identities, unchanged files and failed saves.
+Importing the panel requires its GI libraries even without an audio server.
+The [localization tests](../audio/test_localization.py) check gain formatting,
+language preferences and fallback. The catalog test needs GNU gettext's
+`msgfmt`. To check all French messages against the panel source, run
+
+```sh
+make translations
+xgettext --keyword=tr --from-code=UTF-8 -o - audio/gains.py | msgcmp po/fr.po -
+```
+
+## GTK and playback
+
+The wrapper supplies the private display and both Canadian locales.
+
+```sh
+make translations
+LANGUAGE=fr LC_ALL=fr_CA.UTF-8 python3 -B audio/check_panel.py
+LANGUAGE=en LC_ALL=en_CA.UTF-8 python3 -B audio/check_panel.py
+```
+
+These commands assume both Canadian locales are available (`locale -a`).
+
+[The GTK check](../audio/check_panel.py) uses silent players and exercises
+the actual buttons. It verifies active and closed resets, the live stream's
+mute and asymmetric channels, list order, hiding an entry across a panel
+restart and its return on new playback. It does not need the Codex helper.
+
+## Experimental Rust audio probe
+
+The [probe](../rust-probe/src/main.rs) is a bench-only PipeWire client.
+The panel does not load it. Use the same audio tools and Python dependencies
+as the GTK check. No window, installed hook or dictation helper is needed.
+To build it on Fedora, provide Rust and Cargo (tested with 1.100.1), a C
+compiler, pkg-config, libclang and the PipeWire development headers.
+The corresponding packages include `rust`, `cargo`, `gcc`, `pkgconf-pkg-config`,
+`clang-libs` and `pipewire-devel`.
+
+```sh
+cargo build --locked --manifest-path rust-probe/Cargo.toml
+cargo test --locked --manifest-path rust-probe/Cargo.toml
+python3 -B audio/check_rust.py rust-probe/target/debug/volume-scout-probe
+```
+
+Run the binary through the [driver](../audio/check_rust.py). It creates
+a disposable server and silent players named `ScoutBench`. The probe opens
+the temporary socket explicitly and permits writes only to the ordinary
+name-based test profile. It uses the last known profile and serial to
+select a bound node. A request and a subsequent observation are separate
+events. The driver also checks the result with `pw-dump`.
+
+The uncorrected control should reopen at 0.25. The driver then checks
+rejection of a stale serial and a wrong key, compares Rust and Python
+resets from 0.25 to 1 and reopens the stream after each. It checks mute,
+channel levels, an unaffected live peer and a read-only application ID.
+The last check deliberately stops the private server. A connection error
+from the second probe followed by a passing server-loss check is expected.
+
+### Inspect saved profiles after playback ends
+
+Use the same build and dependencies for this separate read-only check.
+
+```sh
+python3 -B audio/check_profiles.py rust-probe/target/debug/volume-scout-probe
+```
+
+The [driver](../audio/check_profiles.py) creates four silent streams and
+closes them before starting the probe with `--inspect`. It compares the
+[Rust parser](../rust-probe/src/profiles.rs) with the panel's Python reader
+for names, escaped characters and application IDs. The shared
+`media.role:Notification` entry is excluded from the application rows.
+The driver checks the file's contents, inode and modification time at
+startup. A separate temporary directory tests a missing file, malformed
+JSON and a saved gain deliberately kept at 0.25.
+
+The probe rereads the file on each `profiles` request. After it observes
+two new streams with the same key, the test expects two live gains (0.5
+and 0.125) instead of the saved row. It checks that reset requests are
+rejected, the remaining stream stays visible when its peer closes and the
+saved row returns after both close. Only the driver configures test streams.
+
+### Correct an inactive stereo profile
+
+Build the same probe first. Run the uncorrected control separately.
+
+```sh
+python3 -B audio/check_inactive.py rust-probe/target/debug/volume-scout-probe --control
+```
+
+The [driver](../audio/check_inactive.py) closes a muted stereo player at
+0.25 with left and right levels of 0.125 and 0.5. The saved gain and the
+next playback should both be 0.25. Run the comparison on a fresh server.
+
+```sh
+python3 -B audio/check_inactive.py rust-probe/target/debug/volume-scout-probe
+```
+
+The [inactive mode](../rust-probe/src/inactive.rs) accepts only
+`application.name:ScoutBench` at 0.25 with explicit stereo fields. The
+probe synchronizes registry and node discovery before handling commands.
+`prepare` opens a silent `pacat` on the private Pulse socket. Once it
+reports `prepared`, the driver can introduce a competitor. On `apply`,
+the probe checks the saved profile again, synchronizes with PipeWire and
+rechecks the bound node's serial, key, child PID, binary, stream label,
+layout and levels before requesting only `Props.volume = 1`. It waits
+for live readback and stops the child. Only WirePlumber saves the change.
+
+The driver runs the panel's Python restore and apply methods without a
+window, with dictation detection stubbed off. For each implementation,
+check for 1 on disk and on a new stream, unchanged mute and channels,
+and an independent witness at 0.5, unmuted, with levels of 0.75 and 0.25.
+It checks the witness live, on disk and after reopening.
+
+The refusal cases cover inspection mode, an already open or newly observed
+competitor (even one that leaves), a replacement player, a shared
+Notification key, a wrong name and a four-channel profile. The replacement
+test removes the disposable player's node. A `Stream error: Entity killed`
+message from that player is expected. Quitting while prepared should leave
+no temporary player or correction.
+
+These checks do not make the final identity check and write atomic. They
+do not exercise protection or measure audio samples.
+
+### Interrupt an inactive correction
+
+Run `tools/check interrupted` from the public root. Inside the isolated
+bench this runs `check_inactive.py` with `--interrupted`. The probe accepts
+the extra handshake only with `--inactive --interrupt-test`. The ordinary
+inactive protocol still goes directly from `prepared` to `apply`.
+
+1. Prepare the same muted stereo ScoutBench profile at 0.25 (FL 0.125,
+   FR 0.5). A newly opened player can report defaults first. Check the
+   restored state at `prepared` and verify it independently with `pw-dump`.
+2. Send `hold <serial>`, check `armed` and the temporary player's PID, then
+   send `apply`. The barrier takes effect at the write, after the usual
+   eligibility checks. The node callback withholds both subscribed and
+   enumerated Props for this proxy. The loop keeps processing core errors.
+3. After `attempt` and `requested`, check the independent witness at 0.5,
+   unmuted, with FL 0.75 and FR 0.25. Terminate only the private PipeWire
+   process by its handle. Require a core disconnect (ID 0, `-EPIPE`),
+   `reaped` for that PID with one call counted at `set_param`, then exactly
+   one `unconfirmed` for the prepared serial with reason `disconnected`.
+4. The driver reads the full event stream through EOF under a 15-second
+   deadline. It checks the player's disappearance, the server's clean
+   exit and the probe's disconnect diagnostic and exit code 1 before
+   reporting success. A timeout, early confirmation, second result or
+   forced driver cleanup fails the check. The trace validator has
+   [negative tests](../audio/test_interrupted.py).
+
+This establishes what the probe knew at disconnect. The server may have
+applied the request. On a healthy run, `closed` means the probe observed
+the expected live levels and reaped the player. The callback combines
+subscription and enumeration events, so it cannot attribute every observation
+to a specific request. A readback survives a later interruption. Disk state
+and the next playback require separate checks on a healthy server. The
+interrupted probe exits, so the test makes no claim about reconnecting.
+
+## Optional dictation regression
+
+Only [the reproduction scenarios](../audio/repro.py) below require the
+external executable `/usr/lib/chatgpt/resources/native/dictation-ducking`.
+It ships separately with the tested desktop application. Skip this section
+if it is unavailable. The players are copies of `pacat` with simulated names.
+
+Run the unprotected control separately.
+
+```sh
+python3 -B audio/repro.py --baseline
+```
+
+On the affected stack both gains start at 1 and drop to 0.25. After closing
+and reopening the simulated Codex stream, the control **fails as expected**
+with `(0.25, 1.0)` instead of `(1, 1)` for Codex and music. An unrelated
+exception is not a reproduction. A passing control means the original failure
+was not observed.
+
+```sh
+python3 -B audio/repro.py --mode close
+python3 -B audio/repro.py --mode keep
+python3 -B audio/repro.py --mode replace
+```
+
+With the rule loaded, all three should pass. The stream closes and reopens
+after dictation, stays open, or is replaced during dictation, respectively.
+Both final gains should be 1. The script then reopens a muted Codex stream
+with asymmetric channels and checks that another Chromium client retains
+its own `0.0625` gain, channel levels and unmuted state.
+
+Messages about the missing private session bus and optional portal components
+are expected. A socket bind failure, missing `TestSink`, Lua load failure or
+unexpected gain invalidates the run. Keep the private session intact when
+troubleshooting. These checks sample properties and do not measure the
+first audible frames.

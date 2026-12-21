@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Check only the public inputs, even when launched from a working tree."""
+
+import argparse
+import ctypes
+from ctypes.util import find_library
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PUBLIC = """
+.gitignore
+AGENTS.md
+CONTRIBUTING.md
+LICENSE
+Makefile
+README.md
+audio/90-codex-gain.conf
+audio/check_inactive.py
+audio/check_panel.py
+audio/check_profiles.py
+audio/check_rust.py
+audio/codex-gain.lua
+audio/gains.py
+audio/local.GainsAudio.desktop.in
+audio/repro.py
+audio/test_history.py
+audio/test_interrupted.py
+audio/test_localization.py
+docs/architecture.md
+docs/installation.md
+docs/protection.md
+docs/testing.md
+docs/usage.md
+po/fr.po
+rust-probe/Cargo.lock
+rust-probe/Cargo.toml
+rust-probe/src/inactive.rs
+rust-probe/src/main.rs
+rust-probe/src/outcome.rs
+rust-probe/src/profiles.rs
+tools/check
+tools/isolated
+""".split()
+
+PYTHON_TESTS = """
+test_roundtrip_keeps_inactive_apps_and_latest_values
+test_discoveries_and_updates_preserve_order_after_restart
+test_forgotten_app_ignores_saved_profile_but_returns_when_live
+test_chromium_and_codex_are_independent
+test_unchanged_observation_does_not_rewrite_file
+test_save_failure_is_reported_and_can_be_retried
+test_gain_uses_numeric_locale_and_preserves_small_values
+test_language_preferences_and_english_fallback
+test_complete_trace
+test_premature_confirmation_rejected
+test_double_terminal_rejected
+test_premature_state_confirmation_rejected
+test_second_attempt_rejected
+test_unrelated_failure_rejected
+""".split()
+
+RUST_TESTS = """
+tests::reset_payload_contains_only_scalar_gain
+tests::identity_fails_closed_on_serial_or_role_change
+inactive::tests::temporary_identity_requires_binary_label_pid_and_no_overrides
+inactive::tests::require_one_explicit_stereo_profile_at_the_bench_gain
+profiles::tests::reads_identity_escapes_and_preserves_original_fields
+profiles::tests::ignores_unrelated_sections_roles_and_malformed_values
+profiles::tests::missing_file_is_empty_and_other_io_errors_propagate
+outcome::tests::loss_before_call_prevents_write
+outcome::tests::loss_after_call_without_readback
+outcome::tests::loss_after_readback_keeps_only_live_evidence
+outcome::tests::timeout_does_not_retry
+outcome::tests::duplicate_loss_has_one_terminal
+outcome::tests::late_response_cannot_reopen_operation
+""".split()
+
+MANIFEST = ["--manifest-path", "rust-probe/Cargo.toml"]
+PROBE = "volume-scout-probe"
+OBSERVATIONS = {
+    "control": "CONTROL: no correction; saved and reopened at 0.25",
+    "rust": "PASS: probe detected server loss and exited",
+    "profiles": "PASS: after both close, saved 0.125 on server",
+    "interrupted": (
+        "PASS: interrupted inactive correction; witness at 0.5, one attempt, "
+        "disconnected, reaped, unconfirmed, controlled exit"
+    ),
+    "inactive": "PASS: actual multichannel profile rejected",
+    "fr": "OK — oubli, réouverture et retour",
+    "en": "OK — oubli, réouverture et retour",
+}
+
+
+def inventory():
+    errors = []
+    for name in PUBLIC:
+        path = Path(name)
+        if any(p.is_symlink() for p in (path, *path.parents)):
+            errors.append(f"symlink in {name}")
+        elif not path.is_file():
+            errors.append(f"missing regular file: {name}")
+        elif name.startswith("tools/") and not os.access(path, os.X_OK):
+            errors.append(f"not executable: {name}")
+    if errors:
+        sys.exit("\n".join(errors))
+
+
+def run(*args, capture=False, **kwargs):
+    print("+", *args, flush=True)
+    if capture:
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    result = subprocess.run(args, **kwargs)
+    if capture:
+        print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    return result.stdout
+
+
+def check_tests(output, required, pattern):
+    passed = set(re.findall(pattern, output, re.MULTILINE))
+    missing = set(required) - passed
+    if missing:
+        raise ValueError("missing or skipped tests: " + ", ".join(sorted(missing)))
+
+
+def isolated(case):
+    output = run("timeout", "-k", "5", "120", "tools/isolated", case, capture=True)
+    if case == "unit":
+        check_tests(output, PYTHON_TESTS, r"^(test_\w+) \(.*\) \.\.\. ok$")
+    elif case == "interrupted":
+        if output.splitlines().count(OBSERVATIONS[case]) != 1:
+            raise ValueError("expected one complete interruption result")
+    elif case in OBSERVATIONS and OBSERVATIONS[case] not in output:
+        raise ValueError(f"missing observation: {OBSERVATIONS[case]}")
+    if re.search(r"(?im)^.*(?:codex-gain|\.lua\b).*(?:error|failed)|"
+                 r"^.*(?:error|failed).*(?:codex-gain|\.lua\b)|address already in use", output):
+        raise ValueError("rule or socket failure")
+
+
+def sdk():
+    libraries = ["gtk4", "libadwaita-1", "libpipewire-0.3"]
+    run("pkg-config", "--modversion", *libraries)
+    run("pkg-config", "--cflags", "--libs", *libraries)
+    path = os.getenv("LIBCLANG_PATH")
+    if path and Path(path).is_dir():
+        path = next(iter(sorted(Path(path).glob("libclang.so*"))), None)
+        if not path:
+            raise ValueError("no libclang.so under LIBCLANG_PATH")
+    clang = ctypes.CDLL(path or find_library("clang") or "libclang.so")
+    if not hasattr(clang, "clang_getClangVersion"):
+        raise ValueError("invalid libclang")
+    print("libclang loaded:", clang._name)
+
+
+def catalog():
+    run("make", "translations")
+    pot = Path("messages.pot")
+    run("xgettext", "--keyword=tr", "--from-code=UTF-8", "-o", pot, "audio/gains.py")
+    run("msgcmp", "po/fr.po", pot)
+
+
+def desktop():
+    template = Path("audio/local.GainsAudio.desktop.in").read_text()
+    launcher = Path("local.GainsAudio.desktop")
+    launcher.write_text(template.replace("@GAINS_PY@", "/opt/volume-scout/audio/gains.py"))
+    run("desktop-file-validate", launcher)
+
+
+def build():
+    run("cargo", "fetch", "--locked", *MANIFEST)
+    run("cargo", "build", "--frozen", *MANIFEST)
+    run("cargo", "build", "--locked", *MANIFEST)
+
+
+def rust_tests():
+    output = run("cargo", "test", "--locked", *MANIFEST, capture=True)
+    check_tests(output, RUST_TESTS, r"^test ([\w:]+) \.\.\. ok$")
+
+
+def graph():
+    run("cargo", "tree", "--locked", *MANIFEST, "-e", "features")
+    run("cargo", "tree", "--locked", *MANIFEST, "-d")
+    run("cargo", "metadata", "--locked", *MANIFEST, "--format-version", "1",
+        stdout=subprocess.DEVNULL)
+
+
+def check(mode, target):
+    failures = []
+
+    def attempt(label, task, *args, **kwargs):
+        try:
+            task(*args, **kwargs)
+            return True
+        except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            print(f"FAIL {label}: {error}", file=sys.stderr, flush=True)
+            failures.append(label)
+            return False
+
+    if mode == "static":
+        for cmd in ("rustc -Vv", "cargo -V", "cargo fmt --version",
+                    "cargo clippy --version", "cc --version", "pkg-config --version",
+                    "msgfmt --version", "bwrap --version"):
+            attempt(cmd, run, *cmd.split())
+        attempt("SDK", sdk)
+        attempt("format", run, "cargo", "fmt", *MANIFEST, "--all", "--", "--check")
+        attempt("gettext", catalog)
+        attempt("launcher", desktop)
+        attempt("Python", isolated, "unit")
+        attempt("bench prerequisites", isolated, "preflight")
+    else:
+        built = attempt("cold build", build)
+        if built and mode == "rust":
+            attempt("Rust tests", rust_tests)
+            attempt("Clippy", run, "cargo", "clippy", "--locked", *MANIFEST,
+                    "--all-targets", "--", "-D", "warnings",
+                    env=dict(os.environ, CARGO_BUILD_WARNINGS="deny"))
+            attempt("dependencies", graph)
+        if built and mode in ("control", "audio", "interrupted"):
+            shutil.copy(target / "debug" / PROBE, PROBE)
+            cases = ["rust", "profiles", "inactive"] if mode == "audio" else [mode]
+            for case in cases:
+                attempt(case, isolated, case)
+        if mode == "audio" and attempt("gettext", catalog):
+            for language in ("fr", "en"):
+                attempt(language, isolated, language)
+    if failures:
+        sys.exit(f"FAILED {mode}: " + ", ".join(failures))
+    print("OK", mode)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("list", "static", "rust", "control", "audio", "interrupted"))
+    mode = parser.parse_args().mode
+    inventory()
+    if mode == "list":
+        print(*PUBLIC, sep="\n")
+        return
+    if not __debug__:
+        sys.exit("Python assertions required")
+    print(f"{len(PUBLIC)} public inputs verified", flush=True)
+    with tempfile.TemporaryDirectory(prefix="scout-") as tmp:
+        root = Path(tmp) / "src"
+        target = Path(tmp) / "target"
+        for name in PUBLIC:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(name, root / name)
+        os.environ.update(CARGO_TARGET_DIR=str(target), CARGO_TERM_COLOR="never")
+        os.chdir(root)
+        check(mode, target)
+
+
+if __name__ == "__main__":
+    main()
