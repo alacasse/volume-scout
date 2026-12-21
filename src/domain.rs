@@ -147,6 +147,9 @@ pub enum Origin {
 }
 #[derive(Debug)]
 pub struct Row {
+    /// Display identity only. A name need not be unique, and a shared role
+    /// alone identifies no application. Never authorizes an audio action.
+    pub app: Option<Key>,
     pub forget: Option<Forget>,
     pub scope: Option<Key>,
     pub target: Option<Target>,
@@ -563,6 +566,7 @@ impl Model {
             }) {
                 for e in self.saved.entries.iter().filter(|e| e.key == known.key) {
                     rows.push(Row {
+                        app: (!shared).then(|| known.key.clone()),
                         title: known.title.clone(),
                         levels: e.levels.clone(),
                         origin: Origin::Saved,
@@ -580,6 +584,7 @@ impl Model {
                 && let Some((levels, observed)) = &known.last
             {
                 rows.push(Row {
+                    app: Some(known.key.clone()),
                     title: known.title.clone(),
                     levels: levels.clone(),
                     origin: Origin::LastObserved,
@@ -613,6 +618,7 @@ impl Model {
 impl Stream {
     fn row(&self, i: &Identity, target: Option<Target>) -> Row {
         Row {
+            app: i.app.clone(),
             title: i
                 .app
                 .as_ref()

@@ -319,14 +319,90 @@ fn reference_profiles_and_homonyms() {
         [true, true, true, true, true, false, false]
     );
     assert_eq!(m.history().known[3].levels.gain, Some(0.5));
+    for (row, n, gain) in [(&v.rows[3], 88, 0.5), (&v.rows[4], 99, 0.125)] {
+        assert_eq!(row.app, Some(Key::AppName("Bell".into())));
+        assert_eq!(row.origin, Origin::Live(id(n)));
+        assert_eq!(row.levels.gain, Some(gain));
+        let target = row.target.as_ref().unwrap();
+        assert_eq!(target.live.as_ref().unwrap().0, id(n));
+        assert_eq!(target.before, row.levels);
+        assert!(m.current(target));
+    }
     let selected = v.rows[4].target.as_ref().unwrap();
-    assert_eq!(selected.live.as_ref().unwrap().0, id(99));
-    assert!(m.current(selected));
-    m.step(Event::Removed(id(99)), now);
+    m.step(Event::Removed(selected.live.as_ref().unwrap().0), now);
     assert!(!m.current(selected));
+    assert!(m.current(v.rows[3].target.as_ref().unwrap()));
+    assert_eq!(m.view().rows[3].levels, v.rows[3].levels);
     m.step(Event::Removed(id(88)), now);
     assert!(!m.current(selected));
     assert!(m.view().rows[3].target.as_ref().unwrap().live.is_none());
+}
+
+#[test]
+fn notification_homonyms_keep_their_ids_even_without_a_target() {
+    let now = Instant::now();
+    let scan =
+        crate::storage::parse_profiles(r#"Output/Audio:media.role:Notification={"volume":0.25}"#);
+    let mut m = Model::new(Epoch(3), History::default(), scan);
+    m.step(Event::Ready, now);
+    let levels = saved().entries[0].levels.clone();
+    let senders = [(id(7), "org.test.A"), (id(8), "org.test.B")];
+    for (stream, app) in senders {
+        let identity = Identity::new(Some(app), Some("Bell"), None, Some("Notification"));
+        m.step(Event::Added(stream), now);
+        m.step(Event::Identified(stream, identity), now);
+        let pending = m.view();
+        let row = pending.rows.last().unwrap();
+        assert_eq!(row.origin, Origin::Pending(stream));
+        assert_eq!(row.app, Some(Key::AppId(app.into())));
+        assert!(row.target.is_none());
+        m.step(Event::Props(stream, levels.clone()), now);
+    }
+    let live = m.view();
+    assert_eq!(live.rows.len(), 2);
+    for (row, (stream, app)) in live.rows.iter().zip(senders) {
+        assert_eq!(row.title, "Bell");
+        assert_eq!(row.app, Some(Key::AppId(app.into())));
+        assert_eq!(row.scope, Some(Key::SharedNotification));
+        assert_eq!(row.origin, Origin::Live(stream));
+        let target = row.target.as_ref().unwrap();
+        assert_eq!(target.live.as_ref().unwrap().0, stream);
+        assert!(!m.current(target));
+        m.step(Event::Removed(stream), now);
+    }
+    let inactive = m.view();
+    assert_eq!(inactive.rows.len(), 3);
+    let shared = &inactive.rows[0];
+    assert_eq!(shared.origin, Origin::Saved);
+    assert_eq!(shared.scope, Some(Key::SharedNotification));
+    assert_eq!(shared.app, None);
+    assert!(shared.target.is_none());
+    for (row, (_, app)) in inactive.rows[1..].iter().zip(senders) {
+        assert_eq!(row.origin, Origin::LastObserved);
+        assert_eq!(row.app, Some(Key::AppId(app.into())));
+        assert_eq!(row.scope, None);
+        assert!(row.target.is_none());
+    }
+}
+
+#[test]
+fn unknown_or_role_only_stream_has_no_display_app() {
+    let now = Instant::now();
+    for role in [None, Some("Notification")] {
+        let (mut m, t) = ready(now);
+        m.step(Event::Added(id(1)), now);
+        m.step(
+            Event::Identified(id(1), Identity::new(None, None, None, role)),
+            now,
+        );
+        m.step(Event::Props(id(1), t.before), now);
+        let view = m.view();
+        let row = &view.rows[1];
+        assert_eq!(row.origin, Origin::Live(id(1)));
+        assert_eq!(row.scope, role.map(|_| Key::SharedNotification));
+        assert_eq!(row.app, None);
+        assert!(row.target.is_none());
+    }
 }
 
 #[test]
@@ -429,7 +505,10 @@ fn omitted_fields_require_actual_stereo_and_match_every_known_value() {
         crate::storage::parse_profiles(include_str!("../tests/profiles.txt")),
     );
     m.step(Event::Ready, now);
-    let codex = m.view().rows[0].target.clone().unwrap();
+    let saved = m.view();
+    assert_eq!(saved.rows[0].origin, Origin::Saved);
+    assert_eq!(saved.rows[0].app, Some(Key::AppId(CODEX.into())));
+    let codex = saved.rows[0].target.clone().unwrap();
     for ev in [
         Event::Added(id(44)),
         Event::Identified(
@@ -437,10 +516,20 @@ fn omitted_fields_require_actual_stereo_and_match_every_known_value() {
             Identity::new(None, Some("Chromium"), Some("ChatGPT"), None),
         ),
         Event::Props(id(44), t.before),
-        Event::Removed(id(44)),
     ] {
         m.step(ev, now);
     }
+    let live = m.view();
+    assert_eq!(live.rows[0].origin, Origin::Live(id(44)));
+    assert_eq!(live.rows[0].app, saved.rows[0].app);
+    assert_eq!(live.rows[0].scope, Some(Key::AppName("Chromium".into())));
+    let mut restored = live.rows[0].levels.clone();
+    restored.gain = Some(1.);
+    m.step(Event::Props(id(44), restored), now);
+    let at_unity = m.view();
+    assert_eq!(at_unity.rows[0].app, saved.rows[0].app);
+    assert!(at_unity.rows[0].target.is_none());
+    m.step(Event::Removed(id(44)), now);
     assert!(!m.current(&codex));
     assert!(m.view().rows[0].target.is_some());
 }
