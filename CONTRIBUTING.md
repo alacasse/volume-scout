@@ -40,7 +40,7 @@ tools/check interrupted
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
 clean export before sharing results. Expect 15 Python tests, 53 Rust core
-tests, 19 configuration tests, 13 Rust probe tests and 45 Rust application
+tests, 19 configuration tests, 13 Rust probe tests and 50 Rust application
 tests. Each successful check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
@@ -225,6 +225,15 @@ Keep JSON and file handling in the root package. It depends on `core/`
 and requires the panel SDK to build. Run `cargo test --locked --test history`
 for the [four file tests](tests/history.rs) and `tools/check rust` for the
 full application and probe checks. Use synthetic files in temporary directories.
+
+### Catalog startup
+
+Call `volume_scout::load_catalog(config_path, history_path)` with two explicit
+file paths. Inspect both results on [Startup](src/startup.rs). Keep the
+loaded `Config` on success. On `LoadError::BlockManagedCorrections`, follow
+the [client responsibilities](docs/configuration.md#client-responsibilities)
+even when history also failed. Run `cargo test --locked --test startup`
+for the [read-only startup cases](tests/startup.rs).
 
 ### Panel and probe
 

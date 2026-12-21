@@ -1256,6 +1256,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -1304,6 +1305,16 @@ dependencies = [
  "pipewire",
  "serde",
  "serde_json",
+ "volume-scout-config",
+ "volume-scout-core",
+]
+
+[[package]]
+name = "volume-scout-config"
+version = "0.1.0"
+dependencies = [
+ "toml_edit",
+ "toml_parser",
  "volume-scout-core",
 ]
 

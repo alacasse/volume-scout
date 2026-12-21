@@ -88,11 +88,13 @@ src/local_vm_tests.rs
 src/main.rs
 src/reset.rs
 src/session.rs
+src/startup.rs
 src/storage.rs
 src/ui.rs
 tests/alert.rs
 tests/history.rs
 tests/profiles.txt
+tests/startup.rs
 tools/check
 tools/isolated
 tools/veto-vm
@@ -215,6 +217,11 @@ history_load_preserves_choices_and_keeps_ambiguous_records_separate
 history_load_preserves_order_hidden_keys_unknown_mute_and_unbounded_gain
 history_load_never_attests_a_unique_application_id_and_absent_means_empty
 history_load_rejects_incomplete_or_invalid_files_without_partial_replacement
+startup_restores_choices_and_keeps_ambiguous_history_separate
+startup_keeps_preferences_when_history_fails
+startup_blocks_managed_corrections_but_keeps_history_and_discovery
+startup_reports_both_invalid_files
+startup_defaults_missing_files_independently_without_creating_them
 storage::tests::history_rejects_lossy_metadata_before_replacement
 session::tests::saves_coalesce_and_never_acknowledge_a_newer_revision
 domain::correction_tests::omitted_fields_require_actual_stereo_and_match_every_known_value

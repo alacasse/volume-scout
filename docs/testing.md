@@ -134,7 +134,7 @@ Remove the temporary export after inspection.
   Resolving versions alone does not verify the compiler flags.
 - `rust` fetches with `--locked`, builds with `--frozen` into an empty target,
   repeats with `--locked`, requires seven reference tests and six Rust
-  [operation tests](../rust-probe/src/outcome.rs) plus 45 application tests to pass,
+  [operation tests](../rust-probe/src/outcome.rs) plus 50 application tests to pass,
   denies Clippy warnings on all targets and checks the feature tree,
   duplicate dependencies and metadata. Duplicate versions are diagnostic.
   The root package and the standalone probe have independent lockfiles and
@@ -146,6 +146,10 @@ Remove the temporary export after inspection.
   favorite status, requested gain of 0.8 and excluded launcher. A namesake
   and ambiguous history stay separate. These tests need the root package's
   GTK and PipeWire build dependencies but no display or audio session.
+  Five [startup tests](../tests/startup.rs) combine preferences and history
+  using explicit temporary paths. They verify unknown activity, independent
+  failures, the instruction to block managed corrections on invalid preferences,
+  and that startup leaves missing and existing files alone.
 - `panel` builds the root application and runs the [Rust GTK cases](#read-only-rust-panel)
   without loading a rule or clicking a correction button.
 - `correction` exercises the [manual Rust reset](#rust-manual-correction)

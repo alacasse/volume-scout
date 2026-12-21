@@ -65,6 +65,15 @@ A missing file supplies an empty history. An incomplete read or invalid
 record leaves the previous history intact. Loading never changes the file,
 applications, preferences or playback activity.
 
+The [startup API](../src/startup.rs) builds a fresh catalog from the
+[configuration adapter](configuration.md) and then loads history independently.
+Missing files supply defaults. Invalid history leaves valid preferences intact.
+Invalid preferences leave an empty set of applications available for discovery
+and preserve usable history. The caller receives both results and must block
+managed corrections on configuration failure. This instruction neither sets
+suspension nor confirms that a rule stopped. Activity starts unknown in all
+cases. Neither panel calls this API and startup writes no files.
+
 <a id="read-only-rust-preview"></a>
 
 ## Rust preview
