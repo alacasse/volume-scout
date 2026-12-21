@@ -6,6 +6,9 @@ mod catalog;
 mod protection;
 mod recognition;
 
+pub use catalog::preferences::{
+    ApplicationPreference, MemberPreference, PreferenceError, Preferences,
+};
 pub use catalog::{
     Activity, Application, ApplicationId, Catalog, CatalogError, Identity, Membership,
 };
@@ -13,7 +16,8 @@ pub use catalog::{
 pub use protection::{GroupPreview, Inheritance, Protection, SeparationChoice, SeparationPreview};
 pub use recognition::{AppIdScope, AudioProperties, Criteria, CriteriaError, Recognition};
 
-/// A caller-assigned handle for a source, independent of its display label.
+/// A source handle local to a catalog. Assigned by the caller for supplied
+/// sources, or by the catalog on restoration. Never carry it between catalogs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct IdentityId(pub u64);
 

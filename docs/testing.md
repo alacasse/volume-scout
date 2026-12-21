@@ -83,8 +83,10 @@ Remove the temporary export after inspection.
   dependencies, builds and tests with `--frozen`, and denies Clippy warnings
   on all targets. Six [catalog tests](../core/tests/catalog.rs), seven
   [grouping tests](../core/tests/grouping.rs), nine
-  [protection tests](../core/tests/protection.rs) and nine
-  [recognition tests](../core/tests/recognition.rs) must pass by name. The catalog
+  [protection tests](../core/tests/protection.rs), nine
+  [recognition tests](../core/tests/recognition.rs), three
+  [preference tests](../core/tests/preferences.rs) and five
+  [validation tests](../core/tests/validation.rs) must pass by name. The catalog
   tests cover independent playbacks, shared profiles and matching labels,
   favorites after closure, unknown activity and invalid references.
   The grouping tests move and separate identities, check activity across
@@ -98,7 +100,12 @@ Remove the temporary export after inspection.
   round trips. The recognition tests check exact requirements, missing
   properties, suggestions, homonyms, concurrent openings, Skyrim and its
   launcher, collisions with inactive or excluded identities and the two
-  Codex binary spellings. All 31 tests use supplied data in memory. They
+  Codex binary spellings. The preference tests restore suspended Skyrim
+  with an excluded launcher, resume, then separate the returning launcher.
+  They check key stability, homonyms, explicit gains and fresh observations.
+  Validation covers multiple simultaneous errors, duplicates, missing
+  criteria, empty groups, profile-only evidence and out-of-range gains.
+  All 39 tests use supplied data in memory. They
   cannot verify live properties, persistence, rule loading or audio effects.
 - `static` reports tool and SDK versions, checks pkg-config flags and
   libclang loading, runs rustfmt on the preview and probe, checks the combined

@@ -3,7 +3,7 @@
 
 use crate::{Catalog, IdentityId};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AudioProperties<'a> {
     pub app_id: Option<&'a str>,
     /// The audio application name, independent of the catalog label.
@@ -12,6 +12,18 @@ pub struct AudioProperties<'a> {
 }
 
 impl AudioProperties<'_> {
+    pub(crate) fn is_codex_profile_only(self) -> bool {
+        self.app_id == Some("local.codex.playback") && self.name.is_none() && self.binary.is_none()
+    }
+
+    // Compare requirements using exactly the same exception as recognition.
+    pub(crate) fn canonical(mut self) -> Self {
+        if self.is_codex() {
+            self.binary = Some("ChatGPT");
+        }
+        self
+    }
+
     fn is_codex(self) -> bool {
         self.name == Some("Chromium")
             && matches!(self.binary, Some("ChatGPT" | "ChatGPT (deleted)"))

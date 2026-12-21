@@ -6,6 +6,8 @@ use crate::{
     SeparationChoice, SeparationPreview,
 };
 
+pub(crate) mod preferences;
+
 /// Process-local handle. A removed application never lends its ID to a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ApplicationId(u64);
@@ -58,9 +60,11 @@ pub struct Identity {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Application<'a> {
     pub id: ApplicationId,
+    /// Stable once customized. Untouched discoveries have no key.
+    pub key: Option<&'a str>,
     pub membership: Membership,
     pub identities: &'a [Identity],
-    /// The first remaining identity supplies the application label.
+    /// An explicit name or the label of the first remaining identity.
     pub label: &'a str,
     pub favorite: bool,
     pub protection: Protection,
@@ -68,6 +72,8 @@ pub struct Application<'a> {
 }
 
 struct Entry {
+    key: Option<String>,
+    label: Option<String>,
     identities: Vec<Identity>,
     revision: u64,
     protection: Protection,
@@ -83,6 +89,8 @@ impl Entry {
         playbacks: Vec<Playback>,
     ) -> Self {
         Self {
+            key: None,
+            label: None,
             identities: vec![identity],
             revision: 0,
             protection,
@@ -116,12 +124,13 @@ impl Entry {
     fn view(&self, id: ApplicationId, observed: bool) -> Application<'_> {
         Application {
             id,
+            key: self.key.as_deref(),
             membership: Membership {
                 application: id,
                 revision: self.revision,
             },
             identities: &self.identities,
-            label: &self.identities[0].label,
+            label: self.label.as_deref().unwrap_or(&self.identities[0].label),
             favorite: self.favorite,
             protection: self.protection,
             activity: match (observed, self.playbacks.is_empty()) {
@@ -268,7 +277,23 @@ impl Catalog {
             .known
             .get_mut(&id)
             .ok_or(CatalogError::UnknownApplication(id))?;
-        entry.favorite = favorite;
+        if entry.favorite != favorite {
+            entry.favorite = favorite;
+            self.customize(id);
+        }
+        Ok(())
+    }
+
+    /// Override the display label without changing recognition or membership.
+    pub fn rename(&mut self, id: ApplicationId, label: String) -> Result<(), CatalogError> {
+        let entry = self
+            .known
+            .get_mut(&id)
+            .ok_or(CatalogError::UnknownApplication(id))?;
+        if entry.label.as_deref() != Some(&label) {
+            entry.label = Some(label);
+            self.customize(id);
+        }
         Ok(())
     }
 
@@ -312,6 +337,7 @@ impl Catalog {
         if entry.protection.enabled != enabled {
             entry.protection.enabled = enabled;
             entry.revision += 1;
+            self.customize(membership.application);
         }
         Ok(())
     }
@@ -329,6 +355,7 @@ impl Catalog {
         if entry.protection.custom_gain != gain {
             entry.protection.custom_gain = gain;
             entry.revision += 1;
+            self.customize(membership.application);
         }
         Ok(())
     }
@@ -348,6 +375,7 @@ impl Catalog {
         if member.inheritance != choice {
             member.inheritance = choice;
             entry.revision += 1;
+            self.customize(membership.application);
         }
         Ok(())
     }
@@ -385,11 +413,13 @@ impl Catalog {
         let (mut member, playbacks) = origin.take_identity(preview.identity)?;
         member.inheritance = choice;
         let favorite = origin.favorite;
-        if origin.identities.is_empty() {
+        let empty = origin.identities.is_empty();
+        let destination = preview.destination.application;
+        self.customize(destination);
+        if empty {
             self.known.remove(&preview.source.application);
         }
 
-        let destination = preview.destination.application;
         let target = self.known.get_mut(&destination).unwrap();
         target.revision += 1;
         target.favorite |= favorite;
@@ -434,6 +464,7 @@ impl Catalog {
         let id = ApplicationId::new();
         self.known
             .insert(id, Entry::single(member, favorite, protection, playbacks));
+        self.customize(id);
         Ok(self.known[&id].view(id, self.unattributed.is_some()))
     }
 

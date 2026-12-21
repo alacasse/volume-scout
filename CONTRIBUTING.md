@@ -38,7 +38,7 @@ tools/check interrupted
 
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
-clean export before sharing results. Expect 15 Python tests, 31 Rust core
+clean export before sharing results. Expect 15 Python tests, 39 Rust core
 tests, 13 Rust probe tests and 39 Rust application tests. Each successful
 check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
@@ -58,10 +58,11 @@ coding agents can also consult [AGENTS.md](AGENTS.md).
 
 For the standalone [library](core/src/lib.rs), run `tools/check list` and
 `tools/check core`. Exercise the public API in the [catalog](core/tests/catalog.rs),
-[recognition](core/tests/recognition.rs), [grouping](core/tests/grouping.rs)
-and [protection](core/tests/protection.rs)
-tests. The library uses only the Rust standard library. It never connects
-to a panel or audio server, saves preferences or loads rules.
+[recognition](core/tests/recognition.rs), [grouping](core/tests/grouping.rs),
+[protection](core/tests/protection.rs), [preferences](core/tests/preferences.rs)
+and [validation](core/tests/validation.rs) tests. The library uses only the
+Rust standard library. It never connects to a panel or audio server,
+accesses files or loads rules.
 
 #### Recognize a playback
 
@@ -116,7 +117,7 @@ Playback and favorite updates leave the selection valid.
   including during suspension. Pass the preview and explicit choice to
   `group`. The destination retains its ID and protection settings and
   keeps either star. A nonempty source retains its ID, star and preferences.
-  The first remaining identity supplies its label.
+  The first remaining identity supplies its label unless explicitly renamed.
 - Use `preview_separation` to offer `suggested_protection()`. Pass the
   preview, a favorite choice and `KeepRequest` or `Disable` to `separate`.
   Both choices carry over the current group's gain preference. The new
@@ -126,6 +127,43 @@ Playback and favorite updates leave the selection valid.
 
 Both moves return the application receiving the identity. Read
 `applications()` for the full result.
+
+#### Transfer preferences in memory
+
+Use `catalog.export_preferences()` for an owned snapshot of global suspension
+and customized applications. Keep editing the catalog. A snapshot is detached
+and contains no activity, measurements, profiles, revisions or local handles.
+
+- A discovery gets an `Application.key` on its first favorite, protection,
+  gain or inheritance change, explicit rename or grouping. Suspension alone
+  leaves discoveries untouched. Returning to defaults retains the key.
+  Keys such as `skyrim` and `skyrim-2` distinguish equal titles. Use
+  `catalog.rename(id, label)` to override the display label. Renaming and
+  moving members preserve each surviving application's key. Separation
+  creates a new application with its own key.
+- Construct `Preferences` with a list of `ApplicationPreference` values.
+  Preserve member order, each `MemberPreference` label, inheritance and
+  exact `Criteria`. Use `Criteria::new` to check required properties.
+  An application label of `None` follows the first member. A custom gain
+  of `Some(1.0)` remains explicit even when protection is off.
+- Use `validation_errors()` on the snapshot for all independent diagnostics.
+  Application and member positions start at zero. Duplicates point back to
+  the first occurrence. `validate()`, export and restoration return the first
+  error and never provide partial results. Export positions count only
+  applications with a key, in `applications()` order. A customized source
+  without criteria fails export with its key and local identity.
+- Keys must be unique and nonblank. Each group needs at least one member.
+  Repeated requirements (including equivalent Codex binaries) and the
+  dedicated Codex profile ID alone are invalid. Distinct requirements can
+  still overlap. Desired gains must be finite and within 0 through 1 for
+  transfer. Larger nonnegative finite choices remain usable in memory.
+  Measurements are unaffected.
+
+Pass the snapshot to `Catalog::from_preferences`. Activity starts unknown.
+Members remain available even without an open playback. Discard old handles
+and selections, read the new applications and recognize each opening again.
+Caller-assigned identity numbers are local and may overlap another catalog's
+numbers. A persistent key never identifies a playback.
 
 ### Panel and probe
 

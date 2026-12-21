@@ -42,13 +42,16 @@ audio/test_parity.py
 core/Cargo.lock
 core/Cargo.toml
 core/src/catalog.rs
+core/src/catalog/preferences.rs
 core/src/lib.rs
 core/src/protection.rs
 core/src/recognition.rs
 core/tests/catalog.rs
 core/tests/grouping.rs
+core/tests/preferences.rs
 core/tests/protection.rs
 core/tests/recognition.rs
+core/tests/validation.rs
 docs/architecture.md
 docs/installation.md
 docs/protection.md
@@ -131,6 +134,14 @@ a_name_only_candidate_cannot_supply_an_identity_but_counts_in_collisions
 separate_openings_can_share_an_identity_but_a_profile_cannot_supply_it
 codex_requires_chromium_and_one_of_the_two_known_binaries
 codex_exception_preserves_explicit_id_and_never_applies_to_binary_alone
+skyrim_preferences_round_trip_without_observations_or_old_launcher_choices
+persistent_keys_are_unique_and_survive_rename_group_split_and_restore
+disabled_explicit_default_and_absent_gain_survive_without_resolving_overlap
+invalid_application_rejects_the_whole_snapshot_with_its_position
+all_independent_preference_errors_are_reported_together
+duplicated_requirements_include_codex_aliases_but_preserve_distinct_constraints
+a_dedicated_profile_alone_cannot_enter_or_leave_as_preferences
+export_never_discards_missing_criteria_or_clamps_a_legacy_gain
 """.split()
 
 RUST_TESTS = """
