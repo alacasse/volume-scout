@@ -19,6 +19,13 @@ pub struct StreamId {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forget {
+    key: Key,
+    epoch: Epoch,
+    revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
     AppId(String),
     AppName(String),
@@ -57,6 +64,12 @@ pub struct Identity {
     role: Option<String>,
 }
 impl Identity {
+    fn collides(&self, key: &Key) -> bool {
+        self.app.as_ref() == Some(key)
+            || self.scope.as_ref() == Some(key)
+            || matches!(key,Key::AppName(n) if self.name.as_ref()==Some(n))
+            || matches!(key,Key::AppId(id) if self.id.as_ref()==Some(id))
+    }
     pub fn new(
         id: Option<&str>,
         name: Option<&str>,
@@ -108,7 +121,7 @@ pub struct Entry {
     pub title: String,
     pub levels: Levels,
 }
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct History {
     pub known: Vec<Entry>,
     pub forgotten: Vec<Key>,
@@ -134,6 +147,8 @@ pub enum Origin {
 }
 #[derive(Debug)]
 pub struct Row {
+    pub forget: Option<Forget>,
+    pub scope: Option<Key>,
     pub target: Option<Target>,
     pub title: String,
     pub levels: Levels,
@@ -144,6 +159,7 @@ pub struct Row {
 }
 #[derive(Debug)]
 pub struct View {
+    pub history_error: bool,
     pub evidence: Option<Evidence>,
     pub epoch: Epoch,
     pub revision: u64,
@@ -162,6 +178,8 @@ pub enum Event {
     Gap,
 }
 struct Stream {
+    identity_revision: u64,
+    revision: u64,
     id: StreamId,
     identity: Option<Identity>,
     levels: Levels,
@@ -177,6 +195,7 @@ struct Known {
 pub struct Model {
     pub(crate) evidence: Option<Evidence>,
     history_gap: bool,
+    pub(crate) history_error: bool,
     epoch: Epoch,
     revision: u64,
     connection: Connection,
@@ -212,6 +231,7 @@ impl Model {
             revision: 0,
             evidence: None,
             history_gap: history.incomplete,
+            history_error: history.incomplete,
             connection: Connection::Discovering,
             streams: vec![],
             known,
@@ -229,7 +249,7 @@ impl Model {
             }
         } else if self.known.len() < LIMIT {
             self.known.push(Known {
-                version: 0,
+                version: self.revision,
                 arrivals: 0,
                 key,
                 title,
@@ -266,8 +286,16 @@ impl Model {
             return;
         }
         if let Some(e) = &mut self.evidence {
-            e.playback(&event);
+            e.playback(&event, now);
         }
+        let refresh_saved = matches!(
+            event,
+            Event::Ready
+                | Event::Lost
+                | Event::Profiles(_)
+                | Event::Removed(_)
+                | Event::Identified(..)
+        );
         match event {
             Event::Added(id) => {
                 if id.epoch != self.epoch {
@@ -277,6 +305,8 @@ impl Model {
                     self.gap = true
                 } else {
                     self.streams.push(Stream {
+                        identity_revision: self.revision,
+                        revision: self.revision,
                         id,
                         identity: None,
                         levels: Levels::default(),
@@ -298,16 +328,18 @@ impl Model {
                     s.observed = None
                 }
                 for k in &mut self.known {
-                    if matches!(&k.key,Key::AppName(n) if identity.name.as_ref()==Some(n)) {
+                    if identity.collides(&k.key) {
                         k.arrivals += 1;
                     }
                 }
+                s.identity_revision = self.revision;
+                s.revision = self.revision;
                 s.identity = Some(identity);
                 self.observe(id);
                 if let Some(s) = self.streams.iter().find(|s| s.id == id)
                     && let Some(e) = &mut self.evidence
                 {
-                    e.playback(&Event::Props(id, s.levels.clone()));
+                    e.playback(&Event::Props(id, s.levels.clone()), now);
                 }
             }
             Event::Props(id, levels) => {
@@ -317,7 +349,8 @@ impl Model {
                 if s.levels == levels {
                     return;
                 }
-                s.observed = levels.gain.map(|_| now);
+                s.revision = self.revision;
+                s.observed = levels.gain.filter(|_| !levels.invalid).map(|_| now);
                 self.gap |= levels.invalid;
                 s.levels = levels;
                 self.observe(id);
@@ -325,7 +358,11 @@ impl Model {
             Event::Removed(id) => {
                 if let Some(i) = self.streams.iter().position(|s| s.id == id) {
                     let s = self.streams.remove(i);
-                    self.gap |= s.observed.is_none() || s.identity.is_none_or(|i| i.app.is_none());
+                    let key = s.identity.and_then(|i| i.app);
+                    self.gap |= s.observed.is_none() || key.is_none();
+                    if let Some(next) = key.as_ref().and_then(|k| self.first(k)).map(|s| s.id) {
+                        self.observe(next);
+                    }
                 } else {
                     return;
                 }
@@ -365,10 +402,28 @@ impl Model {
             }
             Event::Gap => self.gap = true,
         }
+        // Keep the most recent eligible saved value if a later scan loses
+        // the profile. Never let a pending or incomplete scan erase history.
+        if refresh_saved && !self.saved.incomplete && self.connection != Connection::Discovering {
+            for k in &mut self.known {
+                if !self.streams.iter().any(|s| {
+                    s.identity.as_ref().is_some_and(|i| {
+                        i.app.as_ref() == Some(&k.key) || i.scope.as_ref() == Some(&k.key)
+                    })
+                }) && let Some(e) = self
+                    .saved
+                    .entries
+                    .iter()
+                    .find(|e| e.key == k.key && !e.levels.invalid)
+                {
+                    k.last = Some((e.levels.clone(), None));
+                }
+            }
+        }
         if self.gap
             && let Some(e) = &mut self.evidence
         {
-            e.playback(&Event::Gap);
+            e.playback(&Event::Gap, now);
         }
         self.revision += 1;
     }
@@ -381,10 +436,95 @@ impl Model {
         };
         let Some(identity) = &s.identity else { return };
         let Some(key) = &identity.app else { return };
-        let title = key.title(identity.name.as_deref());
-        let last = s.observed.map(|t| (s.levels.clone(), t));
+        let title = key.title(
+            self.first(key)
+                .and_then(|s| s.identity.as_ref())
+                .and_then(|i| i.name.as_deref()),
+        );
+        let last = self
+            .first(key)
+            .and_then(|s| s.observed.map(|t| (s.levels.clone(), t)));
         self.forgotten.retain(|f| f != key);
         self.remember(key.clone(), title, last);
+    }
+    fn first(&self, key: &Key) -> Option<&Stream> {
+        self.streams
+            .iter()
+            .find(|s| s.identity.as_ref().and_then(|i| i.app.as_ref()) == Some(key))
+    }
+    pub(crate) fn history(&self) -> History {
+        let mut history = History {
+            forgotten: self.forgotten.clone(),
+            incomplete: self.history_gap,
+            ..History::default()
+        };
+        for k in &self.known {
+            if k.key == Key::SharedNotification {
+                continue;
+            }
+            let live = self.first(&k.key);
+            let selected = live
+                .filter(|s| s.observed.is_some())
+                .map(|s| &s.levels)
+                .or_else(|| k.last.as_ref().map(|(l, _)| l));
+            if let Some(l) = selected.filter(|l| l.gain.is_some() && !l.invalid) {
+                let name = live
+                    .and_then(|s| s.identity.as_ref())
+                    .and_then(|i| i.name.as_deref());
+                history.known.push(Entry {
+                    raw: None,
+                    key: k.key.clone(),
+                    title: if name.is_some() {
+                        k.key.title(name)
+                    } else {
+                        k.title.clone()
+                    },
+                    levels: Levels {
+                        gain: l.gain,
+                        mute: l.mute,
+                        ..Levels::default()
+                    },
+                });
+            }
+        }
+        history
+    }
+    fn forget_action(&self, k: &Known) -> Option<Forget> {
+        (self.graph_complete()
+            && !self.saved.incomplete
+            && k.key != Key::SharedNotification
+            && self.forgotten.len() < LIMIT
+            && self.streams.iter().all(|s| {
+                s.identity
+                    .as_ref()
+                    .is_some_and(|i| i.app.is_some() && !i.collides(&k.key))
+            }))
+        .then(|| Forget {
+            key: k.key.clone(),
+            epoch: self.epoch,
+            revision: self.revision,
+        })
+    }
+    pub(crate) fn forget(&mut self, f: &Forget) -> bool {
+        let Some(index) = self
+            .known
+            .iter()
+            .position(|k| self.forget_action(k).as_ref() == Some(f))
+        else {
+            return false;
+        };
+        self.known.remove(index);
+        self.forgotten.push(f.key.clone());
+        self.forgotten.sort();
+        if self
+            .evidence
+            .as_ref()
+            .is_some_and(|e| e.key == f.key || e.app == f.key)
+        {
+            self.evidence = None;
+        }
+        self.touch();
+        true
     }
     pub(crate) fn reserve(&mut self, id: StreamId) -> bool {
         if let Some(i) = self
@@ -409,7 +549,7 @@ impl Model {
                 if let Some(i) = &s.identity
                     && i.app.as_ref() == Some(&known.key)
                 {
-                    rows.push(s.row(i));
+                    rows.push(s.row(i, self.live_target(s)));
                 }
             }
             if rows.len() != start {
@@ -426,6 +566,8 @@ impl Model {
                         title: known.title.clone(),
                         levels: e.levels.clone(),
                         origin: Origin::Saved,
+                        scope: Some(known.key.clone()),
+                        forget: self.forget_action(known),
                         target: self.target(known),
                         observed: None,
                         shared,
@@ -433,13 +575,16 @@ impl Model {
                     });
                 }
             }
-            if rows.len() == start
+            if !shared
+                && rows.len() == start
                 && let Some((levels, observed)) = &known.last
             {
                 rows.push(Row {
                     title: known.title.clone(),
                     levels: levels.clone(),
                     origin: Origin::LastObserved,
+                    scope: None,
+                    forget: self.forget_action(known),
                     target: None,
                     observed: *observed,
                     shared,
@@ -451,10 +596,11 @@ impl Model {
             if let Some(i) = &s.identity
                 && !self.known.iter().any(|k| Some(&k.key) == i.app.as_ref())
             {
-                rows.push(s.row(i))
+                rows.push(s.row(i, None))
             }
         }
         View {
+            history_error: self.history_error,
             epoch: self.epoch,
             evidence: self.evidence.clone(),
             revision: self.revision,
@@ -465,7 +611,7 @@ impl Model {
     }
 }
 impl Stream {
-    fn row(&self, i: &Identity) -> Row {
+    fn row(&self, i: &Identity, target: Option<Target>) -> Row {
         Row {
             title: i
                 .app
@@ -473,7 +619,9 @@ impl Stream {
                 .map(|k| k.title(i.name.as_deref()))
                 .unwrap_or_default(),
             levels: self.levels.clone(),
-            target: None,
+            forget: None,
+            scope: i.scope.clone(),
+            target,
             origin: if self.levels.gain.is_some() {
                 Origin::Live(self.id)
             } else {

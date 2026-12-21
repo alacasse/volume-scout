@@ -138,9 +138,6 @@ msgstr "Veto de dictée indisponible ou actif · aucune correction"
 msgid "Temporary-stream read #{serial}: {values}"
 msgstr "Relecture du flux temporaire #{serial} : {values}"
 
-msgid "Temporary-stream values differ from the request"
-msgstr "Les valeurs du flux temporaire diffèrent de la demande"
-
 msgid "Saved profile after closure: {values}"
 msgstr "Profil relu après fermeture : {values}"
 
@@ -168,9 +165,6 @@ msgstr "Annuler la correction"
 msgid "Reconnect"
 msgstr "Reconnecter"
 
-msgid "The name {name} may be shared by other applications. Resetting it can change their next playback."
-msgstr "Le nom {name} peut être partagé par d’autres applications. Le remettre à 1 peut changer leur prochaine lecture."
-
 msgid "Busy or disconnected · no correction admitted"
 msgstr "Occupé ou déconnecté · aucune correction admise"
 
@@ -182,3 +176,39 @@ msgstr "Gain demandé à 1 sur le flux temporaire #{serial}"
 
 msgid "Temporary-player cleanup not confirmed"
 msgstr "Nettoyage du lecteur temporaire non confirmé"
+
+msgid "Profile key: {key}"
+msgstr "Clé du profil : {key}"
+
+msgid "Gain 1 requested on live stream #{serial}"
+msgstr "Gain demandé à 1 sur le flux en direct #{serial}"
+
+msgid "Fresh live-stream read acquired"
+msgstr "Relecture fraîche du flux en direct acquise"
+
+msgid "Live-stream read #{serial}: {values}"
+msgstr "Relecture du flux en direct #{serial} : {values}"
+
+msgid "Read-back values differ from the request"
+msgstr "Les valeurs relues diffèrent de la demande"
+
+msgid "This stream uses the shared Notification profile. The next notification from another application may change."
+msgstr "Ce flux utilise le profil Notification partagé. La prochaine notification d’une autre application peut changer."
+
+msgid "The profile {key} may be shared by other applications. Resetting it can change their next playback."
+msgstr "Le profil {key} peut être partagé par d’autres applications. Le remettre à 1 peut changer leur prochaine lecture."
+
+msgid "Reset the shared Notification profile?"
+msgstr "Remettre le profil Notification partagé à 1?"
+
+msgid "Only {name}, live stream #{serial}, will be changed now. The next notification from another application may also change. Confirm within 30 seconds."
+msgstr "Seul {name}, flux en direct #{serial}, sera modifié maintenant. La prochaine notification d’une autre application peut aussi changer. Confirme dans les 30 secondes."
+
+msgid "Cancel"
+msgstr "Annuler"
+
+msgid "Retry saving the list"
+msgstr "Réessayer d’enregistrer la liste"
+
+msgid "Confirmation expired. No correction sent."
+msgstr "Confirmation expirée. Aucune correction envoyée."

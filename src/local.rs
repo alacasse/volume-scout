@@ -52,7 +52,8 @@ fn veto(final_check: bool) -> Veto {
             Veto::Clear(Instant::now() - std::time::Duration::from_secs(1))
         }
         Some(
-            "happy" | "after" | "before" | "close" | "race" | "cancel" | "read-loss" | "diverge",
+            "live" | "live-close" | "omitted" | "live-loss" | "notify" | "role" | "stale" | "codex"
+            | "happy" | "after" | "before" | "close" | "race" | "cancel" | "read-loss" | "diverge",
         ) => Veto::Clear(Instant::now()),
         _ => Veto::Unknown,
     }
@@ -91,7 +92,7 @@ impl Checks {
             thread::spawn(move || {
                 while let Ok((target, last, reply)) = rx.recv_blocking() {
                     if !reply.is_closed() {
-                        let disk = target.disk(&storage::profiles());
+                        let disk = target.live.is_some() || target.disk(&storage::profiles());
                         let _ = reply.try_send(Check {
                             disk,
                             veto: veto(last),
@@ -110,15 +111,22 @@ impl Checks {
 
 struct Player(Child);
 impl Player {
-    fn launch(name: &str, label: &str) -> Option<Self> {
+    fn launch(key: &Key, label: &str) -> Option<Self> {
         let dir = runtime()?;
-        let child = Command::new("/usr/bin/pacat")
+        let mut command = Command::new("/usr/bin/pacat");
+        match key {
+            Key::AppName(name) => command.arg(format!("--client-name={name}")),
+            Key::AppId(id) if id == "local.codex.playback" => command
+                .arg("--client-name=Chromium")
+                .arg(format!("--property=application.id={id}")),
+            _ => return None,
+        };
+        let child = command
             .env_clear()
             .env("HOME", std::env::var_os("HOME")?)
             .env("XDG_RUNTIME_DIR", &dir)
             .arg(format!("--server=unix:{}/pulse/native", dir.to_str()?))
             .args(["--playback", "--raw", "--channels=2"])
-            .arg(format!("--client-name={name}"))
             .arg(format!("--stream-name={label}"))
             .arg("/dev/zero")
             .stdin(Stdio::null())
@@ -150,7 +158,7 @@ impl Lease {
     }
 }
 struct Job {
-    name: String,
+    key: Key,
     label: String,
     commands: Receiver<Sender<u32>>,
     started: Sender<u32>,
@@ -166,7 +174,7 @@ impl Players {
                 while let Ok(job) = rx.recv_blocking() {
                     let mut ok = true;
                     if !job.commands.is_closed()
-                        && let Some(mut player) = Player::launch(&job.name, &job.label)
+                        && let Some(mut player) = Player::launch(&job.key, &job.label)
                     {
                         let pid = player.0.id();
                         let _ = job.started.try_send(pid);
@@ -187,13 +195,13 @@ impl Players {
             }),
         )
     }
-    pub fn launch(&self, name: String, label: String) -> Option<Lease> {
+    pub fn launch(&self, key: Key, label: String) -> Option<Lease> {
         let (live, commands) = bounded(1);
         let (tx, started) = bounded(1);
         let (end, stopped) = bounded(1);
         self.0
             .try_send(Job {
-                name,
+                key,
                 label,
                 commands,
                 started: tx,

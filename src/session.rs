@@ -20,12 +20,23 @@ pub(crate) struct Session {
     input: Input,
     output: Sender<View>,
     refresh: Cell<bool>,
+    saves: RefCell<Saves>,
 }
 impl Session {
     pub fn event(&self, event: Event) {
         if let Some(temp) = self.temp.borrow_mut().as_mut()
             && temp.intercept(&event, &mut self.model.borrow_mut())
         {
+            return;
+        }
+        // The player can be announced late, including on a new connection.
+        // Do not treat its reserved label as a real user's observation.
+        if let Event::Identified(id, i) = &event
+            && i.label.is_some()
+        {
+            let mut m = self.model.borrow_mut();
+            m.reserve(*id);
+            m.step(Event::Gap, Instant::now());
             return;
         }
         if matches!(event, Event::Removed(_)) {
@@ -40,7 +51,10 @@ impl Session {
         self.output.is_closed()
     }
     pub fn publish(&self, previous: &mut Option<u64>) {
-        let model = self.model.borrow();
+        let mut model = self.model.borrow_mut();
+        let retry = self.input.retry.try_recv().is_ok();
+        self.saves.borrow_mut().poll(&mut model, retry);
+        let model = &*model;
         if *previous != Some(model.revision()) {
             *previous = Some(model.revision());
             // force_send replaces only an unread presentation. recv registers its
@@ -112,13 +126,102 @@ impl Reads {
     }
 }
 
+// One revision in flight. A later observation is compared with the
+// acknowledged snapshot, never with a queued or failed write.
+struct Saves {
+    jobs: Sender<(u64, History)>,
+    results: Receiver<(u64, bool)>,
+    pending: Option<(u64, History)>,
+    saved: History,
+    checked: Option<u64>,
+}
+impl Saves {
+    fn start(mut file: storage::HistoryFile, saved: History) -> (Self, thread::JoinHandle<()>) {
+        let (jobs, input) = bounded::<(u64, History)>(1);
+        let (output, results) = bounded(1);
+        let worker = thread::spawn(move || {
+            while let Ok((revision, snapshot)) = input.recv_blocking() {
+                if output
+                    .send_blocking((revision, file.save(&snapshot).is_ok()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        (
+            Self {
+                jobs,
+                results,
+                saved,
+                pending: None,
+                checked: None,
+            },
+            worker,
+        )
+    }
+    fn poll(&mut self, m: &mut Model, retry: bool) {
+        if let Some((revision, _)) = &self.pending {
+            let ok = match self.results.try_recv() {
+                Ok((r, ok)) => r == *revision && ok,
+                Err(async_channel::TryRecvError::Empty) => return,
+                Err(_) => false,
+            };
+            if let Some((_, snapshot)) = self.pending.take()
+                && ok
+            {
+                self.saved = snapshot;
+            }
+            if m.history_error == ok {
+                m.history_error = !ok;
+                m.touch();
+            }
+        }
+        if (m.history_error || self.checked == Some(m.revision())) && !retry {
+            return;
+        }
+        self.checked = Some(m.revision());
+        let snapshot = m.history();
+        if snapshot == self.saved && !snapshot.incomplete {
+            if m.history_error {
+                m.history_error = false;
+                m.touch();
+            }
+            return;
+        }
+        let job = (m.revision(), snapshot);
+        if self.jobs.try_send(job.clone()).is_ok() {
+            self.pending = Some(job);
+        } else {
+            m.history_error = true;
+            m.touch();
+        }
+    }
+    // Called only once the PipeWire connection and GTK renderer have stopped.
+    fn drain(&mut self, m: &mut Model) {
+        self.poll(m, false);
+        while let Some((revision, snapshot)) = self.pending.take() {
+            if self.results.recv_blocking() != Ok((revision, true)) {
+                m.history_error = true;
+                break;
+            }
+            self.saved = snapshot;
+            m.history_error = false;
+            self.poll(m, false);
+        }
+    }
+}
+
 pub(crate) fn run(output: Sender<View>, input: Input) {
     let mut epoch = Epoch(1);
-    let model = Model::new(epoch, storage::history(), storage::profiles());
+    let (file, history) = storage::HistoryFile::open();
+    let (saves, writer) = Saves::start(file, history.clone());
+    let model = Model::new(epoch, history, storage::profiles());
     let (checks, checker) = crate::local::Checks::start();
     let (players, supervisor) = crate::local::Players::start();
     let session = Rc::new(Session {
         model: RefCell::new(model),
+        saves: RefCell::new(saves),
         output,
         refresh: Cell::new(false),
         input,
@@ -168,7 +271,7 @@ pub(crate) fn run(output: Sender<View>, input: Input) {
                     .borrow()
                     .evidence
                     .as_ref()
-                    .filter(|e| e.outcome == Some(Outcome::ReadBack))
+                    .filter(|e| e.ready_for_scan())
                     .map(|e| e.request);
             }
             session.publish(&mut previous);
@@ -187,6 +290,7 @@ pub(crate) fn run(output: Sender<View>, input: Input) {
             session.event(Event::Gap);
         }
         loop {
+            let _ = session.input.forget.try_recv();
             if let Ok(command) = session.input.queue.try_recv() {
                 session.begin(&command);
                 session.finish(&command);
@@ -207,7 +311,15 @@ pub(crate) fn run(output: Sender<View>, input: Input) {
             .reconnect(epoch, storage::profiles());
         session.publish(&mut previous);
     }
+    session
+        .saves
+        .borrow_mut()
+        .drain(&mut session.model.borrow_mut());
+    if session.model.borrow().history_error {
+        eprintln!("History unavailable or unsaved");
+    }
     drop(session);
+    let _ = writer.join();
     if supervisor.join().is_err() || checker.join().is_err() {
         eprintln!("Correction worker failed");
     }
@@ -249,12 +361,60 @@ impl Session {
         self.refresh.set(true);
     }
     pub fn next(&self) -> Option<Command> {
+        if let Ok(f) = self.input.forget.try_recv() {
+            let mut m = self.model.borrow_mut();
+            if !self.stopped() && !m.forget(&f) {
+                m.touch();
+            }
+        }
         self.input.queue.try_recv().ok()
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_coalesce_and_never_acknowledge_a_newer_revision() {
+        let (jobs, input) = bounded(1);
+        let (done, results) = bounded(1);
+        let mut saves = Saves {
+            jobs,
+            results,
+            pending: None,
+            saved: History::default(),
+            checked: None,
+        };
+        let scan = crate::storage::parse_profiles(include_str!("../tests/profiles.txt"));
+        let mut m = Model::new(Epoch(1), History::default(), scan);
+        m.step(Event::Ready, Instant::now());
+        saves.poll(&mut m, false);
+        let (first, original) = input.try_recv().unwrap();
+        for _ in 0..2 {
+            let f = m.view().rows[0].forget.clone().unwrap();
+            assert!(m.forget(&f));
+            saves.poll(&mut m, false);
+            assert!(input.is_empty());
+        }
+        done.try_send((first, true)).unwrap();
+        saves.poll(&mut m, false);
+        let (last, latest) = input.try_recv().unwrap();
+        assert_eq!(latest, m.history());
+        assert_ne!(original, latest);
+        done.try_send((first, true)).unwrap();
+        saves.poll(&mut m, false);
+        assert!(m.history_error);
+        assert_eq!(saves.saved, original);
+        saves.poll(&mut m, true);
+        let (retry, again) = input.try_recv().unwrap();
+        assert!(retry > last);
+        assert_eq!(again, latest);
+        done.try_send((retry, true)).unwrap();
+        saves.poll(&mut m, false);
+        assert!(!m.history_error);
+        assert_eq!(saves.saved, latest);
+        assert!(input.is_empty());
+    }
 
     #[test]
     fn publication_race() {
@@ -368,10 +528,14 @@ pub(crate) struct Controls {
     state: Arc<AtomicU64>,
     counter: Arc<AtomicU64>,
     connect: Sender<()>,
+    forget: Sender<Forget>,
+    retry: Sender<()>,
 }
 pub(crate) struct Input {
     queue: Receiver<Command>,
     connect: Receiver<()>,
+    forget: Receiver<Forget>,
+    retry: Receiver<()>,
 }
 pub(crate) struct Command {
     pub request: u64,
@@ -394,17 +558,32 @@ impl Command {
 pub(crate) fn commands() -> (Controls, Input) {
     let (tx, queue) = bounded(1);
     let (reconnect, connect) = bounded(1);
+    let (forget_tx, forget) = bounded(1);
+    let (retry_tx, retry) = bounded(1);
     (
         Controls {
             queue: tx,
             state: Arc::default(),
             counter: Arc::default(),
             connect: reconnect,
+            forget: forget_tx,
+            retry: retry_tx,
         },
-        Input { queue, connect },
+        Input {
+            queue,
+            connect,
+            forget,
+            retry,
+        },
     )
 }
 impl Controls {
+    pub fn forget(&self, f: Forget) -> bool {
+        !self.busy() && self.forget.try_send(f).is_ok()
+    }
+    pub fn retry_history(&self) {
+        let _ = self.retry.try_send(());
+    }
     pub fn submit(&self, target: Target) -> Option<u64> {
         let request = self
             .counter

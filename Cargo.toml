@@ -16,7 +16,7 @@ libadwaita = "0.9.2"
 num-format = { version = "0.4", features = ["with-system-locale"] }
 pipewire = "0.10.1"
 serde = "1"
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 
 [lints.rust]
 unsafe_code = "deny"

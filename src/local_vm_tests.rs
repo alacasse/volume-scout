@@ -50,7 +50,9 @@ fn native_veto() {
             println!("VM empty: fresh no-match at both checks, stale refused");
             // The guest supplies an inert process at the player path. No audio.
             let (players, supervisor) = Players::start();
-            let lease = players.launch("fixture".into(), "silent".into()).unwrap();
+            let lease = players
+                .launch(Key::AppName("fixture".into()), "silent".into())
+                .unwrap();
             let pid = lease.started.recv_blocking().unwrap();
             let mut fixture = Command::new("/pause")
                 .arg0("python3")

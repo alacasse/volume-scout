@@ -29,6 +29,7 @@ tools/check static
 tools/check rust
 tools/check panel
 tools/check correction
+tools/check parity
 tools/check control
 tools/check audio
 tools/check interrupted
@@ -36,8 +37,8 @@ tools/check interrupted
 
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
-clean export before sharing results. Expect 14 Python tests, 13 Rust probe
-tests and 26 Rust application tests. Each successful check after `list`
+clean export before sharing results. Expect 15 Python tests, 13 Rust probe
+tests and 39 Rust application tests. Each successful check after `list`
 ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
@@ -53,7 +54,7 @@ Mention any skipped checks and update affected guides. Contributors using
 coding agents can also consult [AGENTS.md](AGENTS.md).
 
 The root Cargo package builds the GTK preview. Keep its lockfile
-and tests separate from `rust-probe/`. The [Rust panel check](docs/testing.md#read-only-rust-panel)
+and tests separate from `rust-probe/`. Use `SCOUT_NO_RULE=1 tools/check audio` to exercise the Python panel with an explicit synthetic Codex ID and no rule. The [Rust panel check](docs/testing.md#read-only-rust-panel)
 uses a private bus and display because both panels share `local.GainsAudio`.
 Never run the integration drivers directly on your desktop.
 

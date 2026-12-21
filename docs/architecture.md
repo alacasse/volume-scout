@@ -59,7 +59,26 @@ after removals and about every 600 ms on a worker. The preamble and
 `[stream-properties]` section are supported. Malformed or duplicate data
 and observation gaps are flagged. Limits include 1 MiB per file, 256
 entries per collection, 512 bytes per identity field and 64 channels.
-The preview never writes either file. WirePlumber manages saved profiles.
+Only WirePlumber writes saved profiles.
+
+The Rust panel updates the same ordered `known` and `forgotten` history as
+Python. Existing entries keep their positions. At initial discovery, new
+entries start with Codex, Zen, YouTube Music Desktop App and Chromium when
+present, then other streams and profiles. The first live stream per key
+supplies the history value. When inactive, prefer a valid saved value and
+keep the known title. A role alone never supplies an application history key.
+
+A single worker writes changed snapshots, acknowledges the corresponding
+revision and catches up to the latest snapshot. It creates a private temporary
+file (0600) beside the destination and replaces it atomically. The application
+directory is created with mode 0700. Invalid, ambiguous, unsupported or
+oversized input blocks saving. The writer checks the loaded contents and
+file identity again before replacement. A simultaneous external write in
+the final check-to-rename interval cannot be excluded. Never run both panels
+at once. Retry a failed save after fixing the cause. Reopen after resolving
+external edits. Forgetting requires a fresh inactive row in the current
+connection. It changes only the list, and saved profiles cannot revive a
+forgotten key.
 
 [Session delivery](../src/session.rs) keeps one replaceable view and one
 pending refresh. The audio loop checks for stop and completed reads between
@@ -69,19 +88,31 @@ the GLib receive task. Worker joins happen outside GTK dispatch. The
 
 ### Manual reset in the Rust preview
 
-Only a saved, unique application name with explicit mute, FL/FR and two
-channel levels qualifies. An active name, incomplete scan, graph gap, unknown
-identity, shared notification, ID or last observation cannot authorize a
-write. The [model](../src/correction.rs) captures the exact saved entry,
-including unrecognized fields, its observed revision, the connection and
-an arrival counter. Two observations cannot reveal changes that the panel
-never saw.
+A live action captures the connection, serial, raw identity, displayed
+application, restoration scope, levels and local revisions. Changes invalidate
+the gesture even if the original values return. The adapter samples the
+selected binding independently before dispatch. It never opens a player for
+a live action. A removed or replaced stream requires a new gesture.
+A live Notification also requires explicit consent within 30 seconds of
+opening the dialog. The role alone never authorizes a correction.
+
+For inactive resets the [model](../src/correction.rs) captures the exact saved
+entry, including unknown fields, its observed revision, connection and arrival
+counter. A unique application name or the dedicated `local.codex.playback`
+ID qualifies. Known stereo fields must agree with FL/FR and two channels.
+Omitted fields remain unknown until the temporary player reports complete
+stereo values, including mute. The adapter checks every known field, pins
+the observed levels and compares the fresh reply against those levels with
+only gain changed to 1. An incomplete scan, ambiguous identity, graph gap,
+competing stream or last observation alone cannot authorize an inactive reset.
+Two observations cannot reveal changes the panel never saw.
 
 The GTK action reserves a ticket until the UI consumes the outcome. An
 atomic transition decides cancellation versus dispatch. Intermediate views
 can be skipped, but every subsequent view carries the result until another
-gesture. A [worker](../src/local.rs) checks disk and the known dictation
-process signature before launch and again before dispatch. Active, unavailable
+gesture. A [worker](../src/local.rs) checks the known dictation
+process signature at admission and again before dispatch. Inactive actions
+also require fresh disk checks at both stages. Active, unavailable
 or stale detection blocks correction. A sample expires at 250 ms. The normal
 detector treats `pgrep` exit 1 as no visible match. A live process outside
 its PID namespace can produce exactly that result, as can an unrecognized
@@ -89,11 +120,11 @@ signature. Neither check establishes full visibility or covers the entire
 interval between checks. The [VM test](testing.md#normal-dictation-detector)
 exercises the normal detector separately from the simulated GTK bench.
 
-A separate supervisor launches a silent stereo `pacat` on the local Pulse
+For inactive actions a separate supervisor launches a silent stereo `pacat` on the local Pulse
 socket, checks the child handle and reaps it on teardown. The graph owner
 reserves its operation-specific label before launch and excludes that stream
 from display, history and playback tracking. It checks serial, name, PID,
-binary, role, lack of ID and restored levels. These are local consistency
+binary, role, expected ID or absence of an ID, and restored levels. These are local consistency
 checks, not authentication. A competitor that comes and goes invalidates the
 click. The [adapter](../src/reset.rs) requests only `Props.volume = 1` on
 the original binding. There is no atomic lock against another writer.
@@ -110,7 +141,7 @@ request unconfirmed. A different value is reported without retry.
 
 After removal, the panel tracks the first compatible real playback and
 scans admitted after cleanup separately. The five-second save observation
-window starts at successful cleanup. A scan at or beyond that threshold
+window starts at successful cleanup or observed removal of the live target. A scan at or beyond that threshold
 flags a delay if no earlier scan established the expected values. A later
 match retains the warning. This measures when evidence became available to
 the panel. It cannot date the actual disk write. The original 20-second

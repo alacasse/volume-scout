@@ -5,6 +5,10 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub name: String,
+    pub key: Key,
+    pub live: Option<(StreamId, Identity)>,
+    identity_revision: u64,
+    consent: Option<Instant>,
     pub(crate) before: Levels,
     epoch: Epoch,
     version: u64,
@@ -13,20 +17,38 @@ pub struct Target {
 }
 
 impl Levels {
-    pub(crate) fn complete(&self) -> bool {
+    pub(crate) fn restorable(&self) -> bool {
+        self.valid_values()
+            && self.map.as_ref().is_none_or(|m| m == &["FL", "FR"])
+            && self.channels.as_ref().is_none_or(|v| v.len() == 2)
+    }
+    fn valid_values(&self) -> bool {
         let valid = |x: f64| x >= 0. && (x as f32).is_finite() && (x == 0. || x as f32 != 0.);
         !self.invalid
             && self.gain.is_some_and(valid)
+            && self.channels.iter().flatten().copied().all(valid)
+    }
+    pub(crate) fn complete(&self) -> bool {
+        self.valid_values()
             && self.mute.is_some()
-            && self.map.as_ref().is_some_and(|m| m == &["FL", "FR"])
-            && self
-                .channels
-                .as_ref()
-                .is_some_and(|v| v.len() == 2 && v.iter().copied().all(valid))
+            && matches!((&self.map,&self.channels),(Some(m),Some(c)) if !m.is_empty() && m.len()==c.len())
+    }
+    pub(crate) fn restored_by(&self, actual: &Self) -> bool {
+        self.restorable()
+            && actual.complete()
+            && actual.restorable()
+            && self.mute.is_none_or(|v| actual.mute == Some(v))
+            && self.gain.map(|v| v as f32) == actual.gain.map(|v| v as f32)
+            && self.channels.as_ref().is_none_or(|c| {
+                c.iter()
+                    .zip(actual.channels.iter().flatten())
+                    .all(|(a, b)| *a as f32 == *b as f32)
+            })
     }
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.complete()
             && other.complete()
+            && self.map == other.map
             && self.mute == other.mute
             && self.gain.map(|v| v as f32) == other.gain.map(|v| v as f32)
             && self
@@ -38,24 +60,29 @@ impl Levels {
     }
 }
 impl Scan {
-    fn unique(&self, name: &str) -> Option<&Entry> {
-        let mut rows = self
-            .entries
-            .iter()
-            .filter(|e| matches!(&e.key,Key::AppName(n) if n==name));
+    fn unique(&self, key: &Key) -> Option<&Entry> {
+        let mut rows = self.entries.iter().filter(|e| &e.key == key);
         let e = rows.next()?;
-        (!self.incomplete && rows.next().is_none() && e.levels.complete()).then_some(e)
+        (!self.incomplete && rows.next().is_none() && !e.levels.invalid).then_some(e)
     }
 }
 impl Target {
+    pub fn confirm(mut self, opened: Instant) -> Self {
+        self.consent = Some(opened);
+        self
+    }
     pub(crate) fn disk(&self, scan: &Scan) -> bool {
-        scan.unique(&self.name)
+        scan.unique(&self.key)
             .is_some_and(|e| e.raw.as_ref() == Some(&self.raw) && e.levels == self.before)
     }
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         Self {
             name: "fixture".into(),
+            key: Key::AppName("fixture".into()),
+            live: None,
+            identity_revision: 0,
+            consent: None,
             before: Levels::default(),
             epoch: Epoch(1),
             version: 1,
@@ -66,28 +93,33 @@ impl Target {
 }
 impl Model {
     pub(super) fn target(&self, k: &Known) -> Option<Target> {
-        let Key::AppName(name) = &k.key else {
-            return None;
+        let name = match &k.key {
+            Key::AppName(n) => n.as_str(),
+            Key::AppId(id) if id == CODEX => "Codex / ChatGPT",
+            _ => return None,
         };
-        if self.connection != Connection::Ready
-            || self.gap
+        if !self.graph_complete()
             || name.trim().is_empty()
             || name.contains(['\\', '='])
             || name.chars().any(char::is_control)
             || self.streams.iter().any(|s| {
                 s.identity
                     .as_ref()
-                    .is_none_or(|i| i.scope.is_none() || i.name.as_ref() == Some(name))
+                    .is_none_or(|i| i.scope.is_none() || i.collides(&k.key))
             })
         {
             return None;
         }
-        let e = self.saved.unique(name)?;
-        if e.levels.gain? as f32 == 1. {
+        let e = self.saved.unique(&k.key)?;
+        if !e.levels.restorable() || e.levels.gain? as f32 == 1. {
             return None;
         }
         Some(Target {
-            name: name.clone(),
+            name: name.into(),
+            key: k.key.clone(),
+            live: None,
+            consent: None,
+            identity_revision: 0,
             epoch: self.epoch,
             version: k.version,
             arrivals: k.arrivals,
@@ -95,10 +127,56 @@ impl Model {
             raw: e.raw.clone()?,
         })
     }
-    pub(crate) fn current(&self, t: &Target) -> bool {
-        self.known.iter().any(|k| {
-            matches!(&k.key,Key::AppName(n) if n==&t.name) && self.target(k).as_ref() == Some(t)
+    pub(super) fn live_target(&self, s: &Stream) -> Option<Target> {
+        if !self.graph_complete() || !s.levels.complete() || s.levels.gain? as f32 == 1. {
+            return None;
+        }
+        let i = s.identity.as_ref()?;
+        Some(Target {
+            name: i.app.as_ref()?.title(i.name.as_deref()),
+            key: i.scope.clone()?,
+            live: Some((s.id, i.clone())),
+            epoch: self.epoch,
+            identity_revision: s.identity_revision,
+            version: s.revision,
+            arrivals: 0,
+            raw: "".into(),
+            consent: None,
+            before: s.levels.clone(),
         })
+    }
+    pub(crate) fn still_bound(&self, t: &Target) -> bool {
+        t.live.as_ref().is_some_and(|(id, i)| {
+            self.streams.iter().any(|s| {
+                s.id == *id
+                    && s.identity_revision == t.identity_revision
+                    && s.identity.as_ref() == Some(i)
+            })
+        })
+    }
+    pub(crate) fn current(&self, t: &Target) -> bool {
+        if let Some((id, _)) = &t.live {
+            if t.key == Key::SharedNotification
+                && !t
+                    .consent
+                    .and_then(|opened| Instant::now().checked_duration_since(opened))
+                    .is_some_and(|age| age < Duration::from_secs(30))
+            {
+                return false;
+            }
+            return self
+                .streams
+                .iter()
+                .find(|s| s.id == *id)
+                .and_then(|s| self.live_target(s))
+                .is_some_and(|mut fresh| {
+                    fresh.consent = t.consent;
+                    &fresh == t
+                });
+        }
+        self.known
+            .iter()
+            .any(|k| k.key == t.key && self.target(k).as_ref() == Some(t))
     }
     pub(crate) fn reconnect(&mut self, epoch: Epoch, saved: Scan) {
         self.connection = Connection::Discovering;
@@ -129,6 +207,9 @@ pub enum Outcome {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evidence {
+    pub key: Key,
+    pub live: bool,
+    pub(super) app: Key,
     pub request: u64,
     pub name: String,
     pub sent: Option<StreamId>,
@@ -151,6 +232,13 @@ pub struct Evidence {
 impl Evidence {
     pub(crate) fn new(request: u64, t: &Target, now: Instant) -> Self {
         Self {
+            key: t.key.clone(),
+            live: t.live.is_some(),
+            app: t
+                .live
+                .as_ref()
+                .and_then(|(_, i)| i.app.clone())
+                .unwrap_or_else(|| t.key.clone()),
             request,
             name: t.name.clone(),
             sent: None,
@@ -196,8 +284,12 @@ impl Evidence {
         if self.outcome.is_some() {
             return None;
         }
-        self.retired = !self.cleanup_failed;
-        self.cleaned_at = self.retired.then_some(now);
+        if !self.live {
+            self.retired = !self.cleanup_failed;
+        }
+        if self.retired {
+            self.cleaned_at.get_or_insert(now);
+        }
         self.outcome = Some(if self.read.is_some() {
             Outcome::ReadBack
         } else if self.sent.is_some() {
@@ -206,6 +298,9 @@ impl Evidence {
             Outcome::NotSent
         });
         self.outcome
+    }
+    pub(crate) fn ready_for_scan(&self) -> bool {
+        self.outcome == Some(Outcome::ReadBack) && self.cleaned_at.is_some()
     }
     pub(crate) fn scan(&mut self, scan: &Scan, now: Instant) {
         if self.outcome != Some(Outcome::ReadBack) {
@@ -222,18 +317,35 @@ impl Evidence {
             return;
         };
         self.late |= elapsed >= Duration::from_secs(5);
-        if let Some(e) = scan.unique(&self.name) {
+        if let Some(e) = scan.unique(&self.key) {
             self.saved = Some(e.levels.clone());
         }
     }
-    pub(super) fn playback(&mut self, event: &Event) {
+    pub(super) fn playback(&mut self, event: &Event, now: Instant) {
         let Some(sent) = self.sent else { return };
+        if self.live && !self.retired {
+            match event {
+                Event::Removed(id) if *id == sent && !self.missed => {
+                    self.retired = true;
+                    self.cleaned_at = Some(now);
+                    return;
+                }
+                Event::Identified(id, i)
+                    if *id == sent
+                        && (i.scope.as_ref() != Some(&self.key)
+                            || i.app.as_ref() != Some(&self.app)) =>
+                {
+                    self.missed = true
+                }
+                _ => {}
+            }
+        }
         if self.closed || self.missed {
             return;
         }
         match event {
             Event::Identified(id, i) if id.epoch == sent.epoch && *id != sent => {
-                let compatible = matches!(&i.scope,Some(Key::AppName(n)) if n==&self.name);
+                let compatible = i.scope.as_ref() == Some(&self.key);
                 if compatible {
                     if !self.retired
                         || self.read.is_none()
@@ -243,7 +355,7 @@ impl Evidence {
                     } else {
                         self.candidate = Some(*id);
                     }
-                } else if self.candidate == Some(*id) || i.name.as_ref() == Some(&self.name) {
+                } else if self.candidate == Some(*id) || i.collides(&self.key) {
                     self.missed = true;
                 }
             }

@@ -41,7 +41,10 @@ before using them.
 ## Development
 
 The [Rust preview](docs/architecture.md#rust-preview) can request unity gain
-for an inactive, explicitly stereo profile saved by name. Run `tools/check panel`
+for a selected live stream or an eligible saved stereo profile. It shares
+local history with Python. Close one panel before opening the other.
+Run [`tools/check parity`](docs/testing.md#rust-parity) for the GTK actions,
+history and return to Python, `tools/check panel`
 for observation alone and [`tools/check correction`](docs/testing.md#rust-manual-correction)
 to exercise the button on private synthetic streams.
 Python remains the reference and the desktop launcher is unchanged.

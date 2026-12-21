@@ -133,8 +133,8 @@ def run(binary, language):
             runtime  # Broadway lives here. PipeWire has its own explicit directory.
         )
         os.environ["VOLUME_SCOUT_BENCH"] = "1"
-        os.environ["LANGUAGE"] = "en_CA:fr" if language == "mixed" else language
-        os.environ["LC_ALL"] = "en_CA.UTF-8" if language == "en" else "fr_CA.UTF-8"
+        os.environ["LANGUAGE"] = "en_CA:fr" if language == "mixed" else ("fr" if language == "cross" else language)
+        os.environ["LC_ALL"] = "en_CA.UTF-8" if language in ("en", "cross") else "fr_CA.UTF-8"
         seed(stack, home / STATE)
         history = home / "gains-audio/history.json"
         history.parent.mkdir()
@@ -157,6 +157,11 @@ def run(binary, language):
                 }
             )
         )
+        # Prepopulate the saved keys so launch is a genuine no-op.
+        initial = gains.History(history)
+        for key, profile in gains.saved_profiles().items():
+            initial.observe(key, gains.profile_title(key), profile["volume"], profile.get("mute"), live=False)
+        initial.save()
         before_history = fingerprint(history)
         before_profile = fingerprint(home / STATE)
         trace = NativeTrace(stack, home)
@@ -170,7 +175,9 @@ def run(binary, language):
 
 def exercise(stack, server, panel, home, language, before_history, before_profile):
     # Label predicates intentionally inspect mapped text, rather than a second model.
-    decimal = "." if language == "en" else ","
+    decimal = "." if language in ("en", "cross") else ","
+    if language == "cross":
+        language = "fr"
     if language == "mixed":
         language = "en"
 
@@ -268,7 +275,7 @@ def exercise(stack, server, panel, home, language, before_history, before_profil
         or "lacune" in v["status"],
         "last observation or explicit gap after GTK stall",
     )
-    assert fingerprint(history) == before_history
+    assert gains.History(history).known["application.name:Earlier"]["mute"] is None
     wait(
         lambda: gains.saved_profiles()
         .get("application.name:ScoutBurst", {})
@@ -295,13 +302,18 @@ def exercise(stack, server, panel, home, language, before_history, before_profil
     )
     panel.send("close")
     assert panel.child.wait(timeout=5) == 0
-    assert fingerprint(history) == before_history
+    stored = gains.History(history)
+    assert stored.known[KEY]["volume"] == 0.125
+    assert stored.known["application.name:ScoutBurst"]["volume"] == 0.875
+    assert stored.forgotten == {"application.name:Hidden"}
+    assert stored.known["application.name:Earlier"]["volume"] == 0.000061
+    assert history.stat().st_mode & 0o777 == 0o600
     assert fingerprint(home / STATE) == stable
 
 
 if __name__ == "__main__":
-    if not __debug__ or len(sys.argv) != 3 or sys.argv[2] not in ("fr", "en", "mixed"):
+    if not __debug__ or len(sys.argv) != 3 or sys.argv[2] not in ("fr", "en", "mixed", "cross"):
         sys.exit(
-            "Usage: python3 -B audio/check_rust_panel.py BINARY fr|en|mixed (assertions required)"
+            "Usage: python3 -B audio/check_rust_panel.py BINARY fr|en|mixed|cross (assertions required)"
         )
     run(Path(sys.argv[1]).resolve(strict=True), sys.argv[2])

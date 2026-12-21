@@ -33,6 +33,7 @@ tools/check static
 tools/check rust
 tools/check panel
 tools/check correction
+tools/check parity
 tools/check control
 tools/check audio
 tools/check interrupted
@@ -59,6 +60,7 @@ tools/check static
 tools/check rust
 tools/check panel
 tools/check correction
+tools/check parity
 tools/check control
 tools/check audio
 tools/check interrupted
@@ -72,13 +74,13 @@ Remove the temporary export after inspection.
 - `static` reports tool and SDK versions, checks pkg-config flags and
   libclang loading, runs rustfmt on both packages, checks the combined
   Python and Rust message catalog and named parameters,
-  validates a rendered launcher, runs eight reference tests and six
+  validates a rendered launcher, runs nine reference tests and six
   interruption trace tests in Python with assertions enabled and checks
   the bus, locales, tools and Broadway.
   Resolving versions alone does not verify the compiler flags.
 - `rust` fetches with `--locked`, builds with `--frozen` into an empty target,
   repeats with `--locked`, requires seven reference tests and six Rust
-  [operation tests](../rust-probe/src/outcome.rs) plus 26 application tests to pass,
+  [operation tests](../rust-probe/src/outcome.rs) plus 39 application tests to pass,
   denies Clippy warnings on all targets and checks the feature tree,
   duplicate dependencies and metadata. Duplicate versions are diagnostic.
   The root package and the standalone probe have independent lockfiles and
@@ -94,7 +96,9 @@ Remove the temporary export after inspection.
 - `audio` rebuilds the probe and runs `check_rust.py`, `check_profiles.py`
   and `check_inactive.py` on separate servers. It builds translations and
   runs `check_panel.py` once per Canadian locale. Only the Python GTK cases load
-  the two test rule files. No case launches the external dictation program.
+  the two test rule files by default. Use `SCOUT_NO_RULE=1 tools/check audio`
+  to supply the dedicated ID on the synthetic player instead, with no rule.
+  Both modes simulate the dictation check in the Python panel. No case launches the external dictation program.
 - `interrupted` rebuilds the probe for a separate
   [server loss during correction](#interrupt-an-inactive-correction).
   Require one attempt and one unconfirmed result.
@@ -166,10 +170,10 @@ public root inside the bench so the preview can find the catalog. The default
 build has no test protocol. The Python launcher and hook are independent.
 
 The [driver](../audio/check_rust_panel.py) expects one `PASS: Rust panel` line
-per case with suffix `fr`, `en` or `mixed`, then the suite prints `OK panel`.
+per case with suffix `fr`, `en`, `mixed` or `cross`, then the suite prints `OK panel`.
 Each case uses a new namespace, private Broadway display and bus, TestSink
 and a server without the rule. Mixed preferences select English before
-French with French numeric formatting. A history fixture includes an unknown
+French with French numeric formatting. The cross case uses French messages and English numbers. A history fixture includes an unknown
 mute state, gain 0.000061 and a hidden entry.
 
 1. Close synthetic players before launching the window. Read the mapped GTK
@@ -197,6 +201,33 @@ profile reader exercises the same admission, cancellation and terminal
 result handling used for background scans. A separate GLib test closes a
 subscription with a view already queued. No correction button is pressed in this suite.
 
+## Rust parity
+
+Run `tools/check parity` for the [GTK driver](../audio/check_parity.py).
+Each case uses its own private stack without the rule and requires exactly
+one matching PASS line. All use a separate 0.5 witness with asymmetric
+channels and check its next playback.
+
+- `live` selects the second of two same-name streams, verifies the other
+  stays unchanged and checks the shared profile after reopening. `live-loss`
+  removes the target after the request. `live-close` closes the window then.
+  Both require one unconfirmed outcome.
+- `notify` cancels, dismisses and accepts the AlertA prompt, then checks
+  AlertB. `stale` replaces the target while the dialog is open. `role`
+  replaces it with the same name and Music role. Neither may dispatch.
+- `codex` checks the dedicated ID separately from Chromium. `omitted` gives
+  the panel a detached copy with only gain for that ID. Inspect the real
+  silent player, actual policy state and next stream independently. The
+  panel must report the stale copy as divergent. This simulates missing
+  fields at the reader, without forcing a policy writer to produce them.
+- `forget` runs the Python writer, Rust panel, Rust restart and Python
+  reference window in sequence. `corrupt` and `retry` check mapped warnings,
+  unchanged damaged data and recovery from an unwritable directory.
+- The [shared profiles](../tests/profiles.txt) also drive Python and Rust
+  contract tests. Model tests cover role and level changes that revert,
+  consent expiry, serial reuse, delayed save acknowledgements and all eight
+  combinations of omitted mute, map and channel levels.
+
 ## Rust manual correction
 
 Run `tools/check correction`. Each [driver case](../audio/check_correction.py)
@@ -218,9 +249,9 @@ build has none of those controls.
   its observed gain in both GTK and the graph.
 - Require target mute and FL/FR 0.125 and 0.5 throughout. Check the unmuted
   witness at 0.5 with FL/FR 0.75 and 0.25 while live, on disk and after
-  reopening. Check TestSink, the unchanged history fixture and child exit.
+  reopening. Check TestSink, preservation of the earlier history record, exclusion of technical players and child exit.
 - **voluntary** keeps 0.5 without a click. **refusals** checks that an ID,
-  shared notification, history-only row and active witness have no action.
+  closed shared notification and history-only row have no reset. The active witness cannot be forgotten.
   **race** introduces and removes a second client before releasing the
   prepared player. **cancel** and **close** interrupt preparation.
   **veto-active**, **veto-stale** and **veto-unknown** block admission.

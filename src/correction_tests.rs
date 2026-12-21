@@ -67,7 +67,10 @@ fn strict_profile_and_veto() {
         assert!(!t.disk(&scan));
         let mut m = Model::new(Epoch(3), History::default(), scan);
         m.step(Event::Ready, now);
-        assert!(m.view().rows.iter().all(|r| r.target.is_none()));
+        assert_eq!(
+            m.view().rows.iter().any(|r| r.target.is_some()),
+            matches!(change, 2 | 3)
+        );
     }
     assert!(Veto::Clear(now).allows(now));
     for v in [
@@ -273,4 +276,223 @@ fn reused_serial_cannot_complete_old_request_after_reconnect() {
         assert_eq!(view.rows[0].levels, target.before);
         assert!(!m.current(&target));
     }
+}
+
+#[test]
+fn reference_profiles_and_homonyms() {
+    let now = Instant::now();
+    let scan = crate::storage::parse_profiles(include_str!("../tests/profiles.txt"));
+    let mut m = Model::new(Epoch(3), History::default(), scan);
+    let (_, t) = ready(now);
+    for (n, gain) in [(88, 0.5), (99, 0.125)] {
+        play(&mut m, n, now);
+        m.step(
+            Event::Props(
+                id(n),
+                Levels {
+                    gain: Some(gain),
+                    ..t.before.clone()
+                },
+            ),
+            now,
+        );
+    }
+    m.step(Event::Ready, now);
+    let v = m.view();
+    assert_eq!(
+        v.rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+        [
+            "Codex / ChatGPT",
+            "Zen",
+            "Chromium",
+            "Bell",
+            "Bell",
+            "Other",
+            "Surround"
+        ]
+    );
+    assert_eq!(
+        v.rows
+            .iter()
+            .map(|r| r.target.is_some())
+            .collect::<Vec<_>>(),
+        [true, true, true, true, true, false, false]
+    );
+    assert_eq!(m.history().known[3].levels.gain, Some(0.5));
+    let selected = v.rows[4].target.as_ref().unwrap();
+    assert_eq!(selected.live.as_ref().unwrap().0, id(99));
+    assert!(m.current(selected));
+    m.step(Event::Removed(id(99)), now);
+    assert!(!m.current(selected));
+    m.step(Event::Removed(id(88)), now);
+    assert!(!m.current(selected));
+    assert!(m.view().rows[3].target.as_ref().unwrap().live.is_none());
+}
+
+#[test]
+fn live_aba_and_notification_consent() {
+    let now = Instant::now();
+    let (mut m, t) = ready(now);
+    play(&mut m, 1, now);
+    let props = || Event::Props(id(1), t.before.clone());
+    m.step(props(), now);
+    let target = |m: &Model| m.view().rows[0].target.clone().unwrap();
+    let old = target(&m);
+    m.step(props(), now);
+    assert!(m.current(&old));
+    m.step(
+        Event::Props(
+            id(1),
+            Levels {
+                mute: Some(true),
+                ..t.before.clone()
+            },
+        ),
+        now,
+    );
+    m.step(props(), now);
+    assert!(!m.current(&old));
+    let role = |role| Event::Identified(id(1), Identity::new(None, Some("Bell"), None, role));
+    m.step(role(Some("Notification")), now);
+    m.step(props(), now);
+    let alert = target(&m);
+    assert!(!m.current(&alert));
+    assert!(!m.current(&alert.clone().confirm(now - Duration::from_secs(31))));
+    let approved = alert.confirm(now);
+    assert!(m.current(&approved));
+    m.step(role(None), now);
+    m.step(props(), now);
+    m.step(role(Some("Notification")), now);
+    m.step(props(), now);
+    assert!(!m.current(&approved));
+}
+
+#[test]
+fn forget_requires_fresh_inactivity() {
+    let now = Instant::now();
+    let (mut m, t) = ready(now);
+    let gesture = m.view().rows[0].forget.clone().unwrap();
+    play(&mut m, 2, now);
+    m.step(Event::Props(id(2), t.before.clone()), now);
+    assert!(!m.forget(&gesture));
+    m.step(Event::Removed(id(2)), now);
+    assert!(!m.forget(&gesture));
+    let gesture = m.view().rows[0].forget.clone().unwrap();
+    m.step(Event::Lost, now);
+    assert!(m.view().rows[0].forget.is_none());
+    m.reconnect(Epoch(4), saved());
+    assert!(m.view().rows[0].forget.is_none());
+    m.step(Event::Ready, now);
+    assert!(!m.forget(&gesture));
+    assert!(m.forget(&m.view().rows[0].forget.clone().unwrap()));
+    assert!(m.view().rows.is_empty());
+    let mut restarted = Model::new(Epoch(3), m.history(), saved());
+    restarted.step(Event::Ready, now);
+    assert!(restarted.view().rows.is_empty());
+    play(&mut restarted, 5, now);
+    restarted.step(Event::Props(id(5), t.before), now);
+    assert!(restarted.history().forgotten.is_empty());
+}
+
+#[test]
+fn omitted_fields_require_actual_stereo_and_match_every_known_value() {
+    let now = Instant::now();
+    let (_, t) = ready(now);
+    for mask in 0..8 {
+        let mut before = t.before.clone();
+        if mask & 1 == 0 {
+            before.mute = None;
+        }
+        if mask & 2 == 0 {
+            before.map = None;
+        }
+        if mask & 4 == 0 {
+            before.channels = None;
+        }
+        assert!(before.restored_by(&t.before));
+        let mut actual = t.before.clone();
+        actual.mute = None;
+        assert!(!before.restored_by(&actual));
+        actual.mute = Some(true);
+        assert_eq!(before.restored_by(&actual), mask & 1 == 0);
+        actual.mute = t.before.mute;
+        actual.channels = Some(vec![0.5, 0.125]);
+        assert_eq!(before.restored_by(&actual), mask & 4 == 0);
+        actual.map = Some(vec!["FR".into(), "FL".into()]);
+        assert!(!before.restored_by(&actual));
+        actual.map = None;
+        assert!(!before.restored_by(&actual));
+    }
+    let mut m = Model::new(
+        Epoch(3),
+        History::default(),
+        crate::storage::parse_profiles(include_str!("../tests/profiles.txt")),
+    );
+    m.step(Event::Ready, now);
+    let codex = m.view().rows[0].target.clone().unwrap();
+    for ev in [
+        Event::Added(id(44)),
+        Event::Identified(
+            id(44),
+            Identity::new(None, Some("Chromium"), Some("ChatGPT"), None),
+        ),
+        Event::Props(id(44), t.before),
+        Event::Removed(id(44)),
+    ] {
+        m.step(ev, now);
+    }
+    assert!(!m.current(&codex));
+    assert!(m.view().rows[0].target.is_some());
+}
+
+#[test]
+fn identity_and_next_playback_follow_raw_scope() {
+    let now = Instant::now();
+    let (mut m, t) = ready(now);
+    let stream = id(22);
+    for event in [
+        Event::Added(stream),
+        Event::Identified(
+            stream,
+            Identity::new(None, Some("Chromium"), Some("ChatGPT (deleted)"), None),
+        ),
+        Event::Props(stream, t.before.clone()),
+    ] {
+        m.step(event, now);
+    }
+    let target = m.view().rows[1].target.clone().unwrap();
+    assert_eq!(target.key, Key::AppName("Chromium".into()));
+    assert_eq!(target.name, "Codex / ChatGPT");
+    let mut e = Evidence::new(8, &target, now);
+    e.sent = Some(stream);
+    assert!(e.accept(stream, e.expected.clone(), now));
+    e.finish(now);
+    assert!(!e.ready_for_scan());
+    m.evidence = Some(e);
+    m.step(Event::Removed(stream), now);
+    assert!(m.evidence.as_ref().unwrap().ready_for_scan());
+    for event in [
+        Event::Added(id(23)),
+        Event::Identified(id(23), Identity::new(None, Some("Chromium"), None, None)),
+        Event::Props(id(23), t.before.clone()),
+    ] {
+        m.step(event, now);
+    }
+    let e = m.evidence.as_ref().unwrap();
+    assert_eq!(e.next, Some((id(23), t.before)));
+    assert!(e.changed);
+}
+
+#[test]
+fn removal_and_rebinding_same_serial_never_reauthorizes_live_click() {
+    let now = Instant::now();
+    let (mut m, t) = ready(now);
+    play(&mut m, 55, now);
+    m.step(Event::Props(id(55), t.before.clone()), now);
+    let selected = m.view().rows[0].target.clone().unwrap();
+    m.step(Event::Removed(id(55)), now);
+    play(&mut m, 55, now);
+    m.step(Event::Props(id(55), t.before), now);
+    assert!(!m.current(&selected));
+    assert!(!m.still_bound(&selected));
 }

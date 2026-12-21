@@ -40,15 +40,32 @@ another live stream for that key.
 
 ## Rust preview on the isolated bench
 
-The [preview](architecture.md#rust-preview) keeps history read-only. After
-an alert ends, find its **Saved profile** (**Profil mémorisé**) by name.
-Other applications may use that name. Choose **Reset to 1** only if that
-shared change is intended. The button requires an inactive profile with
-explicit stereo levels and mute. It never unmutes playback.
+The [preview](architecture.md#rust-preview) shares the local history and
+desktop ID with Python. Close Rust before reopening the Python launcher.
+Check **Live #** (**En direct #**) to select the right stream when names
+repeat. **Profile key** (**Clé du profil**) shows which preference can affect
+later playback. For example, a stream displayed as Codex / ChatGPT can still
+use Chromium’s profile. The label does not establish that a rule is installed.
 
-Read the request, temporary-stream reading, saved profile after closure and
-next real playback separately. **Correction not confirmed** means the gain
-may already have changed. Check the next playback before deciding whether
-to act again. A saved gain alone cannot identify an alert or its cause.
-Use **Reconnect** after server loss. The previous request stays in the
-window without being sent again.
+A live **Shared notification** (**Notification partagée**) needs explicit
+confirmation within 30 seconds. Resetting it can also change another app’s
+next notification. Cancel or close the dialog to leave it alone. A closed
+role cannot identify a sender or be reset individually. Other shared names
+and IDs can also affect future playback.
+
+For **Saved profile** (**Profil mémorisé**), the preview can try an inactive
+name or the dedicated Codex ID. The silent player must report matching
+stereo levels and mute for all known fields. A last observation alone is
+insufficient. A live action uses only the selected stream, even if it closes.
+
+Read the request, fresh stream reading, profile after closure and next
+playback separately. **Correction not confirmed** means the gain may already
+have changed. A reading of 1 may still be followed by 0.25 after reopening.
+These properties cannot establish perceived loudness or the first samples.
+
+Use **Reconnect** after server loss. No correction is replayed. **Forget**
+becomes available only after discovery confirms inactivity. Click again
+after reconnection if you still want to hide a row. If the list cannot be
+saved, changes are temporary. Use **Retry saving the list** after resolving
+a write error. If the history is damaged or changed elsewhere, close the
+panel and check that file before restarting. Do not edit WirePlumber state.

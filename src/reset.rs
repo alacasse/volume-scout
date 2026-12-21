@@ -67,7 +67,7 @@ impl Temporary {
         if self.invalid || self.removed || self.identity.as_ref().is_some_and(|i| i != expected) {
             return Err(());
         }
-        Ok(self.id.filter(|_| before.matches(&self.levels)))
+        Ok(self.id.filter(|_| before.restored_by(&self.levels)))
     }
 }
 
@@ -167,14 +167,18 @@ impl Operation<'_> {
         let lease = self
             .session
             .players
-            .launch(self.command.target.name.clone(), label.clone())
+            .launch(self.command.target.key.clone(), label.clone())
             .ok_or(())?;
         Ok((lease, label))
     }
     fn correct(&self, lease: &local::Lease, label: String) -> Check<()> {
         let pid = self.receive(&lease.started)?;
         let t = &self.command.target;
-        let mut expected = Identity::new(None, Some(&t.name), Some("pacat"), None);
+        let mut expected = match &t.key {
+            Key::AppName(n) => Identity::new(None, Some(n), Some("pacat"), None),
+            Key::AppId(id) => Identity::new(Some(id), Some("Chromium"), Some("pacat"), None),
+            _ => return Err(()),
+        };
         expected.label = Some(label);
         expected.pid = Some(pid);
         let restored = || {
@@ -188,6 +192,20 @@ impl Operation<'_> {
         let id = self.wait(restored)?;
         self.current()?;
         self.session.temp.borrow_mut().as_mut().ok_or(())?.pinned = true;
+        let actual = self
+            .session
+            .temp
+            .borrow()
+            .as_ref()
+            .ok_or(())?
+            .levels
+            .clone();
+        self.session.update(|e| {
+            e.expected = Levels {
+                gain: Some(1.),
+                ..actual
+            }
+        });
         #[cfg(feature = "bench")]
         let case = crate::bench::case();
         #[cfg(feature = "bench")]
@@ -196,6 +214,8 @@ impl Operation<'_> {
             if matches!(
                 case,
                 "happy"
+                    | "codex"
+                    | "omitted"
                     | "before"
                     | "after"
                     | "race"
@@ -260,71 +280,116 @@ impl Operation<'_> {
         } else {
             None
         };
-        let bytes = unity()?;
-        let pod = Pod::from_bytes(&bytes).ok_or(())?;
-        let veto = self.verify(true)?;
-        let alive = lease.check().ok_or(())?;
-        if self.receive(&alive)? != pid {
-            return Err(());
-        }
-        {
-            let graph = self.bindings.borrow();
-            let binding = graph.get(&global).filter(|b| b.id == id).ok_or(())?;
-            if restored()? != Some(id) {
-                return Err(());
-            }
+        self.dispatch(global, id, Some((lease, pid)), &expected, || {
             #[cfg(feature = "bench")]
             if let Some((_, node)) = &queued {
                 node.subscribe_params(&[ParamType::Props]);
             }
+        })
+    }
+    fn direct(&self, id: StreamId, expected: &Identity) -> Check<()> {
+        self.verify(false)?;
+        self.barrier()?;
+        self.current()?;
+        let global = self
+            .bindings
+            .borrow()
+            .iter()
+            .find_map(|(g, b)| (b.id == id).then_some(*g))
+            .ok_or(())?;
+        if self.sample(global, id, expected)? != self.command.target.before {
+            return Err(());
+        }
+        self.dispatch(global, id, None, expected, || {})
+    }
+    fn dispatch(
+        &self,
+        global: u32,
+        id: StreamId,
+        player: Option<(&local::Lease, u32)>,
+        expected: &Identity,
+        before_send: impl FnOnce(),
+    ) -> Check<()> {
+        let bytes = unity()?;
+        let pod = Pod::from_bytes(&bytes).ok_or(())?;
+        let veto = self.verify(true)?;
+        if let Some((lease, pid)) = player {
+            if self.receive(&lease.check().ok_or(())?)? != pid {
+                return Err(());
+            }
+            let temp = self.session.temp.borrow();
+            if temp
+                .as_ref()
+                .ok_or(())?
+                .restored(expected, &self.command.target.before)?
+                != Some(id)
+            {
+                return Err(());
+            }
+        }
+        {
+            let graph = self.bindings.borrow();
+            let binding = graph.get(&global).filter(|b| b.id == id).ok_or(())?;
             self.current()?;
+            before_send();
             self.clear(veto)?;
             if !self.command.attempt() {
                 return Err(());
             }
             binding.node.set_param(ParamType::Props, 0, pod);
-            #[cfg(feature = "bench")]
-            crate::bench::emit(format!("ATTEMPT {}", id.serial.0));
         }
         self.session.update(|e| e.sent = Some(id));
-        self.session.temp.borrow_mut().as_mut().ok_or(())?.sent = true;
+        if let Some(t) = self.session.temp.borrow_mut().as_mut() {
+            t.sent = true;
+        }
+        #[cfg(feature = "bench")]
+        let case = crate::bench::case();
         #[cfg(feature = "bench")]
         {
+            crate::bench::emit(format!("ATTEMPT {}", id.serial.0));
             crate::bench::emit(format!("REQUESTED {}", id.serial.0));
+            if matches!(case, "diverge" | "live-loss" | "live-close") {
+                self.wait(|| {
+                    Ok(crate::bench::MODIFIED
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        .then_some(()))
+                })?;
+            }
+            if case == "after" {
+                self.wait::<()>(|| Ok(None))?;
+            }
         }
-        #[cfg(feature = "bench")]
-        if case == "diverge" {
-            self.wait(|| {
-                Ok(crate::bench::MODIFIED
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    .then_some(()))
-            })?;
-        }
-        #[cfg(feature = "bench")]
-        if case == "after" {
-            self.wait::<()>(|| Ok(None))?;
-        }
-        let levels = self.sample(global, id, &expected)?;
+        let levels = self.sample(global, id, expected)?;
         // WirePlumber may already have saved a new version. Only the
         // original stream identity and the independent reply matter here.
         if !self.active() || !self.session.model.borrow().graph_complete() {
             return Err(());
         }
+        if self
+            .bindings
+            .borrow()
+            .get(&global)
+            .is_none_or(|b| b.id != id)
         {
+            return Err(());
+        }
+        if player.is_some() {
             let slot = self.session.temp.borrow();
             let temp = slot.as_ref().ok_or(())?;
             if temp.invalid
                 || temp.removed
                 || temp.id != Some(id)
-                || temp.identity.as_ref() != Some(&expected)
-                || self
-                    .bindings
-                    .borrow()
-                    .get(&global)
-                    .is_none_or(|b| b.id != id)
+                || temp.identity.as_ref() != Some(expected)
             {
                 return Err(());
             }
+        } else if !self
+            .session
+            .model
+            .borrow()
+            .still_bound(&self.command.target)
+        {
+            return Err(());
         }
         let mut accepted = false;
         self.session
@@ -335,7 +400,10 @@ impl Operation<'_> {
         #[cfg(feature = "bench")]
         {
             crate::bench::emit(format!("READ {}", id.serial.0));
-            if matches!(case, "happy" | "read-loss" | "diverge") {
+            if matches!(
+                case,
+                "happy" | "read-loss" | "diverge" | "codex" | "omitted"
+            ) {
                 self.wait(|| {
                     Ok(crate::bench::FINISH
                         .load(std::sync::atomic::Ordering::Acquire)
@@ -439,7 +507,9 @@ impl Operation<'_> {
 
     pub fn run(&self) {
         self.session.begin(self.command);
-        if let Ok((lease, label)) = self.prepare() {
+        if let Some((id, i)) = &self.command.target.live {
+            let _ = self.direct(*id, i);
+        } else if let Ok((lease, label)) = self.prepare() {
             let _ = self.correct(&lease, label);
             lease.live.close();
             let until = Instant::now() + Duration::from_secs(5);

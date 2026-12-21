@@ -2,6 +2,8 @@
 
 from contextlib import ExitStack
 import locale
+import os
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import time
@@ -21,9 +23,20 @@ def wait_for(condition):
         time.sleep(0.005)
 
 
+def codex_player(stack):
+    if os.environ.get("SCOUT_NO_RULE") != "1":
+        return repro.play(stack)
+    player = repro.start(stack, str(Path.home() / "ChatGPT"), "--raw", "--playback",
+                         "--client-name=" + repro.CODEX, "--channels=2",
+                         "--property=application.id=local.codex.playback", "/dev/zero")
+    time.sleep(0.4)
+    assert repro.stream_props()[1] == "ChatGPT"
+    return player
+
+
 def check(app, stack):
     music = repro.play(stack, repro.MUSIC, "pacat")
-    player = repro.play(stack)
+    player = codex_player(stack)
     repro.set_props("{volume: 0.25, mute: true, channelVolumes: [0.125,0.5]}")
     panel = gains.Panel(app)
     assert panel.get_title() == "Volume Scout"
@@ -59,7 +72,7 @@ def check(app, stack):
     panel = gains.Panel(app)
     wait_for(lambda: panel.rows and panel.rows[0].serial)
     assert panel.layout == [gains.MUSIC] and gains.CODEX in gains.saved_profiles()
-    repro.play(stack)
+    codex_player(stack)
     wait_for(lambda: panel.layout == [gains.MUSIC, gains.CODEX])
     assert panel.rows[-1].serial and gains.CODEX not in panel.history.forgotten
     print("OK — oubli, réouverture et retour à la prochaine lecture")
@@ -75,7 +88,8 @@ def main():
     )
     app.register()
     with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
-        repro.session(stack, Path(folder), True)
+        repro.session(stack, Path(folder), os.environ.get("SCOUT_NO_RULE") != "1")
+        stack.enter_context(patch.object(gains, "is_ducking", return_value=False))
         check(app, stack)
 
 

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import gains
 import repro
-from check_profiles import STATE, fingerprint, seed
+from check_profiles import STATE, seed
 from check_rust import KEY, CHANNELS, configure, nodes, observed, play, wait
 from check_rust_panel import Panel
 
@@ -125,6 +125,8 @@ def disconnect(stack, services, home, panel, server, case, temporary):
         lambda v: "Déconnecté" in v["status"] and message in v["correction"],
         "private server loss",
     )
+    panel.send("forget ScoutBench")
+    panel.line("CLICK_REFUSED")
     # Reap the first policy manager and Pulse server before rebuilding the
     # complete private stack. Never edit WirePlumber state to force recovery.
     services.close()
@@ -194,10 +196,18 @@ def disconnect(stack, services, home, panel, server, case, temporary):
     inputs = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"]))
     assert len(inputs) == 2 and all(i["sink"] == sink for i in inputs), inputs
     assert len(list(nodes(None))) == 2, "unexpected technical reader after recovery"
+    panel.send("forget ScoutBench")
+    panel.line("CLICK_REFUSED")
     print(f"RESTORED {case} manager={manager.pid} target=#{serial} disk/live={expected} "
           f"witness=#{peer} disk/live=0.5 sink=TestSink")
     player.terminate()
     player.wait(timeout=3)
+    panel.line(f"REMOVED {serial}")
+    panel.view(lambda v: any(title == "ScoutBench" and "Profil mémorisé" in text for title, text in v["rows"]), "inactive after reconnect")
+    panel.send("forget ScoutBench")
+    panel.line("CLICKED")
+    panel.view(lambda v: all(title != "ScoutBench" for title, _ in v["rows"]), "new forget gesture after reconnection")
+    verify(gains.saved_profiles()[KEY], expected)
 
 
 def exercise(stack, services, home, server, panel, case, witness, baseline):
@@ -210,9 +220,11 @@ def exercise(stack, services, home, server, panel, case, witness, baseline):
 
     panel.view(displayed, "inactive saved target")
     if case == "refusals":
-        for name in ("Notification partagée", "ScoutOther", "Earlier", WITNESS):
+        for name in ("Notification partagée", "ScoutOther", "Earlier"):
             panel.send("click " + name)
             panel.line("CLICK_REFUSED")
+        panel.send("forget " + WITNESS)
+        panel.line("CLICK_REFUSED")
         assert len(list(nodes(None))) == 1
         return
     if case == "voluntary":
@@ -373,16 +385,18 @@ def run(binary, case):
                 }
             )
         )
-        original = fingerprint(history)
+        original = gains.History(history).known
         witness_player, witness = play(stack, name=WITNESS)
         configure(witness, 0.5, False, PEER)
         baseline = observed(witness)
         verify(baseline, 0.5, True)
-        if case in LOSSES:
+        # The close case exits before the usual witness reopen. Establish
+        # the policy baseline before comparing the two independent files.
+        if case in LOSSES or case == "close":
             key = "application.name:" + WITNESS
             wait(
                 lambda: gains.saved_profiles().get(key, {}).get("volume") == 0.5,
-                "discriminating witness saved before loss",
+                "discriminating witness saved before loss or closure",
             )
             verify(gains.saved_profiles()[key], 0.5, True)
         verify(gains.saved_profiles()[KEY], 0.25)
@@ -408,7 +422,14 @@ def run(binary, case):
                 == "TestSink"
             )
         panel.finish(case)
-        assert fingerprint(history) == original
+        stored = gains.History(history)
+        assert original.items() <= stored.known.items()
+        assert stored.known["application.name:" + WITNESS]["volume"] == 0.5
+        hidden = {KEY} if case in LOSSES else set()
+        assert stored.forgotten == hidden
+        expected = set(original) | (set(gains.saved_profiles()) - hidden)
+        assert set(stored.known) == expected, (set(stored.known), expected)
+        assert "Volume Scout" not in history.read_text()
         print(f"PASS: correction {case}")
 
 

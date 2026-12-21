@@ -3,13 +3,24 @@ use crate::{domain::*, session};
 use gettext::Catalog;
 use gtk4::{self as gtk, glib};
 use libadwaita::{self as adw, prelude::*};
-use std::{cell::RefCell, rc::Rc, thread};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    thread,
+    time::{Duration, Instant},
+};
 
 fn french<'a>(languages: impl Iterator<Item = &'a str>) -> bool {
     languages
-        .take_while(|s| !matches!(*s, "en" | "C"))
+        .map(|s| s.split(['_', '.', '@', '-']).next().unwrap_or(s))
+        .take_while(|s| !matches!(*s, "en" | "C" | "POSIX"))
         .any(|s| s == "fr")
 }
+fn consent_fresh(opened: Instant, now: Instant) -> bool {
+    now.checked_duration_since(opened)
+        .is_some_and(|age| age < Duration::from_secs(30))
+}
+
 struct Locale {
     catalog: Catalog,
     decimal: String,
@@ -93,16 +104,26 @@ impl Locale {
         let tr = |s| self.catalog.gettext(s);
         let values = |levels| self.values(levels);
         let mut lines = vec![tr("Request for {name}: gain 1").replace("{name}", &evidence.name)];
+        lines.push(tr("Profile key: {key}").replace("{key}", &scope_text(&evidence.key)));
         if let Some(id) = evidence.sent {
             lines.push(
-                tr("Gain 1 requested on temporary stream #{serial}")
-                    .replace("{serial}", &id.serial.0.to_string()),
+                if evidence.live {
+                    tr("Gain 1 requested on live stream #{serial}")
+                } else {
+                    tr("Gain 1 requested on temporary stream #{serial}")
+                }
+                .replace("{serial}", &id.serial.0.to_string()),
             );
         }
         lines.push(match evidence.outcome {
             Some(Outcome::NotSent) => tr("Correction not sent").into(),
             Some(Outcome::Unconfirmed) => tr("Correction not confirmed").into(),
-            Some(Outcome::ReadBack) => tr("Fresh temporary-stream read acquired").into(),
+            Some(Outcome::ReadBack) => if evidence.live {
+                tr("Fresh live-stream read acquired")
+            } else {
+                tr("Fresh temporary-stream read acquired")
+            }
+            .into(),
             None if evidence.sent.is_some() => tr("Gain 1 requested · awaiting fresh read").into(),
             None => tr("Checking profile and dictation veto…").into(),
         });
@@ -115,12 +136,16 @@ impl Locale {
                 .map(|id| id.serial.0.to_string())
                 .unwrap_or_else(|| "?".into());
             lines.push(
-                tr("Temporary-stream read #{serial}: {values}")
-                    .replace("{serial}", &serial)
-                    .replace("{values}", &values(levels)),
+                if evidence.live {
+                    tr("Live-stream read #{serial}: {values}")
+                } else {
+                    tr("Temporary-stream read #{serial}: {values}")
+                }
+                .replace("{serial}", &serial)
+                .replace("{values}", &values(levels)),
             );
             if !evidence.expected.matches(levels) {
-                lines.push(tr("Temporary-stream values differ from the request").into());
+                lines.push(tr("Read-back values differ from the request").into());
             }
         }
         lines.push(match &evidence.saved {
@@ -166,10 +191,22 @@ impl Locale {
             Connection::Disconnected => tr("Disconnected · live state unknown"),
         }
         .to_owned();
+        if view.history_error {
+            text.push_str(" · ");
+            text.push_str(tr("Could not save the list. Changes are temporary."));
+        }
         if view.gap {
             text.push_str(tr(" · observation gap"))
         }
         text
+    }
+}
+
+fn scope_text(key: &Key) -> String {
+    match key {
+        Key::AppId(s) => format!("application.id:{s}"),
+        Key::AppName(s) => format!("application.name:{s}"),
+        Key::SharedNotification => "media.role:Notification".into(),
     }
 }
 
@@ -244,6 +281,11 @@ fn panel(app: &adw::Application, locale: Rc<Locale>) -> (Rc<Subscription>, threa
     let reconnect_controls = controls.clone();
     reconnect.connect_clicked(move |_| reconnect_controls.reconnect());
     actions.append(&reconnect);
+    let retry = gtk::Button::with_label(tr("Retry saving the list"));
+    retry.set_visible(false);
+    let retry_controls = controls.clone();
+    retry.connect_clicked(move |_| retry_controls.retry_history());
+    actions.append(&retry);
     body.append(&actions);
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -262,8 +304,10 @@ fn panel(app: &adw::Application, locale: Rc<Locale>) -> (Rc<Subscription>, threa
     body.append(&scroll);
     window.set_content(Some(&body));
     window.present();
+    let dialog: Rc<RefCell<Option<gtk::MessageDialog>>> = Rc::new(RefCell::new(None));
     #[cfg(feature = "bench")]
-    crate::bench::attach(&window, &list, &cancel, &reconnect);
+    crate::bench::attach(&window, &list, &cancel, &reconnect, &retry, dialog.clone());
+    let weak_window = window.downgrade();
     let (tx, rx) = session::views();
 
     let weak_list = list.downgrade();
@@ -272,12 +316,16 @@ fn panel(app: &adw::Application, locale: Rc<Locale>) -> (Rc<Subscription>, threa
     let render_controls = controls.clone();
     let weak_cancel = cancel.downgrade();
     let weak_reconnect = reconnect.downgrade();
+    let weak_retry = retry.downgrade();
     let subscription = Subscription::start(rx, move |view| {
         let (Some(list), Some(status)) = (weak_list.upgrade(), weak_status.upgrade()) else {
             return false;
         };
         let tr = |s| locale.catalog.gettext(s);
         status.set_text(&locale.status(&view));
+        if let Some(retry) = weak_retry.upgrade() {
+            retry.set_visible(view.history_error);
+        }
         if let Some(cancel) = weak_cancel.upgrade() {
             cancel.set_sensitive(
                 view.evidence
@@ -321,23 +369,103 @@ fn panel(app: &adw::Application, locale: Rc<Locale>) -> (Rc<Subscription>, threa
             let subtitle = label(&detail);
             subtitle.add_css_class("dim-label");
             group.append(&subtitle);
+            if let Some(scope) = &row.scope {
+                group.append(&label(
+                    &tr("Profile key: {key}").replace("{key}", &scope_text(scope)),
+                ));
+            }
             if let Some(target) = &row.target {
-                let warning = label(&tr("The name {name} may be shared by other applications. Resetting it can change their next playback.").replace("{name}", &target.name));
-                group.append(&warning);
+                if row.shared {
+                    group.append(&label(tr("This stream uses the shared Notification profile. The next notification from another application may change.")));
+                } else {
+                    group.append(&label(&tr("The profile {key} may be shared by other applications. Resetting it can change their next playback.").replace("{key}", &scope_text(&target.key))));
+                }
                 let button = gtk::Button::with_label(tr("Reset to 1"));
                 button.set_sensitive(!render_controls.busy());
+                button.set_widget_name("reset");
                 let target = target.clone();
+                let parent = weak_window.clone();
+                let dialog_slot = dialog.clone();
+                let confirm_title = tr("Reset the shared Notification profile?").to_owned();
+                let confirm_detail = tr("Only {name}, live stream #{serial}, will be changed now. The next notification from another application may also change. Confirm within 30 seconds.")
+                    .replace("{name}", &row.title).replace("{serial}", &target.live.as_ref().map(|(id, _)| id.serial.0.to_string()).unwrap_or_else(|| "?".into()));
+                let confirm_label = tr("Reset to 1").to_owned();
+                let expired_text = tr("Confirmation expired. No correction sent.").to_owned();
+                let cancel_label = tr("Cancel").to_owned();
                 let commands = render_controls.clone();
                 let weak_feedback = weak_correction.clone();
                 let busy_text = tr("Busy or disconnected · no correction admitted").to_owned();
                 button.connect_clicked(move |button| {
                     button.set_sensitive(false);
+                    if target.key == Key::SharedNotification {
+                        if dialog_slot.borrow().is_some() {
+                            return;
+                        }
+                        let Some(parent) = parent.upgrade() else {
+                            return;
+                        };
+                        let opened = Instant::now();
+                        let prompt = gtk::MessageDialog::builder()
+                            .transient_for(&parent)
+                            .destroy_with_parent(true)
+                            .modal(true)
+                            .text(&confirm_title)
+                            .secondary_text(&confirm_detail)
+                            .build();
+                        prompt.add_button(&cancel_label, gtk::ResponseType::Cancel);
+                        prompt.add_button(&confirm_label, gtk::ResponseType::Accept);
+                        prompt.set_default_response(gtk::ResponseType::Cancel);
+                        let commands = commands.clone();
+                        let target = target.clone();
+                        let slot = Rc::downgrade(&dialog_slot);
+                        let weak_feedback = weak_feedback.clone();
+                        let busy_text = busy_text.clone();
+                        let expired_text = expired_text.clone();
+                        let reset = button.downgrade();
+                        prompt.connect_response(move |prompt, response| {
+                            if let Some(reset) = reset.upgrade() {
+                                reset.set_sensitive(true);
+                            }
+                            if response == gtk::ResponseType::Accept
+                                && let Some(feedback) = weak_feedback.upgrade()
+                            {
+                                if !consent_fresh(opened, Instant::now()) {
+                                    feedback.set_text(&expired_text);
+                                } else if commands.submit(target.clone().confirm(opened)).is_none()
+                                {
+                                    feedback.set_text(&busy_text);
+                                }
+                            }
+                            if let Some(slot) = slot.upgrade() {
+                                slot.borrow_mut().take();
+                            }
+                            prompt.destroy();
+                        });
+                        *dialog_slot.borrow_mut() = Some(prompt.clone());
+                        prompt.present();
+                        return;
+                    }
                     if commands.submit(target.clone()).is_none()
                         && let Some(feedback) = weak_feedback.upgrade()
                     {
                         feedback.set_text(&busy_text);
                     }
                 });
+                group.append(&button);
+            }
+            if matches!(row.origin, Origin::Saved | Origin::LastObserved) {
+                let button = gtk::Button::with_label(tr("Forget"));
+                button.set_widget_name("forget");
+                button.set_tooltip_text(Some(tr("Hide until the next audio stream")));
+                button.set_sensitive(row.forget.is_some() && !render_controls.busy());
+                if let Some(forget) = &row.forget {
+                    let forget = forget.clone();
+                    let commands = render_controls.clone();
+                    button.connect_clicked(move |button| {
+                        button.set_sensitive(false);
+                        commands.forget(forget.clone());
+                    });
+                }
                 group.append(&button);
             }
             list.append(&group);
@@ -393,6 +521,13 @@ pub fn run() -> glib::ExitCode {
 mod tests {
     use super::*;
     #[test]
+    fn notification_consent_expires_at_thirty_seconds() {
+        let opened = Instant::now();
+        assert!(consent_fresh(opened, opened + Duration::from_secs(29)));
+        assert!(!consent_fresh(opened, opened + Duration::from_secs(30)));
+        assert!(!consent_fresh(opened, opened - Duration::from_nanos(1)));
+    }
+    #[test]
     fn closing_with_queued_view_detaches_renderer() {
         let context = glib::MainContext::new();
         context
@@ -416,7 +551,9 @@ mod tests {
     }
     #[test]
     fn language_order_and_small_gain() {
-        assert!(!french(["en_CA", "en", "fr"].into_iter()));
+        assert!(!french(["en_CA", "fr"].into_iter()));
+        assert!(french(["fr_CA.UTF-8", "en"].into_iter()));
+        assert!(!french(["POSIX", "fr"].into_iter()));
         assert!(!french(["de", "C", "fr"].into_iter()));
         assert!(french(["de", "fr_CA", "fr", "C"].into_iter()));
         let locale = Locale {
@@ -426,5 +563,11 @@ mod tests {
         assert_eq!(locale.number(0.000061), "0,000061");
         assert_eq!(locale.number(1.25), "1,25");
         assert_eq!(locale.number(0.), "0");
+        let english = Locale {
+            catalog: Catalog::empty(),
+            decimal: ".".into(),
+        };
+        assert_eq!(english.number(0.000061), "0.000061");
+        assert_eq!(english.number(1.25), "1.25");
     }
 }

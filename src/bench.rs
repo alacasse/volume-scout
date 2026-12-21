@@ -2,7 +2,9 @@
 //! Only the explicit stall command blocks GTK. PipeWire never waits for stdout.
 use gtk4::{self as gtk, glib, prelude::*};
 use std::{
+    cell::RefCell,
     io::{self, Write},
+    rc::Rc,
     sync::{
         OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -55,6 +57,8 @@ pub fn attach(
     list: &gtk::ListBox,
     cancel: &gtk::Button,
     reconnect: &gtk::Button,
+    retry: &gtk::Button,
+    dialog: Rc<RefCell<Option<gtk::MessageDialog>>>,
 ) {
     if OUTPUT.get().is_none() {
         return;
@@ -63,6 +67,7 @@ pub fn attach(
     let weak_list = list.downgrade();
     let weak_cancel = cancel.downgrade();
     let weak_reconnect = reconnect.downgrade();
+    let weak_retry = retry.downgrade();
     let (tx, rx) = async_channel::bounded(1);
     let reader = thread::spawn(move || {
         for line in io::stdin().lines().map_while(Result::ok) {
@@ -93,32 +98,92 @@ pub fn attach(
                         button.emit_clicked();
                     }
                 }
+                "retry" => {
+                    if let Some(button) = weak_retry.upgrade()
+                        && button.is_mapped()
+                        && button.is_sensitive()
+                    {
+                        button.emit_clicked();
+                    }
+                }
                 "reconnect" => {
                     if let Some(button) = weak_reconnect.upgrade() {
                         button.emit_clicked();
                     }
                 }
+                "accept" | "decline" | "dismiss" => {
+                    let prompt = dialog.borrow().clone();
+                    if let Some(prompt) = prompt {
+                        prompt.response(if command == "accept" {
+                            gtk::ResponseType::Accept
+                        } else if command == "decline" {
+                            gtk::ResponseType::Cancel
+                        } else {
+                            gtk::ResponseType::DeleteEvent
+                        });
+                        emit("RESPONDED".into());
+                    } else {
+                        emit("NO_DIALOG".into());
+                    }
+                }
+                "inspect" => {
+                    if let Some(prompt) = dialog.borrow().as_ref() {
+                        emit(serde_json::json!({"dialog": prompt.text().as_deref(), "detail":prompt.secondary_text().as_deref()}).to_string());
+                    } else {
+                        emit("NO_DIALOG".into());
+                    }
+                }
                 "close" => break,
-                name if name.starts_with("click ") => {
-                    let name = &name[6..];
+                command
+                    if ["click ", "forget ", "click-live ", "click-row "]
+                        .iter()
+                        .any(|p| command.starts_with(p)) =>
+                {
+                    let Some((action, name)) = command.split_once(' ') else {
+                        continue;
+                    };
                     let mut clicked = false;
                     if let Some(list) = weak_list.upgrade() {
                         let mut index = 0;
                         while let Some(row) = list.row_at_index(index) {
+                            let row_index = index;
                             index += 1;
                             let Some(group) = row.child() else { continue };
-                            if group.first_child().and_then(read_label).as_deref() != Some(name) {
+                            let title = group.first_child().and_then(read_label);
+                            let detail = group
+                                .first_child()
+                                .and_then(|w| w.next_sibling())
+                                .and_then(read_label);
+                            let matches = match action {
+                                "click-row" => name.parse::<i32>().ok() == Some(row_index),
+                                "click-live" => detail.is_some_and(|s| {
+                                    s.split('·')
+                                        .next()
+                                        .is_some_and(|s| s.trim().ends_with(&format!("#{name}")))
+                                }),
+                                _ => title.as_deref() == Some(name),
+                            };
+                            if !matches {
                                 continue;
                             }
-                            let Some(button) = group
-                                .last_child()
-                                .and_then(|w| w.downcast::<gtk::Button>().ok())
-                            else {
-                                continue;
-                            };
-                            if button.is_mapped() && button.is_sensitive() {
-                                button.emit_clicked();
-                                clicked = true;
+                            let mut child = group.first_child();
+                            while let Some(widget) = child {
+                                child = widget.next_sibling();
+                                if let Ok(button) = widget.downcast::<gtk::Button>() {
+                                    let expected = if action == "forget" {
+                                        "forget"
+                                    } else {
+                                        "reset"
+                                    };
+                                    if button.widget_name() == expected
+                                        && button.is_mapped()
+                                        && button.is_sensitive()
+                                    {
+                                        button.emit_clicked();
+                                        clicked = true;
+                                        break;
+                                    }
+                                }
                             }
                             break;
                         }

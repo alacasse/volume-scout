@@ -26,6 +26,7 @@ audio/90-codex-gain.conf
 audio/check_correction.py
 audio/check_inactive.py
 audio/check_panel.py
+audio/check_parity.py
 audio/check_profiles.py
 audio/check_rust.py
 audio/check_rust_panel.py
@@ -36,6 +37,7 @@ audio/repro.py
 audio/test_history.py
 audio/test_interrupted.py
 audio/test_localization.py
+audio/test_parity.py
 docs/architecture.md
 docs/installation.md
 docs/protection.md
@@ -62,12 +64,14 @@ src/session.rs
 src/storage.rs
 src/ui.rs
 tests/alert.rs
+tests/profiles.txt
 tools/check
 tools/isolated
 tools/veto-vm
 """.split()
 
 PYTHON_TESTS = """
+test_reference_rows_and_probe_eligibility
 test_roundtrip_keeps_inactive_apps_and_latest_values
 test_discoveries_and_updates_preserve_order_after_restart
 test_forgotten_app_ignores_saved_profile_but_returns_when_live
@@ -101,6 +105,19 @@ outcome::tests::late_response_cannot_reopen_operation
 """.split()
 
 APP_TESTS = """
+storage::tests::history_rejects_lossy_metadata_before_replacement
+session::tests::saves_coalesce_and_never_acknowledge_a_newer_revision
+domain::correction_tests::omitted_fields_require_actual_stereo_and_match_every_known_value
+domain::correction_tests::identity_and_next_playback_follow_raw_scope
+domain::correction_tests::removal_and_rebinding_same_serial_never_reauthorizes_live_click
+domain::correction_tests::reference_profiles_and_homonyms
+domain::correction_tests::live_aba_and_notification_consent
+domain::correction_tests::forget_requires_fresh_inactivity
+ui::tests::notification_consent_expires_at_thirty_seconds
+storage::tests::history_contract_refuses_corruption_and_external_revision
+storage::tests::history_contract_missing_file_forget_restart_and_retry
+storage::tests::history_contract_roundtrip_preserves_unknown_fields_and_noop_bytes
+storage::tests::history_python_rust_python_real_implementations
 domain::correction_tests::first_real_stream_after_removal_before_terminal
 audio::reset::tests::scalar_only
 audio::reset::tests::pinned_identity_cannot_be_replaced
@@ -135,7 +152,10 @@ PROBE = "volume-scout-probe"
 CORRECTIONS = ("happy", "voluntary", "veto-active", "veto-unknown", "veto-stale",
                "veto-final", "veto-final-unknown", "veto-final-stale",
                "race", "before", "after", "close", "cancel", "read-loss", "diverge", "refusals")
+PARITY = ("live", "notify", "stale", "role", "codex", "forget", "live-loss", "corrupt", "retry", "omitted", "live-close")
 OBSERVATIONS = {
+    **{"parity-" + case: "PASS: parity " + case for case in PARITY},
+    "panel-cross": "PASS: Rust panel cross",
     **{"correction-" + case: "PASS: correction " + case for case in CORRECTIONS},
     "panel-fr": "PASS: Rust panel fr",
     "panel-mixed": "PASS: Rust panel mixed",
@@ -189,7 +209,7 @@ def isolated(case):
     output = run("timeout", "-k", "5", "120", "tools/isolated", case, capture=True)
     if case == "unit":
         check_tests(output, PYTHON_TESTS, r"^(test_\w+) \(.*\) \.\.\. ok$")
-    elif case == "interrupted" or case.startswith(("panel-", "correction-")):
+    elif case == "interrupted" or case.startswith(("panel-", "correction-", "parity-")):
         if output.splitlines().count(OBSERVATIONS[case]) != 1:
             raise ValueError("expected one complete driver result")
     elif case in OBSERVATIONS and OBSERVATIONS[case] not in output:
@@ -287,12 +307,12 @@ def check(mode, target):
         attempt("launcher", desktop)
         attempt("Python", isolated, "unit")
         attempt("bench prerequisites", isolated, "preflight")
-    elif mode in ("panel", "correction"):
+    elif mode in ("panel", "correction", "parity"):
         built = attempt("app cold build", build, [])
         if built and attempt("bench build", run, "cargo", "build", "--frozen", "--features", "bench"):
             shutil.copy(target / "debug" / "volume-scout", "volume-scout")
             if attempt("gettext", catalog):
-                for case in (CORRECTIONS if mode == "correction" else ("fr", "en", "mixed")):
+                for case in (CORRECTIONS if mode == "correction" else PARITY if mode == "parity" else ("fr", "en", "mixed", "cross")):
                     attempt(mode + "-" + case, isolated, mode + "-" + case)
     else:
         if mode == "rust":
@@ -326,7 +346,7 @@ def check(mode, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", "static", "rust", "control", "audio", "interrupted", "panel", "correction"))
+    parser.add_argument("mode", choices=("list", "static", "rust", "control", "audio", "interrupted", "panel", "correction", "parity"))
     mode = parser.parse_args().mode
     inventory()
     if mode == "list":
