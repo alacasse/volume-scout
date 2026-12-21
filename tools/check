@@ -44,9 +44,11 @@ core/Cargo.toml
 core/src/catalog.rs
 core/src/lib.rs
 core/src/protection.rs
+core/src/recognition.rs
 core/tests/catalog.rs
 core/tests/grouping.rs
 core/tests/protection.rs
+core/tests/recognition.rs
 docs/architecture.md
 docs/installation.md
 docs/protection.md
@@ -120,6 +122,15 @@ separation_offers_the_current_request_without_reviving_old_preferences
 choice_round_trips_invalidate_grouping_without_partial_changes
 membership_round_trips_invalidate_previews_and_preference_edits
 separation_and_moving_out_recheck_the_source_before_changing_either_group
+criteria_require_at_least_one_property_and_reject_empty_fields
+every_required_property_must_match_exactly
+suggestions_prefer_a_known_distinct_id_and_ignore_empty_observations
+skyrim_and_excluded_launcher_remain_distinct_despite_shared_id_and_name
+an_inactive_or_excluded_match_blocks_even_a_more_specific_match
+a_name_only_candidate_cannot_supply_an_identity_but_counts_in_collisions
+separate_openings_can_share_an_identity_but_a_profile_cannot_supply_it
+codex_requires_chromium_and_one_of_the_two_known_binaries
+codex_exception_preserves_explicit_id_and_never_applies_to_binary_alone
 """.split()
 
 RUST_TESTS = """

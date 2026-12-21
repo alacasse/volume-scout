@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
-    GroupPreview, IdentityId, Inheritance, Playback, PlaybackId, Protection, SeparationChoice,
-    SeparationPreview,
+    Criteria, GroupPreview, IdentityId, Inheritance, Playback, PlaybackId, Protection,
+    SeparationChoice, SeparationPreview,
 };
 
 /// Process-local handle. A removed application never lends its ID to a new one.
@@ -135,6 +135,8 @@ impl Entry {
 
 pub struct Catalog {
     known: BTreeMap<ApplicationId, Entry>,
+    // Membership and protection edits never change the set of candidates.
+    pub(crate) criteria: BTreeMap<IdentityId, Criteria>,
     suspended: bool,
     // None distinguishes loss of visibility from a complete observation.
     unattributed: Option<Vec<Playback>>,
@@ -145,10 +147,32 @@ impl Catalog {
     pub fn new(
         identities: impl IntoIterator<Item = (IdentityId, String)>,
     ) -> Result<Self, CatalogError> {
+        Self::build(identities.into_iter().map(|(id, label)| (id, label, None)))
+    }
+
+    /// Supply one set of criteria per identity, including inactive sources.
+    /// Overlap is allowed and reported at recognition time.
+    pub fn with_criteria(
+        identities: impl IntoIterator<Item = (IdentityId, String, Criteria)>,
+    ) -> Result<Self, CatalogError> {
+        Self::build(
+            identities
+                .into_iter()
+                .map(|(id, label, c)| (id, label, Some(c))),
+        )
+    }
+
+    fn build(
+        identities: impl IntoIterator<Item = (IdentityId, String, Option<Criteria>)>,
+    ) -> Result<Self, CatalogError> {
         let mut labels = BTreeMap::new();
-        for (id, label) in identities {
+        let mut criteria = BTreeMap::new();
+        for (id, label, rule) in identities {
             if labels.insert(id, label).is_some() {
                 return Err(CatalogError::DuplicateIdentity(id));
+            }
+            if let Some(rule) = rule {
+                criteria.insert(id, rule);
             }
         }
         let known = labels
@@ -171,6 +195,7 @@ impl Catalog {
             .collect();
         Ok(Self {
             known,
+            criteria,
             suspended: false,
             unattributed: None,
         })

@@ -38,7 +38,7 @@ tools/check interrupted
 
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
-clean export before sharing results. Expect 15 Python tests, 22 Rust core
+clean export before sharing results. Expect 15 Python tests, 31 Rust core
 tests, 13 Rust probe tests and 39 Rust application tests. Each successful
 check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
@@ -58,9 +58,43 @@ coding agents can also consult [AGENTS.md](AGENTS.md).
 
 For the standalone [library](core/src/lib.rs), run `tools/check list` and
 `tools/check core`. Exercise the public API in the [catalog](core/tests/catalog.rs),
-[grouping](core/tests/grouping.rs) and [protection](core/tests/protection.rs)
+[recognition](core/tests/recognition.rs), [grouping](core/tests/grouping.rs)
+and [protection](core/tests/protection.rs)
 tests. The library uses only the Rust standard library. It never connects
 to a panel or audio server, saves preferences or loads rules.
+
+#### Recognize a playback
+
+Use `Catalog::new` for sources already recognized by the caller. To match
+raw audio properties, use `Catalog::with_criteria` with an ID, display
+label and `Criteria` per identity. Keep inactive and excluded sources in
+the catalog. Read the original requirements with `catalog.criteria(id)`
+and `Criteria::properties`.
+
+- `Criteria::new` requires at least one of `app_id`, `name` and `binary`.
+  Every supplied value must be nonempty. Every requirement must match
+  exactly, including case. Missing required properties fail the match.
+  Unspecified properties are ignored and `*` is literal.
+- `Criteria::suggest` prefers an application ID only when the caller knows
+  it is distinct. Use `AppIdScope::SharedOrUnknown` for a game and launcher
+  sharing an ID. The suggestion keeps the available audio name and binary
+  together. Empty observations are ignored. The absence of another open
+  playback cannot establish that an ID is distinct.
+- The Codex signature takes precedence in suggestions. The two binary
+  values `ChatGPT` and `ChatGPT (deleted)` are equivalent only when the
+  criteria also require the name `Chromium`. An explicit ID requirement still
+  applies. The dedicated profile ID `local.codex.playback` alone never
+  supplies a suggestion.
+
+Call `catalog.recognize(properties)` per opening. Two matching identities
+give `Ambiguous` even in one group or when one match is more specific.
+Only `Unique` returns an `IdentityId` through `attributed_identity()`.
+`NoMatch`, `NameOnly` and `Ambiguous` leave `Playback::identity` unset.
+Submit the complete snapshot with `replace_playbacks`. A profile, role,
+PID or display title cannot establish the source. Neither recognition
+nor a protection request authorizes an audio write.
+
+#### Edit preferences and groups
 
 Capture each application's `membership` when showing a choice. Changes to
 members, protection settings or global suspension invalidate that selection

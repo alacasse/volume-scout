@@ -82,8 +82,9 @@ Remove the temporary export after inspection.
   and an empty temporary target. It checks formatting, rejects declared
   dependencies, builds and tests with `--frozen`, and denies Clippy warnings
   on all targets. Six [catalog tests](../core/tests/catalog.rs), seven
-  [grouping tests](../core/tests/grouping.rs) and nine
-  [protection tests](../core/tests/protection.rs) must pass by name. The catalog
+  [grouping tests](../core/tests/grouping.rs), nine
+  [protection tests](../core/tests/protection.rs) and nine
+  [recognition tests](../core/tests/recognition.rs) must pass by name. The catalog
   tests cover independent playbacks, shared profiles and matching labels,
   favorites after closure, unknown activity and invalid references.
   The grouping tests move and separate identities, check activity across
@@ -94,8 +95,11 @@ Remove the temporary export after inspection.
   cover gain validation, inactive checked applications, exclusions, edits
   before resuming, both grouping choices and separation with the current
   request. They reject stale previews and preference edits, including
-  round trips. All 22 tests use supplied data in memory. They cannot verify
-  recognition, persistence, rule loading or audio effects.
+  round trips. The recognition tests check exact requirements, missing
+  properties, suggestions, homonyms, concurrent openings, Skyrim and its
+  launcher, collisions with inactive or excluded identities and the two
+  Codex binary spellings. All 31 tests use supplied data in memory. They
+  cannot verify live properties, persistence, rule loading or audio effects.
 - `static` reports tool and SDK versions, checks pkg-config flags and
   libclang loading, runs rustfmt on the preview and probe, checks the combined
   Python and Rust message catalog and named parameters,

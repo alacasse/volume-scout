@@ -1,16 +1,19 @@
-//! In-memory application catalog. Callers supply recognized identities and
-//! complete observations. No audio backend or persistent storage is involved.
+//! In-memory application catalog. Callers can supply recognized identities
+//! or match audio properties before submitting a complete observation.
+//! No audio backend or persistent storage is involved.
 
 mod catalog;
 mod protection;
+mod recognition;
 
 pub use catalog::{
     Activity, Application, ApplicationId, Catalog, CatalogError, Identity, Membership,
 };
 
 pub use protection::{GroupPreview, Inheritance, Protection, SeparationChoice, SeparationPreview};
+pub use recognition::{AppIdScope, AudioProperties, Criteria, CriteriaError, Recognition};
 
-/// A source recognized by the caller, independent of its display label.
+/// A caller-assigned handle for a source, independent of its display label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct IdentityId(pub u64);
 
