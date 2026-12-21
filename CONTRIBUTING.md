@@ -39,8 +39,8 @@ tools/check interrupted
 
 Check the file list against your proposed change. Update the explicit list
 in [tools/check](tools/check) for new inputs. Run the checks again from a
-clean export before sharing results. Expect 15 Python tests, 53 Rust core
-tests, 19 configuration tests, 13 Rust probe tests and 58 Rust application
+clean export before sharing results. Expect 15 Python tests, 55 Rust core
+tests, 19 configuration tests, 13 Rust probe tests and 65 Rust application
 tests. Each successful check after `list` ends with an `OK` line.
 Report the uncorrected **0.25** observation separately from the audio
 comparisons. A missing prerequisite or refused namespace leaves the
@@ -59,7 +59,7 @@ coding agents can also consult [AGENTS.md](AGENTS.md).
 
 For the standalone [library](core/src/lib.rs), run `tools/check list` and
 `tools/check core`. Exercise the public API in the [catalog](core/tests/catalog.rs),
-[discovery](core/tests/discovery.rs), [recognition](core/tests/recognition.rs),
+[discovery](core/tests/discovery.rs), [live readings](core/tests/live.rs), [recognition](core/tests/recognition.rs),
 [grouping](core/tests/grouping.rs),
 [protection](core/tests/protection.rs), [preferences](core/tests/preferences.rs)
 and [validation](core/tests/validation.rs) tests. The library uses only the
@@ -249,6 +249,27 @@ provide the identity to assign to `playback.identity`. Check `invalid_levels`
 for backend errors, invalid values or inconsistent channel counts. A bad
 gain or channel vector becomes unknown independently of other measurements.
 Run `cargo test --locked --test observation` for the public adapter cases.
+
+### Follow ordered playback events
+
+Create one [LivePlaybacks](src/live.rs) with
+`LivePlaybacks::new(&mut startup.catalog, epoch)`. Pass that same catalog
+to `audio_event(&mut startup.catalog, epoch, &event)` in backend order.
+Use the producing epoch even for events without a stream ID. On reconnect
+call `reconnect(&mut startup.catalog, new_epoch)` with a higher epoch.
+Keep the tracker, including its playback allocator, across connections.
+
+Feed the audio owner's events before presentation coalescing. Include the
+reserved player's identity announcement so its pending opening can be
+removed. Forward `Gap` only for stream inventory loss. A failed profile
+read stays on the profile path, even when the panel uses the same event
+name for both failures. Profile scans have no effect here.
+
+Read `catalog.last_live(member_id)` for the latest measured gain and the
+other fields received with it. The tracker supplies the original Props
+sequence to `Catalog::record_live`, including for delayed attribution.
+Replacing an inventory alone records no measurement. Run
+`cargo test --locked --test live` for the synthetic event sequences.
 
 ### Panel and probe
 

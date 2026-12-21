@@ -52,6 +52,7 @@ core/Cargo.lock
 core/Cargo.toml
 core/src/catalog.rs
 core/src/catalog/discovery.rs
+core/src/catalog/live.rs
 core/src/catalog/preferences.rs
 core/src/lib.rs
 core/src/protection.rs
@@ -59,6 +60,7 @@ core/src/recognition.rs
 core/tests/catalog.rs
 core/tests/discovery.rs
 core/tests/grouping.rs
+core/tests/live.rs
 core/tests/preferences.rs
 core/tests/protection.rs
 core/tests/recognition.rs
@@ -83,6 +85,7 @@ src/correction.rs
 src/correction_tests.rs
 src/domain.rs
 src/lib.rs
+src/live.rs
 src/local.rs
 src/local_vm_tests.rs
 src/main.rs
@@ -94,6 +97,7 @@ src/storage.rs
 src/ui.rs
 tests/alert.rs
 tests/history.rs
+tests/live.rs
 tests/observation.rs
 tests/profiles.txt
 tests/startup.rs
@@ -196,6 +200,8 @@ distinct_history_stays_unlinked_with_missing_or_competing_requirements
 independent_id_and_binary_coexist_in_either_order_until_an_actual_collision
 missing_binary_cannot_bypass_an_excluded_sibling_with_independent_criteria
 a_suggestion_cannot_drop_the_property_that_distinguishes_two_sources
+last_live_uses_original_reception_per_identity_across_inventory_changes
+last_live_requires_a_known_member_and_a_measured_gain
 """.split()
 
 RUST_TESTS = """
@@ -273,6 +279,13 @@ storage::tests::ambiguous_json_is_rejected_and_valid_lines_survive
 storage::tests::malformed_levels_remain_unknown_and_limits_are_explicit
 session::tests::saturation_cancel_disconnect_close
 session::tests::publication_race
+skyrim_tracks_two_openings_and_keeps_the_latest_gain_after_both_close
+late_identification_and_identical_props_use_measurement_reception_order
+launcher_and_namesake_never_inherit_the_game_measurement_or_request
+partial_and_ambiguous_evidence_cannot_bypass_an_excluded_sibling
+missing_levels_and_incomplete_profiles_leave_the_inventory_visible
+inventory_loss_requires_a_new_epoch_and_rejects_stale_events
+live::tests::reserved_player_with_early_props_never_becomes_a_catalog_member
 """.split()
 
 

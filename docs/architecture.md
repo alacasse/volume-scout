@@ -82,6 +82,23 @@ scope even without a sender. An ID or name alone leaves scope unknown.
 The adapter copies channel levels in backend order. The channel map stays
 with the original reading. Neither panel calls this adapter yet.
 
+The [ordered playback tracker](../src/live.rs) accepts backend events for
+the startup catalog in memory. Neither panel feeds it yet. It retains
+openings during discovery and publishes the complete inventory on `Ready`
+and after each subsequent change. An open stream can be silent, unmeasured
+or unattributed. New properties retry discovery. A reserved technical player
+is withdrawn when identified. Inventory loss or disconnection makes activity
+unknown until a new epoch completes discovery. Only a complete empty
+inventory confirms that all streams are gone.
+
+[Last live measurements](../core/src/catalog/live.rs) follow individual
+members across openings and group edits. A valid gain, including zero,
+carries its own mute and channel readings. Missing gain leaves the current
+gain unknown and preserves the prior measurement. Late identification uses
+the original reception order. Metadata replay, closure and profile scans
+cannot promote an older value. Last live readings survive disconnection
+in memory and stay out of history and exported preferences.
+
 <a id="read-only-rust-preview"></a>
 
 ## Rust preview

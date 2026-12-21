@@ -90,7 +90,8 @@ Remove the temporary export after inspection.
   [protection tests](../core/tests/protection.rs), nine
   [recognition tests](../core/tests/recognition.rs), three
   [preference tests](../core/tests/preferences.rs), five
-  [validation tests](../core/tests/validation.rs) and 14
+  [validation tests](../core/tests/validation.rs), two
+  [live measurement tests](../core/tests/live.rs) and 14
   [discovery tests](../core/tests/discovery.rs) must pass by name. The catalog
   tests cover independent playbacks, shared profiles and matching labels,
   favorites after closure, unknown activity and invalid references.
@@ -116,7 +117,8 @@ Remove the temporary export after inspection.
   only the game's request. A newly starred application survives a round trip.
   It checks historical links before and after discovery and collisions
   between independently discovered IDs and binaries in both orders.
-  All 53 tests use supplied data in memory. They
+  Live measurements require a known member and valid gain and retain
+  reception order independently of inventory updates. All 55 tests use supplied data in memory. They
   cannot verify live properties, persistence, rule loading or audio effects.
 - `config` fetches the [adapter](../config/Cargo.toml) dependencies with
   `--locked`, then goes offline for formatting, frozen build, tests and
@@ -134,7 +136,7 @@ Remove the temporary export after inspection.
   Resolving versions alone does not verify the compiler flags.
 - `rust` fetches with `--locked`, builds with `--frozen` into an empty target,
   repeats with `--locked`, requires seven reference tests and six Rust
-  [operation tests](../rust-probe/src/outcome.rs) plus 58 application tests to pass,
+  [operation tests](../rust-probe/src/outcome.rs) plus 65 application tests to pass,
   denies Clippy warnings on all targets and checks the feature tree,
   duplicate dependencies and metadata. Duplicate versions are diagnostic.
   The root package and the standalone probe have independent lockfiles and
@@ -154,6 +156,11 @@ Remove the temporary export after inspection.
   identities, levels and stream IDs to check raw properties, homonyms,
   notification scope, missing or invalid measurements and distinct openings
   across reconnects. A unit test also exercises ID exhaustion.
+  Six [live event tests](../tests/live.rs) replay ordered synthetic events
+  from startup through discovery, simultaneous Skyrim playbacks, closure,
+  inventory gaps and reconnection. They cover stale epochs, late attribution,
+  missing measurements, profile read failures, an excluded launcher and
+  a namesake. A unit test checks reserved player filtering after early Props.
 - `panel` builds the root application and runs the [Rust GTK cases](#read-only-rust-panel)
   without loading a rule or clicking a correction button.
 - `correction` exercises the [manual Rust reset](#rust-manual-correction)

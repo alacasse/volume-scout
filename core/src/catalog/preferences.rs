@@ -214,6 +214,7 @@ impl Catalog {
             history: Vec::new(),
             suspended: snapshot.suspended,
             unattributed: None,
+            last_live: BTreeMap::new(),
         })
     }
 }

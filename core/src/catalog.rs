@@ -7,6 +7,7 @@ use crate::{
 };
 
 pub(crate) mod discovery;
+mod live;
 pub(crate) mod preferences;
 
 impl IdentityId {
@@ -163,6 +164,7 @@ pub struct Catalog {
     suspended: bool,
     // None distinguishes loss of visibility from a complete observation.
     unattributed: Option<Vec<Playback>>,
+    last_live: BTreeMap<IdentityId, (u64, Playback)>,
 }
 
 impl Catalog {
@@ -222,6 +224,7 @@ impl Catalog {
             history: Vec::new(),
             suspended: false,
             unattributed: None,
+            last_live: BTreeMap::new(),
         })
     }
 
