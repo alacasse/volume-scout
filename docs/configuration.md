@@ -1,9 +1,9 @@
 # Volume Scout preferences, version 1
 
-The standalone [Rust adapter](../config/src/lib.rs) reads and writes
-[these example preferences](config.example.toml). Neither panel nor the
-optional Codex hook uses this file yet. Editing it cannot install a rule,
-change playback, update a profile or establish which rules are running.
+[`volume-scout-config`](../config/src/lib.rs) reads and writes
+[these example preferences](config.example.toml). A protection request
+records a choice. Saving it cannot install a rule, change playback,
+update a saved profile or establish which rules are running.
 
 Use `$XDG_CONFIG_HOME/volume-scout/config.toml`, falling back to
 `~/.config/volume-scout/config.toml` when the variable is unset, empty or
@@ -35,27 +35,31 @@ when renaming a display label. Each application needs at least one
 identity. Member order matters. An application can be offline.
 
 The [catalog](../CONTRIBUTING.md#recognize-a-playback) checks exact criteria.
-A name alone cannot identify a playback with certainty. The dedicated
-Codex profile ID alone is invalid. Duplicate criteria are invalid even
-for excluded members or equivalent Codex binary spellings. Distinct
-criteria can still overlap and make recognition ambiguous.
+A name alone cannot identify a playback with certainty. The Codex
+profile ID `local.codex.playback` alone is invalid. Duplicate criteria
+are invalid even for excluded members or equivalent Codex binary spellings.
+Distinct criteria can still overlap and make recognition ambiguous.
 
 ## Client responsibilities
 
-1. Pass the two environment paths to `config_path` or inject a file path
-   directly. If neither base path is absolute, the helper returns `None`.
-   Call `Config::load(path)` at startup and on explicit reload.
-2. On success use `Catalog::from_preferences(config.preferences().clone())`.
-   In the example suspension hides both requests. Resuming requests 0.8
-   for the game and 1 for Codex. The launcher remains excluded.
+1. Pass `XDG_CONFIG_HOME` and `HOME` to `config_path` in that order or
+   supply a file path directly. The helper reads no environment variables
+   and returns `None` if neither base path is absolute.
+2. Use the [observer startup API](architecture.md#startup-and-history)
+   to load preferences alongside history. Keep the successful `Config`
+   for saving. For preferences alone, use `Config::load(path)` followed by
+   `Catalog::from_preferences(config.preferences().clone())`. In the example
+   suspension leaves `targets()` empty. Calling `set_suspended(false)`
+   requests 0.8 for the game and 1 for Codex. The launcher stays excluded.
 3. On `LoadError::BlockManagedCorrections`, reject the whole configuration.
    Immediately display the diagnostics, prevent use of previous targets
-   and request a stop of managed automatic corrections. Keep observation
-   and manual correction available. Leave the user's suspension choice
-   alone. Only independent confirmation can establish that a rule stopped.
-   Offer to open the file, correct it and load again.
-4. After an edit, pass the result of `catalog.export_preferences()` to
-   `config.save(&preferences)`. Report success only after it returns
+   and keep observation available. If a client manages automatic corrections,
+   it must request a stop while keeping manual controls available. Preserve
+   the user's suspension choice. Only independent confirmation can establish
+   that a rule stopped. Offer to correct the file and explicitly reload it.
+4. After an edit, export with `catalog.export_preferences()`. If export
+   succeeds, pass the snapshot to `config.save(&preferences)` on the mutable
+   handle from the load. Report success only after the save returns
    `Ok(())`. On `Cause::Conflict`, reload and reconsider the edit. There
    is no automatic merge or watcher.
 

@@ -1,0 +1,20 @@
+//! Read-only adapters for the Volume Scout catalog.
+//!
+//! Start with [`load_catalog`] and check both results. Pass the same catalog
+//! to [`load_profiles`] and one [`LivePlaybacks`] across connections.
+//! All paths and ordered events come from the caller. No audio connection
+//! is opened, no settings are applied and no files are written.
+
+mod input;
+mod live;
+mod observation;
+mod profiles;
+mod startup;
+mod storage;
+
+pub use input::{Epoch, Event, Identity, Levels, Serial, StreamId};
+pub use live::LivePlaybacks;
+pub use observation::{PlaybackIds, PlaybackObservation};
+pub use profiles::{ProfileEntry, ProfileProblem, ProfileReport, Scan, load_profiles};
+pub use startup::{Startup, load_catalog};
+pub use storage::{LoadHistoryError, load_history};

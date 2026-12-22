@@ -1,6 +1,0 @@
-Output/Audio:application.name:Bell={"volume":0.25}
-Output/Audio:application.id:local.codex.playback={"volume":0.125,"channelVolumes":[0.25,0.75]}
-Output/Audio:application.id:Other={"volume":0.5}
-Output/Audio:application.name:Zen={"volume":0.375,"channelMap":["FL","FR"]}
-Output/Audio:application.name:Surround={"volume":0.25,"channelVolumes":[1,1,1]}
-Output/Audio:application.name:Chromium={"volume":0.5,"mute":true}

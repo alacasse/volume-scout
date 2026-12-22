@@ -1,9 +1,5 @@
 __pycache__/
 *.py[cod]
 .venv/
-/build/locale/
-/config/target/
-/core/target/
-/rust-probe/target/
-
-/target/
+/build/
+target/

@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Check only the public inputs, even when launched from a working tree."""
+"""Check the public product or one standalone Rust package from a temporary copy."""
 
 import argparse
-import ctypes
-import gettext
-from ctypes.util import find_library
 import json
 import os
 from pathlib import Path
@@ -14,186 +11,68 @@ import subprocess
 import sys
 import tempfile
 
+
 PUBLIC = """
 .gitignore
 AGENTS.md
 CONTRIBUTING.md
-Cargo.lock
-Cargo.toml
 LICENSE
-Makefile
 README.md
-audio/90-codex-gain.conf
-audio/check_correction.py
-audio/check_inactive.py
-audio/check_panel.py
-audio/check_parity.py
-audio/check_profiles.py
-audio/check_rust.py
-audio/check_rust_panel.py
-audio/codex-gain.lua
-audio/gains.py
-audio/local.GainsAudio.desktop.in
-audio/repro.py
-audio/test_history.py
-audio/test_interrupted.py
-audio/test_localization.py
-audio/test_parity.py
-config/Cargo.lock
-config/Cargo.toml
-config/src/decode.rs
-config/src/edit.rs
-config/src/lib.rs
-config/src/storage.rs
-config/tests/common/mod.rs
-config/tests/configuration.rs
-config/tests/storage.rs
-core/Cargo.lock
-core/Cargo.toml
-core/src/catalog.rs
-core/src/catalog/discovery.rs
-core/src/catalog/live.rs
-core/src/catalog/preferences.rs
-core/src/catalog/profiles.rs
-core/src/lib.rs
-core/src/protection.rs
-core/src/recognition.rs
-core/tests/catalog.rs
-core/tests/discovery.rs
-core/tests/grouping.rs
-core/tests/live.rs
-core/tests/preferences.rs
-core/tests/profiles.rs
-core/tests/protection.rs
-core/tests/recognition.rs
-core/tests/validation.rs
 docs/architecture.md
-docs/config.example.toml
 docs/configuration.md
-docs/installation.md
-docs/protection.md
 docs/testing.md
-docs/usage.md
-po/fr.po
-rust-probe/Cargo.lock
-rust-probe/Cargo.toml
-rust-probe/src/inactive.rs
-rust-probe/src/main.rs
-rust-probe/src/outcome.rs
-rust-probe/src/profiles.rs
-src/audio.rs
-src/bench.rs
-src/correction.rs
-src/correction_tests.rs
-src/domain.rs
-src/lib.rs
-src/live.rs
-src/local.rs
-src/local_vm_tests.rs
-src/main.rs
-src/observation.rs
-src/profiles.rs
-src/reset.rs
-src/session.rs
-src/startup.rs
-src/storage.rs
-src/ui.rs
-tests/alert.rs
-tests/history.rs
-tests/live.rs
-tests/observation.rs
-tests/profiles.rs
-tests/profiles.txt
-tests/startup.rs
 tools/check
-tools/isolated
-tools/veto-vm
 """.split()
 
-PYTHON_TESTS = """
-test_reference_rows_and_probe_eligibility
-test_roundtrip_keeps_inactive_apps_and_latest_values
-test_discoveries_and_updates_preserve_order_after_restart
-test_forgotten_app_ignores_saved_profile_but_returns_when_live
-test_chromium_and_codex_are_independent
-test_unchanged_observation_does_not_rewrite_file
-test_save_failure_is_reported_and_can_be_retried
-test_gain_uses_numeric_locale_and_preserves_small_values
-test_language_preferences_and_english_fallback
-test_complete_trace
-test_premature_confirmation_rejected
-test_double_terminal_rejected
-test_premature_state_confirmation_rejected
-test_second_attempt_rejected
-test_unrelated_failure_rejected
-""".split()
+# A path dependency needs only the manifest and library sources.
+LIBRARIES = {
+    "core": """
+        Cargo.toml
+        src/catalog.rs
+        src/catalog/discovery.rs
+        src/catalog/live.rs
+        src/catalog/preferences.rs
+        src/catalog/profiles.rs
+        src/lib.rs
+        src/protection.rs
+        src/recognition.rs
+    """.split(),
+    "config": """
+        Cargo.toml
+        src/decode.rs
+        src/edit.rs
+        src/lib.rs
+        src/storage.rs
+    """.split(),
+    "observer": """
+        Cargo.toml
+        src/input.rs
+        src/lib.rs
+        src/live.rs
+        src/observation.rs
+        src/profiles.rs
+        src/startup.rs
+        src/storage.rs
+    """.split(),
+}
 
-CONFIG_TESTS = """
-skyrim_catalog_survives_disk_and_restoration_into_a_new_catalog
-documented_example_loads_and_in_place_edits_preserve_comments
-invalid_exclusion_blocks_all_targets_until_a_successful_reload
-independent_format_and_core_errors_point_to_original_members
-invalid_documents_never_produce_a_partial_configuration
-gain_requires_a_finite_number_in_range_and_preserves_explicit_unity
-invalid_snapshot_cannot_create_or_overwrite_a_file
-structural_edits_keep_orphan_comments_and_quoted_keys
-injected_paths_follow_xdg_and_home_without_relative_paths
-absent_file_stays_absent_until_private_first_save
-unchanged_private_file_preserves_bytes_comments_and_inode
-saving_existing_insecure_file_makes_it_private
-external_edit_blocks_even_noop_save_and_reload_recovers
-external_removal_and_appearance_are_conflicts
-identical_replacement_is_detected_by_file_identity
-stale_writer_cannot_overwrite_another_adapter_save
-symlink_destination_never_overwrites_its_target
-unusable_parent_fails_without_replacing_existing_data
-oversized_input_and_output_are_rejected_without_truncation
-""".split()
+LOCAL = {"core": (), "config": ("core",), "observer": ("core", "config")}
+EXTERNAL = {"core": (), "config": ("toml_edit", "toml_parser"), "observer": ("serde", "serde_json")}
+EXAMPLE = "docs/config.example.toml"
+FIXTURES = {"core": (), "config": (EXAMPLE, "config/tests/common/mod.rs"), "observer": (EXAMPLE,)}
 
-CORE_TESTS = """
-dedicated_scope_and_unique_resolution_are_both_required_and_rechecked
-dedicated_profile_cannot_bypass_missing_or_competing_requirements
-invalid_and_partial_scans_never_merge_into_complete_profiles
-typed_masks_survive_history_replacement_and_profile_refreshes
+# Each integration suite also names its source file under tests/.
+TESTS = {
+    "core": {
+        "catalog": """
 closing_one_playback_preserves_the_other
 shared_scope_and_label_do_not_identify_a_sender
 favorite_survives_last_close_without_duplication
 losing_visibility_does_not_confirm_closure
 unknown_application_is_refused_without_mutation
 duplicate_references_are_refused_atomically
-launcher_activity_follows_the_group_across_snapshots
-separation_preserves_each_playback_and_the_game_favorite
-launcher_star_is_retained_and_detached_choice_is_independent
-moving_the_first_member_keeps_both_surviving_applications
-invalid_choices_leave_memberships_favorites_and_activity_untouched
-membership_round_trip_invalidates_source_destination_and_split
-returning_the_same_identity_does_not_revive_a_previous_selection
-choosing_a_gain_neither_checks_an_application_nor_changes_measurements
-only_finite_nonnegative_preferences_are_accepted
-exclusions_survive_toggles_and_can_return_to_inheritance
-suspended_requests_remain_visible_and_resume_uses_current_choices
-grouping_previews_both_choices_even_while_suspended
-separation_offers_the_current_request_without_reviving_old_preferences
-choice_round_trips_invalidate_grouping_without_partial_changes
-membership_round_trips_invalidate_previews_and_preference_edits
-separation_and_moving_out_recheck_the_source_before_changing_either_group
-criteria_require_at_least_one_property_and_reject_empty_fields
-every_required_property_must_match_exactly
-suggestions_prefer_a_known_distinct_id_and_ignore_empty_observations
-skyrim_and_excluded_launcher_remain_distinct_despite_shared_id_and_name
-an_inactive_or_excluded_match_blocks_even_a_more_specific_match
-a_name_only_candidate_cannot_supply_an_identity_but_counts_in_collisions
-separate_openings_can_share_an_identity_but_a_profile_cannot_supply_it
-codex_requires_chromium_and_one_of_the_two_known_binaries
-codex_exception_preserves_explicit_id_and_never_applies_to_binary_alone
-skyrim_preferences_round_trip_without_observations_or_old_launcher_choices
-persistent_keys_are_unique_and_survive_rename_group_split_and_restore
-disabled_explicit_default_and_absent_gain_survive_without_resolving_overlap
-invalid_application_rejects_the_whole_snapshot_with_its_position
-all_independent_preference_errors_are_reported_together
-duplicated_requirements_include_codex_aliases_but_preserve_distinct_constraints
-a_dedicated_profile_alone_cannot_enter_or_leave_as_preferences
-export_never_discards_missing_criteria_or_clamps_a_legacy_gain
+""".split(),
+        "discovery": """
 restored_game_keeps_its_exclusion_and_request_across_history_and_new_openings
 historical_keys_keep_order_and_unknown_values_without_creating_identities
 invalid_or_repeated_history_keys_reject_the_whole_replacement
@@ -208,36 +87,102 @@ distinct_history_stays_unlinked_with_missing_or_competing_requirements
 independent_id_and_binary_coexist_in_either_order_until_an_actual_collision
 missing_binary_cannot_bypass_an_excluded_sibling_with_independent_criteria
 a_suggestion_cannot_drop_the_property_that_distinguishes_two_sources
+""".split(),
+        "grouping": """
+launcher_activity_follows_the_group_across_snapshots
+separation_preserves_each_playback_and_the_game_favorite
+launcher_star_is_retained_and_detached_choice_is_independent
+moving_the_first_member_keeps_both_surviving_applications
+invalid_choices_leave_memberships_favorites_and_activity_untouched
+membership_round_trip_invalidates_source_destination_and_split
+returning_the_same_identity_does_not_revive_a_previous_selection
+""".split(),
+        "live": """
 last_live_uses_original_reception_per_identity_across_inventory_changes
 last_live_requires_a_known_member_and_a_measured_gain
-""".split()
-
-RUST_TESTS = """
-tests::reset_payload_contains_only_scalar_gain
-tests::identity_fails_closed_on_serial_or_role_change
-inactive::tests::temporary_identity_requires_binary_label_pid_and_no_overrides
-inactive::tests::require_one_explicit_stereo_profile_at_the_bench_gain
-profiles::tests::reads_identity_escapes_and_preserves_original_fields
-profiles::tests::ignores_unrelated_sections_roles_and_malformed_values
-profiles::tests::missing_file_is_empty_and_other_io_errors_propagate
-outcome::tests::loss_before_call_prevents_write
-outcome::tests::loss_after_call_without_readback
-outcome::tests::loss_after_readback_keeps_only_live_evidence
-outcome::tests::timeout_does_not_retry
-outcome::tests::duplicate_loss_has_one_terminal
-outcome::tests::late_response_cannot_reopen_operation
-""".split()
-
-APP_TESTS = """
-skyrim_profiles_change_independently_of_two_playbacks_history_and_preferences
-only_an_open_current_stream_unmasks_its_exact_application_key
-live_display_key_wins_over_restoration_scope_and_name_only_needs_no_member
-startup_masks_are_typed_and_survive_disk_changes_and_history_only_loads
-unreadable_history_suppresses_profiles_but_not_favorites_or_live_activity
-missing_and_empty_history_allow_ordered_profiles_with_optional_levels
-partial_diagnostics_keep_decoded_duplicates_without_promoting_any_line
-read_errors_and_limits_keep_last_complete_until_empty_or_missing_file
-observation::tests::exhausted_ids_preserve_openings_and_never_wrap
+""".split(),
+        "preferences": """
+skyrim_preferences_round_trip_without_observations_or_old_launcher_choices
+persistent_keys_are_unique_and_survive_rename_group_split_and_restore
+disabled_explicit_default_and_absent_gain_survive_without_resolving_overlap
+""".split(),
+        "profiles": """
+dedicated_scope_and_unique_resolution_are_both_required_and_rechecked
+dedicated_profile_cannot_bypass_missing_or_competing_requirements
+invalid_and_partial_scans_never_merge_into_complete_profiles
+typed_masks_survive_history_replacement_and_profile_refreshes
+""".split(),
+        "protection": """
+choosing_a_gain_neither_checks_an_application_nor_changes_measurements
+only_finite_nonnegative_preferences_are_accepted
+exclusions_survive_toggles_and_can_return_to_inheritance
+suspended_requests_remain_visible_and_resume_uses_current_choices
+grouping_previews_both_choices_even_while_suspended
+separation_offers_the_current_request_without_reviving_old_preferences
+choice_round_trips_invalidate_grouping_without_partial_changes
+membership_round_trips_invalidate_previews_and_preference_edits
+separation_and_moving_out_recheck_the_source_before_changing_either_group
+""".split(),
+        "recognition": """
+criteria_require_at_least_one_property_and_reject_empty_fields
+every_required_property_must_match_exactly
+suggestions_prefer_a_known_distinct_id_and_ignore_empty_observations
+skyrim_and_excluded_launcher_remain_distinct_despite_shared_id_and_name
+an_inactive_or_excluded_match_blocks_even_a_more_specific_match
+a_name_only_candidate_cannot_supply_an_identity_but_counts_in_collisions
+separate_openings_can_share_an_identity_but_a_profile_cannot_supply_it
+codex_requires_chromium_and_one_of_the_two_known_binaries
+codex_exception_preserves_explicit_id_and_never_applies_to_binary_alone
+""".split(),
+        "validation": """
+invalid_application_rejects_the_whole_snapshot_with_its_position
+duplicated_requirements_include_codex_aliases_but_preserve_distinct_constraints
+a_dedicated_profile_alone_cannot_enter_or_leave_as_preferences
+export_never_discards_missing_criteria_or_clamps_a_legacy_gain
+all_independent_preference_errors_are_reported_together
+""".split(),
+    },
+    "config": {
+        "configuration": """
+skyrim_catalog_survives_disk_and_restoration_into_a_new_catalog
+documented_example_loads_and_in_place_edits_preserve_comments
+invalid_exclusion_blocks_all_targets_until_a_successful_reload
+independent_format_and_core_errors_point_to_original_members
+invalid_documents_never_produce_a_partial_configuration
+gain_requires_a_finite_number_in_range_and_preserves_explicit_unity
+invalid_snapshot_cannot_create_or_overwrite_a_file
+structural_edits_keep_orphan_comments_and_quoted_keys
+""".split(),
+        "storage": """
+injected_paths_follow_xdg_and_home_without_relative_paths
+absent_file_stays_absent_until_private_first_save
+unchanged_private_file_preserves_bytes_comments_and_inode
+saving_existing_insecure_file_makes_it_private
+external_edit_blocks_even_noop_save_and_reload_recovers
+external_removal_and_appearance_are_conflicts
+identical_replacement_is_detected_by_file_identity
+stale_writer_cannot_overwrite_another_adapter_save
+symlink_destination_never_overwrites_its_target
+unusable_parent_fails_without_replacing_existing_data
+oversized_input_and_output_are_rejected_without_truncation
+""".split(),
+    },
+    "observer": {
+        "history": """
+history_load_preserves_choices_and_keeps_ambiguous_records_separate
+history_load_preserves_order_hidden_keys_unknown_mute_and_unbounded_gain
+history_load_never_attests_a_unique_application_id_and_absent_means_empty
+history_load_rejects_incomplete_or_invalid_files_without_partial_replacement
+""".split(),
+        "live": """
+skyrim_tracks_two_openings_and_keeps_the_latest_gain_after_both_close
+late_identification_and_identical_props_use_measurement_reception_order
+launcher_and_namesake_never_inherit_the_game_measurement_or_request
+partial_and_ambiguous_evidence_cannot_bypass_an_excluded_sibling
+missing_levels_and_incomplete_profiles_leave_the_inventory_visible
+inventory_loss_requires_a_new_epoch_and_rejects_stale_events
+""".split(),
+        "observation": """
 codex_display_key_never_replaces_raw_properties
 homonyms_with_one_app_id_remain_distinguishable_by_binary
 notification_scope_is_independent_of_sender
@@ -245,314 +190,149 @@ pending_and_partial_observations_supply_no_defaults_or_exclusivity
 playback_ids_follow_openings_through_release_and_reconnect
 independent_levels_keep_channel_order_and_backend_map
 invalid_measurements_are_flagged_without_losing_independent_fields
-history_load_preserves_choices_and_keeps_ambiguous_records_separate
-history_load_preserves_order_hidden_keys_unknown_mute_and_unbounded_gain
-history_load_never_attests_a_unique_application_id_and_absent_means_empty
-history_load_rejects_incomplete_or_invalid_files_without_partial_replacement
+""".split(),
+        "profiles": """
+skyrim_profiles_change_independently_of_two_playbacks_history_and_preferences
+startup_masks_are_typed_and_survive_disk_changes_and_history_only_loads
+unreadable_history_suppresses_profiles_but_not_favorites_or_live_activity
+missing_and_empty_history_allow_ordered_profiles_with_optional_levels
+partial_diagnostics_keep_decoded_duplicates_without_promoting_any_line
+read_errors_and_limits_keep_last_complete_until_empty_or_missing_file
+only_an_open_current_stream_unmasks_its_exact_application_key
+live_display_key_wins_over_restoration_scope_and_name_only_needs_no_member
+""".split(),
+        "startup": """
 startup_restores_choices_and_keeps_ambiguous_history_separate
 startup_keeps_preferences_when_history_fails
 startup_blocks_managed_corrections_but_keeps_history_and_discovery
 startup_reports_both_invalid_files
 startup_defaults_missing_files_independently_without_creating_them
-storage::tests::history_rejects_lossy_metadata_before_replacement
-session::tests::saves_coalesce_and_never_acknowledge_a_newer_revision
-domain::correction_tests::omitted_fields_require_actual_stereo_and_match_every_known_value
-domain::correction_tests::identity_and_next_playback_follow_raw_scope
-domain::correction_tests::removal_and_rebinding_same_serial_never_reauthorizes_live_click
-domain::correction_tests::reference_profiles_and_homonyms
-domain::correction_tests::notification_homonyms_keep_their_ids_even_without_a_target
-domain::correction_tests::unknown_or_role_only_stream_has_no_display_app
-domain::correction_tests::live_aba_and_notification_consent
-domain::correction_tests::forget_requires_fresh_inactivity
-ui::tests::notification_consent_expires_at_thirty_seconds
-storage::tests::history_contract_refuses_corruption_and_external_revision
-storage::tests::history_contract_missing_file_forget_restart_and_retry
-storage::tests::history_contract_roundtrip_preserves_unknown_fields_and_noop_bytes
-storage::tests::history_python_rust_python_real_implementations
-domain::correction_tests::first_real_stream_after_removal_before_terminal
-audio::reset::tests::scalar_only
-audio::reset::tests::pinned_identity_cannot_be_replaced
-domain::correction_tests::version_and_fleeting_arrivals_invalidate_click
-domain::correction_tests::strict_profile_and_veto
-domain::correction_tests::slow_preparation_immediate_save
-domain::correction_tests::reused_serial_cannot_complete_old_request_after_reconnect
-domain::correction_tests::save_threshold_and_cleanup_are_independent_of_request_expiry
-domain::correction_tests::stale_replies_deadline_and_single_terminal
-domain::correction_tests::late_save_real_playback_and_missed_alert
-session::correction_queue::double_click_cancel_close_and_saturated_views
-ui::tests::language_order_and_small_gain
-ui::tests::closing_with_queued_view_detaches_renderer
-scope_is_separate_from_display_identity
-anonymous_notification_cannot_vanish_silently
-forgotten_profile_requires_new_stream_and_stale_events_do_nothing
-overflow_marks_gap_and_keeps_other_rows
-closed_alert_then_homonyms_then_loss
-stalled_consumer_keeps_final_observation_and_wakeup
-storage::tests::history_preserves_order_nullable_mute_and_forgotten
-storage::tests::profiles_preserve_occurrences_and_flag_decoded_duplicates
-storage::tests::shared_notification_does_not_invent_sender
-storage::tests::ambiguous_json_is_rejected_and_valid_lines_survive
-storage::tests::malformed_levels_remain_unknown_and_limits_are_explicit
-session::tests::saturation_cancel_disconnect_close
-session::tests::publication_race
-skyrim_tracks_two_openings_and_keeps_the_latest_gain_after_both_close
-late_identification_and_identical_props_use_measurement_reception_order
-launcher_and_namesake_never_inherit_the_game_measurement_or_request
-partial_and_ambiguous_evidence_cannot_bypass_an_excluded_sibling
-missing_levels_and_incomplete_profiles_leave_the_inventory_visible
-inventory_loss_requires_a_new_epoch_and_rejects_stale_events
+""".split(),
+    },
+}
+
+UNIT_TESTS = {
+    "observer": """
 live::tests::reserved_player_with_early_props_never_becomes_a_catalog_member
-""".split()
-
-
-MANIFEST = ["--manifest-path", "rust-probe/Cargo.toml"]
-CONFIG_MANIFEST = ["--manifest-path", "config/Cargo.toml"]
-CORE_MANIFEST = ["--manifest-path", "core/Cargo.toml"]
-PROBE = "volume-scout-probe"
-CORRECTIONS = ("happy", "voluntary", "veto-active", "veto-unknown", "veto-stale",
-               "veto-final", "veto-final-unknown", "veto-final-stale",
-               "race", "before", "after", "close", "cancel", "read-loss", "diverge", "refusals")
-PARITY = ("live", "notify", "stale", "role", "codex", "forget", "live-loss", "corrupt", "retry", "omitted", "live-close")
-OBSERVATIONS = {
-    **{"parity-" + case: "PASS: parity " + case for case in PARITY},
-    "panel-cross": "PASS: Rust panel cross",
-    **{"correction-" + case: "PASS: correction " + case for case in CORRECTIONS},
-    "panel-fr": "PASS: Rust panel fr",
-    "panel-mixed": "PASS: Rust panel mixed",
-    "panel-en": "PASS: Rust panel en",
-    "control": "CONTROL: no correction; saved and reopened at 0.25",
-    "rust": "PASS: probe detected server loss and exited",
-    "profiles": "PASS: after both close, saved 0.125 on server",
-    "interrupted": (
-        "PASS: interrupted inactive correction; witness at 0.5, one attempt, "
-        "disconnected, reaped, unconfirmed, controlled exit"
-    ),
-    "inactive": "PASS: actual multichannel profile rejected",
-    "fr": "OK — oubli, réouverture et retour",
-    "en": "OK — oubli, réouverture et retour",
+observation::tests::exhausted_ids_preserve_openings_and_never_wrap
+profiles::tests::profiles_preserve_occurrences_and_flag_decoded_duplicates
+profiles::tests::shared_notification_does_not_invent_sender
+profiles::tests::ambiguous_json_is_rejected_and_valid_lines_survive
+profiles::tests::malformed_levels_remain_unknown_and_limits_are_explicit
+storage::tests::history_preserves_order_nullable_mute_and_forgotten
+storage::tests::history_rejects_lossy_metadata_before_replacement
+""".split(),
 }
 
 
-def inventory():
-    errors = []
-    for name in PUBLIC:
+def inputs(package):
+    paths = {f"{package}/Cargo.lock", *FIXTURES[package]}
+    paths.update(f"{package}/tests/{suite}.rs" for suite in TESTS[package])
+    for library in (package, *LOCAL[package]):
+        paths.update(f"{library}/{name}" for name in LIBRARIES[library])
+    return paths
+
+
+def inventory(mode):
+    if mode in LIBRARIES:
+        paths = inputs(mode) | {"tools/check"}
+    else:
+        paths = set(PUBLIC).union(*(inputs(package) for package in LIBRARIES))
+    for name in sorted(paths):
         path = Path(name)
-        if any(p.is_symlink() for p in (path, *path.parents)):
-            errors.append(f"symlink in {name}")
-        elif not path.is_file():
-            errors.append(f"missing regular file: {name}")
-        elif name.startswith("tools/") and not os.access(path, os.X_OK):
-            errors.append(f"not executable: {name}")
-    if errors:
-        sys.exit("\n".join(errors))
+        for part in (*reversed(path.parents), path):
+            if part.is_symlink():
+                raise ValueError(f"symlink in {name}")
+        if not path.is_file():
+            raise ValueError(f"missing regular file: {name}")
+        if name == "tools/check" and not os.access(path, os.X_OK):
+            raise ValueError(f"not executable: {name}")
+    return sorted(paths)
 
 
-def run(*args, capture=False, **kwargs):
-    print("+", *args, flush=True)
-    if capture:
-        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    result = subprocess.run(args, **kwargs)
-    if capture:
+def cargo(package, command, *args, capture=False):
+    cmd = ["cargo", command, "--manifest-path", f"{package}/Cargo.toml", *args]
+    print("+", *cmd, flush=True)
+    env = os.environ.copy()
+    if command != "fetch":
+        env["CARGO_NET_OFFLINE"] = "true"
+    result = subprocess.run(cmd, env=env, text=True, stdout=subprocess.PIPE if capture else None)
+    if capture and (command != "metadata" or result.returncode):
         print(result.stdout, end="", flush=True)
     result.check_returncode()
     return result.stdout
 
 
-def check_tests(output, required, pattern):
-    passed = set(re.findall(pattern, output, re.MULTILINE))
-    missing = set(required) - passed
+def check_manifest(package):
+    # Include optional, build, dev and target-specific dependencies before fetching.
+    metadata = cargo(package, "metadata", "--frozen", "--no-deps", "--format-version", "1",
+                     capture=True)
+    packages = json.loads(metadata)["packages"]
+    if len(packages) != 1 or packages[0]["name"] != f"volume-scout-{package}":
+        raise ValueError(f"expected standalone volume-scout-{package}")
+    expected = {f"volume-scout-{name}": str(Path(name).resolve()) for name in LOCAL[package]}
+    expected.update(dict.fromkeys(EXTERNAL[package]))
+    actual = [(dep["name"], dep.get("path")) for dep in packages[0]["dependencies"]]
+    if len(actual) != len(expected) or dict(actual) != expected:
+        raise ValueError(f"unexpected dependencies for {package}: {actual}")
+
+
+def test(package, required, *target):
+    output = cargo(package, "test", "--frozen", "--all-features", *target,
+                   "--", "--format", "pretty", capture=True)
+    passed = re.findall(r"^test ([\w:]+) \.\.\. ok$", output, re.MULTILINE)
+    missing = set(required) - set(passed)
     if missing:
         raise ValueError("missing or skipped tests: " + ", ".join(sorted(missing)))
 
 
-def isolated(case):
-    output = run("timeout", "-k", "5", "120", "tools/isolated", case, capture=True)
-    if case == "unit":
-        check_tests(output, PYTHON_TESTS, r"^(test_\w+) \(.*\) \.\.\. ok$")
-    elif case == "interrupted" or case.startswith(("panel-", "correction-", "parity-")):
-        if output.splitlines().count(OBSERVATIONS[case]) != 1:
-            raise ValueError("expected one complete driver result")
-    elif case in OBSERVATIONS and OBSERVATIONS[case] not in output:
-        raise ValueError(f"missing observation: {OBSERVATIONS[case]}")
-    if re.search(r"(?im)^.*(?:codex-gain|\.lua\b).*(?:error|failed)|"
-                 r"^.*(?:error|failed).*(?:codex-gain|\.lua\b)|address already in use", output):
-        raise ValueError("rule or socket failure")
-
-
-def sdk():
-    libraries = ["gtk4", "libadwaita-1", "libpipewire-0.3"]
-    run("pkg-config", "--modversion", *libraries)
-    run("pkg-config", "--cflags", "--libs", *libraries)
-    path = os.getenv("LIBCLANG_PATH")
-    if path and Path(path).is_dir():
-        path = next(iter(sorted(Path(path).glob("libclang.so*"))), None)
-        if not path:
-            raise ValueError("no libclang.so under LIBCLANG_PATH")
-    clang = ctypes.CDLL(path or find_library("clang") or "libclang.so")
-    if not hasattr(clang, "clang_getClangVersion"):
-        raise ValueError("invalid libclang")
-    print("libclang loaded:", clang._name)
-
-
-def catalog():
-    run("make", "translations")
-    pot = Path("messages.pot")
-    run("xgettext", "--keyword=tr", "--from-code=UTF-8", "-o", pot, "audio/gains.py")
-    run("xgettext", "--language=Rust", "--keyword=tr", "--from-code=UTF-8",
-        "--join-existing", "-o", pot, "src/ui.rs")
-    run("msgcmp", "po/fr.po", pot)
-    # Named placeholders must survive translation unchanged.
-    with open("build/locale/fr/LC_MESSAGES/volume-scout.mo", "rb") as stream:
-        translations = gettext.GNUTranslations(stream)
-    def named(text):
-        return sorted(re.findall(r"\{([A-Za-z_]\w*)\}", text))
-
-    for source, translated in translations._catalog.items():
-        if isinstance(source, str) and source:
-            if named(source) != named(translated):
-                raise ValueError(f"changed named placeholders: {source}")
-
-
-def desktop():
-    template = Path("audio/local.GainsAudio.desktop.in").read_text()
-    launcher = Path("local.GainsAudio.desktop")
-    launcher.write_text(template.replace("@GAINS_PY@", "/opt/volume-scout/audio/gains.py"))
-    run("desktop-file-validate", launcher)
-
-
-def build(manifest=MANIFEST):
-    run("cargo", "fetch", "--locked", *manifest)
-    run("cargo", "build", "--frozen", *manifest)
-    run("cargo", "build", "--locked", *manifest)
-
-
-def core_dependencies():
-    # Inspect declared dependencies, including optional and target-specific ones.
-    output = run("cargo", "metadata", "--frozen", *CORE_MANIFEST,
-                 "--no-deps", "--format-version", "1", stdout=subprocess.PIPE)
-    packages = json.loads(output)["packages"]
-    if len(packages) != 1 or packages[0]["name"] != "volume-scout-core" or packages[0]["dependencies"]:
-        raise ValueError("expected standalone volume-scout-core with no dependencies")
-
-
-def library_tests(manifest, required):
-    output = run("cargo", "test", "--frozen", *manifest, capture=True)
-    check_tests(output, required, r"^test ([\w:]+) \.\.\. ok$")
-
-
-def app_tests():
-    output = run("cargo", "test", "--frozen", "--all-features", capture=True)
-    check_tests(output, APP_TESTS, r"^test ([\w:]+) \.\.\. ok$")
-
-
-def rust_tests():
-    output = run("cargo", "test", "--locked", *MANIFEST, capture=True)
-    check_tests(output, RUST_TESTS, r"^test ([\w:]+) \.\.\. ok$")
-
-
-def graph(manifest=MANIFEST):
-    run("cargo", "tree", "--locked", *manifest, "-e", "features")
-    run("cargo", "tree", "--locked", *manifest, "-d")
-    run("cargo", "metadata", "--locked", *manifest, "--format-version", "1",
-        stdout=subprocess.DEVNULL)
-
-
-def check(mode, target):
-    failures = []
-
-    def attempt(label, task, *args, **kwargs):
-        try:
-            task(*args, **kwargs)
-            return True
-        except (OSError, subprocess.CalledProcessError, ValueError) as error:
-            print(f"FAIL {label}: {error}", file=sys.stderr, flush=True)
-            failures.append(label)
-            return False
-
-    if mode in ("core", "config"):
-        if mode == "config":
-            manifest, required = CONFIG_MANIFEST, CONFIG_TESTS
-            attempt("config dependencies", run, "cargo", "fetch", "--locked", *manifest)
-        else:
-            manifest, required = CORE_MANIFEST, CORE_TESTS
-        os.environ["CARGO_NET_OFFLINE"] = "true"
-        attempt(f"{mode} format", run, "cargo", "fmt", *manifest, "--all", "--", "--check")
-        if mode == "config" or attempt("core dependencies", core_dependencies):
-            attempt(f"{mode} build", run, "cargo", "build", "--frozen", *manifest)
-            attempt(f"{mode} tests", library_tests, manifest, required)
-            attempt(f"{mode} Clippy", run, "cargo", "clippy", "--frozen", *manifest,
-                    "--all-targets", "--", "-D", "warnings",
-                    env=dict(os.environ, CARGO_BUILD_WARNINGS="deny"))
-    elif mode == "static":
-        for cmd in ("rustc -Vv", "cargo -V", "cargo fmt --version",
-                    "cargo clippy --version", "cc --version", "pkg-config --version",
-                    "msgfmt --version", "bwrap --version"):
-            attempt(cmd, run, *cmd.split())
-        attempt("SDK", sdk)
-        attempt("format", run, "cargo", "fmt", *MANIFEST, "--all", "--", "--check")
-        attempt("app format", run, "cargo", "fmt", "--all", "--", "--check")
-        attempt("gettext", catalog)
-        attempt("launcher", desktop)
-        attempt("Python", isolated, "unit")
-        attempt("bench prerequisites", isolated, "preflight")
-    elif mode in ("panel", "correction", "parity"):
-        built = attempt("app cold build", build, [])
-        if built and attempt("bench build", run, "cargo", "build", "--frozen", "--features", "bench"):
-            shutil.copy(target / "debug" / "volume-scout", "volume-scout")
-            if attempt("gettext", catalog):
-                for case in (CORRECTIONS if mode == "correction" else PARITY if mode == "parity" else ("fr", "en", "mixed", "cross")):
-                    attempt(mode + "-" + case, isolated, mode + "-" + case)
-    else:
-        if mode == "rust":
-            if attempt("app cold build", build, []):
-                attempt("app tests", app_tests)
-                for features in ([], ["--all-features"]):
-                    attempt("app Clippy", run, "cargo", "clippy", "--frozen",
-                            "--all-targets", *features, "--", "-D", "warnings",
-                            env=dict(os.environ, CARGO_BUILD_WARNINGS="deny"))
-                attempt("app dependencies", graph, [])
-            os.environ["CARGO_TARGET_DIR"] = str(target / "probe")
-        built = attempt("cold build", build)
-        if built and mode == "rust":
-            attempt("Rust tests", rust_tests)
-            attempt("Clippy", run, "cargo", "clippy", "--locked", *MANIFEST,
-                    "--all-targets", "--", "-D", "warnings",
-                    env=dict(os.environ, CARGO_BUILD_WARNINGS="deny"))
-            attempt("dependencies", graph)
-        if built and mode in ("control", "audio", "interrupted"):
-            shutil.copy(target / "debug" / PROBE, PROBE)
-            cases = ["rust", "profiles", "inactive"] if mode == "audio" else [mode]
-            for case in cases:
-                attempt(case, isolated, case)
-        if mode == "audio" and attempt("gettext", catalog):
-            for language in ("fr", "en"):
-                attempt(language, isolated, language)
-    if failures:
-        sys.exit(f"FAILED {mode}: " + ", ".join(failures))
-    print("OK", mode)
+def check(package):
+    if package != "core":
+        cargo(package, "fetch", "--locked")
+    if package == "observer":
+        # Keep the feature and duplicate-version diagnostics for the full dependency graph.
+        cargo(package, "tree", "--frozen", "-e", "features")
+        cargo(package, "tree", "--frozen", "-d")
+        cargo(package, "metadata", "--frozen", "--format-version", "1", capture=True)
+    cargo(package, "fmt", "--all", "--", "--check")
+    cargo(package, "build", "--frozen")
+    test(package, UNIT_TESTS.get(package, ()), "--lib")
+    for suite, required in TESTS[package].items():
+        test(package, required, "--test", suite)
+    cargo(package, "test", "--frozen", "--all-features", "--doc")
+    cargo(package, "clippy", "--frozen", "--all-targets", "--all-features", "--", "-D", "warnings")
+    print("OK", package, flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", "core", "config", "static", "rust", "control", "audio", "interrupted", "panel", "correction", "parity"))
+    parser.add_argument("mode", choices=("list", *LIBRARIES, "all"))
     mode = parser.parse_args().mode
-    inventory()
+    paths = inventory(mode)
     if mode == "list":
-        print(*PUBLIC, sep="\n")
+        print(*paths, sep="\n")
         return
-    if not __debug__:
-        sys.exit("Python assertions required")
-    print(f"{len(PUBLIC)} public inputs verified", flush=True)
     with tempfile.TemporaryDirectory(prefix="scout-") as tmp:
         root = Path(tmp) / "src"
-        target = Path(tmp) / "target"
-        for name in PUBLIC:
+        for name in paths:
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(name, root / name)
-        os.environ.update(CARGO_TARGET_DIR=str(target), CARGO_TERM_COLOR="never")
+        os.environ.update(CARGO_TARGET_DIR=str(Path(tmp) / "target"), CARGO_TERM_COLOR="never",
+                          CARGO_BUILD_WARNINGS="deny")
         os.chdir(root)
-        check(mode, target)
+        if mode == "all":
+            for package in LIBRARIES:
+                check_manifest(package)
+                check(package)
+            print("OK all")
+        else:
+            for package in (*LOCAL[mode], mode):
+                check_manifest(package)
+            check(mode)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        sys.exit(f"FAIL: {error}")

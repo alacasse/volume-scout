@@ -1,0 +1,15 @@
+[package]
+name = "volume-scout-observer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+volume-scout-config = { path = "../config" }
+volume-scout-core = { path = "../core" }
+
+[lints.rust]
+unsafe_code = "deny"
