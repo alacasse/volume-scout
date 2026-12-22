@@ -3,8 +3,9 @@
 Read the [architecture](docs/architecture.md) for the data flow from files
 and playback events. Keep catalog decisions in [core](core/src/lib.rs),
 TOML and safe saves in [config](config/src/lib.rs), and read-only adapters
-in [observer](observer/src/lib.rs). Each package owns its manifest and
-lockfile. There is no root package or Cargo workspace.
+in [observer](observer/src/lib.rs). Keep PipeWire subscriptions, callback
+decoding and session ownership in [native](native/src/lib.rs). Each package
+owns its manifest and lockfile. There is no root package or Cargo workspace.
 
 ## Check a change
 
@@ -20,6 +21,16 @@ and checks run or skipped. For playback issues, include the order of
 openings, measurements and closures. Report gain, channels and mute
 separately. Omit personal paths, real history, captures and desktop state.
 Never access a user's audio session or change settings to run a check.
+
+Keep `tools/check all` independent of PipeWire headers and services.
+Run `tools/check native` for backend changes. Keep the protocol for the
+[bench client](native/examples/scout-bench.rs) in the example. The
+[Python driver](bench/run.py) checks its output against independent graph
+and file evidence. Run it only through the [isolated bench](docs/testing.md#isolated-pipewire-bench).
+If isolation fails, stop the test.
+Keep injected profile fixtures separate from the
+[private WirePlumber check](docs/testing.md#private-wireplumber-persistence),
+which runs without the product.
 
 ## Recognize a playback
 

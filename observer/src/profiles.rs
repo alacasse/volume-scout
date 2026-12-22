@@ -59,10 +59,24 @@ pub struct ProfileReport {
 /// Apply a single read to the existing catalog. Missing files are complete
 /// empty scans. An I/O failure also invalidates freshness before returning.
 pub fn load_profiles(path: &Path, catalog: &mut Catalog) -> io::Result<ProfileReport> {
-    let contents = StateFile::Profiles.read(path).inspect_err(|_| {
+    let result = read_profiles(path);
+    apply_profiles(&result, catalog);
+    result
+}
+
+/// Read and parse away from the catalog owner. Like the synchronous loader,
+/// a missing file is a complete empty scan.
+pub fn read_profiles(path: &Path) -> io::Result<ProfileReport> {
+    let contents = StateFile::Profiles.read(path)?;
+    Ok(parse_profiles(contents.as_deref().unwrap_or_default()))
+}
+
+/// Apply a still-relevant result, including failures, under the current masks.
+pub fn apply_profiles(result: &io::Result<ProfileReport>, catalog: &mut Catalog) {
+    let Ok(report) = result else {
         catalog.update_profiles(ProfileScan::Partial(Vec::new()));
-    })?;
-    let report = parse_profiles(contents.as_deref().unwrap_or_default());
+        return;
+    };
     let profiles = report
         .scan
         .entries
@@ -80,7 +94,6 @@ pub fn load_profiles(path: &Path, catalog: &mut Catalog) -> io::Result<ProfileRe
     } else {
         ProfileScan::Complete(profiles)
     });
-    Ok(report)
 }
 
 fn parse_profiles(text: &str) -> ProfileReport {

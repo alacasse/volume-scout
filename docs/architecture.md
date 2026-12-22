@@ -3,8 +3,9 @@
 The [catalog](../core/src/lib.rs) is the in-memory model. The
 [configuration library](../config/src/lib.rs) reads and saves preferences.
 The [observer](../observer/src/lib.rs) reads files at explicit paths and
-translates events supplied by its caller. It has no subscription, polling
-loop or write path.
+translates events supplied by its caller. The optional [native backend](../native/src/lib.rs)
+owns a PipeWire connection and feeds those events to the observer.
+Only the caller selects the socket. No library writes to the graph.
 
 ## Which gain?
 
@@ -123,3 +124,54 @@ the last measurement. When two openings belong to one member, the last
 gain follows the original order of `Props`, even if identification comes
 late. Closing streams, regrouping members and losing the connection do
 not erase those readings. They stay in memory and out of exported preferences.
+
+## Native PipeWire session
+
+Pass the startup catalog and a connected Unix stream to
+`volume_scout_native::Session::connect`. Drive the session on one thread.
+Each `poll()` applies at most one change. On `Some(change)`, read
+`epoch()` and `catalog()` **before the next poll** to see exactly what
+that change did. A poll can return `None` during discovery or while
+waiting for input. Keep polling.
+
+The [connection](../native/src/connection.rs) follows visible
+`Stream/Output/Audio` nodes. Discovery waits for three matching PipeWire
+sync replies in order. The first covers the registry, the second covers
+bindings to the initial nodes and the third covers subscriptions to their
+`Props`. The backend waits for node information before subscribing so a
+node that disappears during binding receives no premature request.
+`Ready` means the visible inventory is complete. It says nothing about
+hidden nodes. An opening can count even when identity or gain is unknown.
+
+An unavailable, unsupported or denied `Props` read on a bound node
+clears the current measurement. The opening and last live reading survive.
+An error that leaves inventory coverage uncertain, such as a failed
+registry sync or a failed bind to a still-visible node, causes `Gap`.
+A missing or stale proxy error for an already removed opening can be
+ignored while its removal is being synchronized.
+
+Core errors cause `Lost` with one narrow exception. The backend accepts
+PipeWire 1.6.12's exact `-ENOENT` diagnostic `unknown resource <proxy> op:1`
+once if it still holds that local proxy after removal and the
+`subscribe_params` request has had no reply. [Synthetic tests](../native/src/tests.rs)
+cover this race. It has not been reproduced on a running server.
+
+The [decoder](../native/src/props.rs) reads volume, mute, channel levels
+and channel map separately. An absent or empty map supplies no positions.
+A malformed map or one that disagrees with the channel count invalidates
+the channel levels. Valid gain and mute still apply.
+
+Stream changes pair PipeWire's `object.serial` with an opaque playback ID.
+For example, after `Removed` the opening is absent from the current
+inventory, but the change still carries both identifiers. On `Gap` or
+`Lost`, activity becomes unknown. Use `reconnect` with a new socket to
+start another epoch on the same catalog.
+
+No profile is read at connection time. Request `scan(path)` explicitly.
+The worker calls `read_profiles` away from the catalog owner. Only a
+matching result from the current connection can reach `apply_profiles`,
+which uses the masks in effect when the result arrives. A read error
+updates freshness and leaves the playback inventory alone. A second scan
+returns `WouldBlock` while a read is outstanding. Keep polling even after
+reconnecting so a late reply can release the slot without changing the
+new epoch's profiles.

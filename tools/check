@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the public product or one standalone Rust package from a temporary copy."""
+"""List public inputs or check Rust packages in a temporary copy without an audio server."""
 
 import argparse
 import json
@@ -54,12 +54,36 @@ LIBRARIES = {
         src/startup.rs
         src/storage.rs
     """.split(),
+    "native": """
+        Cargo.toml
+        src/connection.rs
+        src/lib.rs
+        src/props.rs
+        src/tests.rs
+    """.split(),
 }
 
-LOCAL = {"core": (), "config": ("core",), "observer": ("core", "config")}
-EXTERNAL = {"core": (), "config": ("toml_edit", "toml_parser"), "observer": ("serde", "serde_json")}
+DEFAULT_PACKAGES = ("core", "config", "observer")
+BENCH = {"bench/relay.py", "bench/run.py", "bench/scenario.py", "bench/trace.py"}
+LOCAL = {
+    "core": (),
+    "config": ("core",),
+    "observer": ("core", "config"),
+    "native": ("core", "observer"),
+}
+EXTERNAL = {
+    "core": (),
+    "config": ("toml_edit", "toml_parser"),
+    "observer": ("serde", "serde_json"),
+    "native": ("pipewire", "serde_json"),
+}
 EXAMPLE = "docs/config.example.toml"
-FIXTURES = {"core": (), "config": (EXAMPLE, "config/tests/common/mod.rs"), "observer": (EXAMPLE,)}
+FIXTURES = {
+    "core": (),
+    "config": (EXAMPLE, "config/tests/common/mod.rs"),
+    "observer": (EXAMPLE,),
+    "native": ("native/examples/scout-bench.rs",),
+}
 
 # Each integration suite also names its source file under tests/.
 TESTS = {
@@ -209,6 +233,7 @@ startup_reports_both_invalid_files
 startup_defaults_missing_files_independently_without_creating_them
 """.split(),
     },
+    "native": {},
 }
 
 UNIT_TESTS = {
@@ -222,13 +247,38 @@ profiles::tests::malformed_levels_remain_unknown_and_limits_are_explicit
 storage::tests::history_preserves_order_nullable_mute_and_forgotten
 storage::tests::history_rejects_lossy_metadata_before_replacement
 """.split(),
+    "native": """
+props::tests::invalid_channel_map_discards_only_channel_levels
+props::tests::mono_zero_gain_and_mute_are_independent_of_channel_level
+props::tests::stereo_without_gain_preserves_order_even_without_positions
+tests::two_correlated_barriers_include_unmeasured_openings_between_them
+tests::failed_sync_or_duplicate_opening_blocks_ready_until_reconnection
+tests::closing_two_playbacks_preserves_last_sample_and_mapping_in_reception_order
+tests::successful_scan_returning_after_reconnect_cannot_replace_profiles
+tests::failed_scan_returning_after_reconnect_cannot_invalidate_freshness
+tests::wrong_scan_number_is_ignored_and_current_failure_preserves_activity
+tests::unavailable_props_preserve_opening_and_last_live
+tests::late_bind_error_only_ignored_for_removed_proxy
+tests::registry_and_connection_errors_still_invalidate_inventory
+tests::removed_pending_subscription_can_fail_once_without_losing_other_playbacks
+tests::core_error_requires_exact_diagnostic_and_retired_unanswered_subscription
+""".split(),
 }
+
+
+def libraries(package):
+    # Include transitive sources (native -> observer -> config), but check
+    # each manifest against only its direct dependencies.
+    names = {package}
+    for dependency in LOCAL[package]:
+        names.update(libraries(dependency))
+    return [name for name in LIBRARIES if name in names]
 
 
 def inputs(package):
     paths = {f"{package}/Cargo.lock", *FIXTURES[package]}
     paths.update(f"{package}/tests/{suite}.rs" for suite in TESTS[package])
-    for library in (package, *LOCAL[package]):
+    for library in libraries(package):
         paths.update(f"{library}/{name}" for name in LIBRARIES[library])
     return paths
 
@@ -237,7 +287,9 @@ def inventory(mode):
     if mode in LIBRARIES:
         paths = inputs(mode) | {"tools/check"}
     else:
-        paths = set(PUBLIC).union(*(inputs(package) for package in LIBRARIES))
+        paths = set(PUBLIC).union(*(inputs(package) for package in DEFAULT_PACKAGES))
+        if mode == "list":
+            paths.update(inputs("native"), BENCH)
     for name in sorted(paths):
         path = Path(name)
         for part in (*reversed(path.parents), path):
@@ -289,13 +341,15 @@ def test(package, required, *target):
 def check(package):
     if package != "core":
         cargo(package, "fetch", "--locked")
-    if package == "observer":
+    if package in ("observer", "native"):
         # Keep the feature and duplicate-version diagnostics for the full dependency graph.
         cargo(package, "tree", "--frozen", "-e", "features")
         cargo(package, "tree", "--frozen", "-d")
         cargo(package, "metadata", "--frozen", "--format-version", "1", capture=True)
     cargo(package, "fmt", "--all", "--", "--check")
     cargo(package, "build", "--frozen")
+    if package == "native":
+        cargo(package, "build", "--frozen", "--example", "scout-bench")
     test(package, UNIT_TESTS.get(package, ()), "--lib")
     for suite, required in TESTS[package].items():
         test(package, required, "--test", suite)
@@ -306,7 +360,8 @@ def check(package):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", *LIBRARIES, "all"))
+    parser.add_argument("mode", choices=("list", *LIBRARIES, "all"),
+                        help="all checks core, config and observer. Native needs the PipeWire SDK.")
     mode = parser.parse_args().mode
     paths = inventory(mode)
     if mode == "list":
@@ -321,12 +376,12 @@ def main():
                           CARGO_BUILD_WARNINGS="deny")
         os.chdir(root)
         if mode == "all":
-            for package in LIBRARIES:
+            for package in DEFAULT_PACKAGES:
                 check_manifest(package)
                 check(package)
             print("OK all")
         else:
-            for package in (*LOCAL[mode], mode):
+            for package in libraries(mode):
                 check_manifest(package)
             check(mode)
 

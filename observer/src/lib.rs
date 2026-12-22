@@ -15,6 +15,8 @@ mod storage;
 pub use input::{Epoch, Event, Identity, Levels, Serial, StreamId};
 pub use live::LivePlaybacks;
 pub use observation::{PlaybackIds, PlaybackObservation};
-pub use profiles::{ProfileEntry, ProfileProblem, ProfileReport, Scan, load_profiles};
+pub use profiles::{
+    ProfileEntry, ProfileProblem, ProfileReport, Scan, apply_profiles, load_profiles, read_profiles,
+};
 pub use startup::{Startup, load_catalog};
 pub use storage::{LoadHistoryError, load_history};

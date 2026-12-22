@@ -1,6 +1,6 @@
 //! Ordered playback events from a single audio owner. No backend or UI setup.
 use crate::{Epoch, Event, Identity, Levels, PlaybackIds, PlaybackObservation, StreamId};
-use volume_scout_core::{Catalog, Playback};
+use volume_scout_core::{Catalog, Playback, PlaybackId};
 
 const MAX_OPEN: usize = 256;
 
@@ -89,6 +89,19 @@ pub struct LivePlaybacks {
 }
 
 impl LivePlaybacks {
+    /// Look up an opening even during discovery. Capture this before removal.
+    pub fn playback_id(&self, stream: StreamId) -> Option<PlaybackId> {
+        self.open
+            .iter()
+            .find(|s| s.stream == stream)
+            .map(|s| s.current.id)
+    }
+
+    /// A gap, loss or tracker limit requires a fresh connection before Ready.
+    pub fn disconnected(&self) -> bool {
+        self.connection == Connection::Disconnected
+    }
+
     /// Begin discovery. No inventory is authoritative before Ready.
     pub fn new(catalog: &mut Catalog, epoch: Epoch) -> Self {
         Self::publish(catalog, None);
