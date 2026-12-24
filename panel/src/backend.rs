@@ -204,7 +204,8 @@ impl Worker {
             Connection::Ready => ConnectionStatus::Ready,
         };
         Update {
-            snapshot: Snapshot::from(self.session.catalog()),
+            snapshot: Snapshot::from(self.session.catalog())
+                .with_connections(|id| self.session.connections(id)),
             recent: self.recent.entries(),
             status,
             startup_errors: self.startup_errors.clone(),
@@ -291,10 +292,21 @@ impl Worker {
         // opening. Consume the transition before another poll replaces it.
         if let Some(fact) = self.session.transition() {
             if let Some(change) = &change {
-                self.recent
-                    .observe(change, self.session.catalog(), fact.received);
+                self.recent.observe_with_connections(
+                    change,
+                    self.session.catalog(),
+                    fact.received,
+                    |id| self.session.connections(id),
+                );
             } else if let Some(id) = fact.opening {
-                self.recent.withdraw(PlaybackId(id.number()));
+                let stream = self
+                    .session
+                    .engine()
+                    .openings()
+                    .iter()
+                    .find(|opening| opening.id == id)
+                    .map(|opening| opening.stream);
+                self.recent.withdraw(PlaybackId(id.number()), stream);
                 return true;
             }
         }

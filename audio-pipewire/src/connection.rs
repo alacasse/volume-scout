@@ -1,9 +1,14 @@
-use crate::{Message, props};
-use audio_engine::{Epoch, Event, Identity, NodeState, Serial, StreamId};
+use crate::{
+    Message,
+    graph::{self, Bind},
+    props,
+};
+use audio_engine::{Epoch, Event, GraphEvent, Identity, NodeState, Serial, StreamId};
 use pipewire::{
     self as pw,
     context::ContextRc,
     core::{CoreRc, PW_ID_CORE},
+    link::{Link, LinkListener},
     main_loop::MainLoopRc,
     node::{Node, NodeChangeMask, NodeListener},
     proxy::ProxyT,
@@ -35,8 +40,10 @@ struct Opening {
 
 // Core errors name a *local proxy*, not a registry global or object.serial.
 // A retired proxy is kept alive without listeners until the server has
-// processed its bind. This also prevents premature destruction or ID reuse.
+// processed its bind. Both types share one address space: if PipeWire
+// recycles a local ID, the new binding replaces its previous attribution.
 pub(super) enum Target<T> {
+    Link(Watch),
     Binding,
     Measuring {
         stream: StreamId,
@@ -122,11 +129,21 @@ pub(super) fn classify<T>(
     }
 }
 
+// Keep graph proxy errors separate from node subscription failures. A
+// listener is detached as soon as either endpoint or the link disappears.
+pub(super) struct Watch {
+    bind: Rc<Bind>,
+    listener: Option<LinkListener>,
+    _proxy: Link,
+    until: Option<i32>,
+}
+
 #[derive(Clone)]
 struct Sink {
     epoch: Epoch,
     send: Rc<dyn Fn(Message)>,
     targets: Rc<RefCell<Targets<Rc<Node>>>>,
+    graph: Rc<RefCell<graph::Registry>>,
 }
 
 impl Sink {
@@ -201,6 +218,86 @@ impl Sink {
         })
     }
 
+    fn graph(&self, event: GraphEvent) {
+        self.audio(Event::Graph(event));
+    }
+
+    fn watch(&self, registry: &RegistryRc, bind: Bind) {
+        if self.targets.borrow().len() >= graph::MAX_PROXIES {
+            return self.graph.borrow_mut().gap(|event| self.graph(event));
+        }
+        let Ok(link) = registry.bind::<Link, _>(&bind.global) else {
+            return self
+                .graph
+                .borrow_mut()
+                .failed(&bind, |event| self.graph(event));
+        };
+        let proxy = link.upcast_ref().id();
+        let bind = Rc::new(bind);
+        // Do not capture the map that owns this listener.
+        let expected = bind.clone();
+        let graph = self.graph.clone();
+        let send = self.send.clone();
+        let epoch = self.epoch;
+        let listener = link
+            .add_listener_local()
+            .info(move |info| {
+                graph
+                    .borrow_mut()
+                    .info(&expected, expected.state(info), |event| {
+                        send(Message::Audio(epoch, Event::Graph(event)));
+                    });
+            })
+            .register();
+        self.targets.borrow_mut().insert(
+            proxy,
+            Target::Link(Watch {
+                bind,
+                listener: Some(listener),
+                _proxy: link,
+                until: None,
+            }),
+        );
+    }
+
+    fn unwatch(&self, global: u32, sync: impl FnOnce() -> Option<i32>) {
+        let mut targets = self.targets.borrow_mut();
+        let mut retired = targets
+            .values_mut()
+            .filter_map(|target| match target {
+                Target::Link(w) if w.listener.is_some() && w.bind.uses(global) => Some(w),
+                _ => None,
+            })
+            .peekable();
+        if retired.peek().is_none() {
+            return;
+        }
+        let until = sync();
+        for watch in retired {
+            watch.listener = None;
+            watch.until = until;
+        }
+        if until.is_none() {
+            self.graph.borrow_mut().gap(|event| self.graph(event));
+        }
+    }
+
+    fn error(&self, id: u32, result: i32, message: &str) {
+        if id != PW_ID_CORE
+            && let Some(Target::Link(watch)) = self.targets.borrow().get(&id)
+        {
+            if watch.listener.is_some() {
+                self.graph
+                    .borrow_mut()
+                    .failed(&watch.bind, |event| self.graph(event));
+            }
+            return;
+        }
+        if let Some(event) = classify(&mut self.targets.borrow_mut(), id, result, message) {
+            self.audio(event);
+        }
+    }
+
     fn listen(&self, registry: &RegistryRc, core: &CoreRc) -> pw::registry::Listener {
         let openings = Rc::new(RefCell::new(HashMap::new()));
         let closing = openings.clone();
@@ -211,33 +308,42 @@ impl Sink {
         registry
             .add_listener_local()
             .global(move |global| {
-                if global.type_ != ObjectType::Node {
-                    return;
-                }
-                let Some(dict) = global.props else {
+                let Some(registry) = weak.upgrade() else {
                     return added.audio(Event::Gap);
                 };
-                if dict.get("media.class") != Some("Stream/Output/Audio") {
-                    return;
-                }
-                let Some(serial) = dict.get("object.serial").and_then(|s| s.parse().ok()) else {
-                    return added.audio(Event::Gap);
-                };
-                let mut open = openings.borrow_mut();
-                if open.contains_key(&global.id) || open.len() >= 256 {
-                    return added.audio(Event::Gap);
-                }
-                match weak
-                    .upgrade()
-                    .and_then(|r| added.subscribe(&r, global, Serial(serial)).ok())
-                {
-                    Some(opening) => {
+                if global.type_ == ObjectType::Node {
+                    let Some(dict) = global.props else {
+                        return added.audio(Event::Gap);
+                    };
+                    if dict.get("media.class") == Some("Stream/Output/Audio") {
+                        let Some(serial) = dict.get("object.serial").and_then(|s| s.parse().ok())
+                        else {
+                            return added.audio(Event::Gap);
+                        };
+                        let mut open = openings.borrow_mut();
+                        if open.contains_key(&global.id) || open.len() >= 256 {
+                            return added.audio(Event::Gap);
+                        }
+                        let Ok(opening) = added.subscribe(&registry, global, Serial(serial)) else {
+                            return added.audio(Event::Gap);
+                        };
                         open.insert(global.id, opening);
                     }
-                    None => added.audio(Event::Gap),
+                }
+                let binds = added
+                    .graph
+                    .borrow_mut()
+                    .add(added.epoch, global, |event| added.graph(event));
+                for bind in binds {
+                    added.watch(&registry, bind);
                 }
             })
             .global_remove(move |id| {
+                removed
+                    .graph
+                    .borrow_mut()
+                    .remove(id, |event| removed.graph(event));
+                removed.unwatch(id, || core.upgrade()?.sync(0).ok().map(|seq| seq.raw()));
                 if let Some(opening) = closing.borrow_mut().remove(&id) {
                     removed.audio(Event::Removed(opening.stream));
                     let Some(sync) = core.upgrade().and_then(|c| c.sync(0).ok()) else {
@@ -323,6 +429,7 @@ impl Connection {
             epoch,
             send: Rc::new(send),
             targets: Default::default(),
+            graph: Default::default(),
         };
         let done = sink.clone();
         let error = sink.clone();
@@ -330,19 +437,21 @@ impl Connection {
             .add_listener_local()
             .done(move |id, seq| {
                 if id == PW_ID_CORE {
-                    done.targets.borrow_mut().retain(|_, target| {
-                        !matches!(
-                            target, Target::Retired { until, .. } if *until == seq.raw()
-                        )
+                    done.targets.borrow_mut().retain(|_, target| match target {
+                        Target::Retired { until, .. } => *until != seq.raw(),
+                        Target::Link(watch) => watch.until != Some(seq.raw()),
+                        _ => true,
                     });
                     (done.send)(Message::Done(epoch, seq.raw()));
+                    // Queue graph readiness here, before later callbacks in
+                    // the same dispatch can change resolution or coverage.
+                    done.graph
+                        .borrow_mut()
+                        .done(seq.raw(), |event| done.graph(event));
                 }
             })
             .error(move |id, _, result, message| {
-                if let Some(event) = classify(&mut error.targets.borrow_mut(), id, result, message)
-                {
-                    error.audio(event);
-                }
+                error.error(id, result, message);
             })
             .register();
         let registry = core.get_registry_rc()?;
@@ -369,7 +478,14 @@ impl Connection {
     /// Advance discovery on a matching reply. A stale reply cannot advance
     /// a new connection even when its sequence number is reused.
     pub fn done(&mut self, epoch: Epoch, seq: i32) -> Option<Event> {
-        self.discovery
-            .done(epoch, seq, || self.core.sync(0).map(|s| s.raw()))
+        let event = self
+            .discovery
+            .done(epoch, seq, || self.core.sync(0).map(|s| s.raw()));
+        if let Discovery::Subscriptions(owner, expected) = self.discovery
+            && owner == epoch
+        {
+            self.sink.graph.borrow_mut().barrier(expected);
+        }
+        event
     }
 }

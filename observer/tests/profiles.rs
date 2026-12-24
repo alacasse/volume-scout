@@ -146,6 +146,14 @@ fn skyrim_profiles_change_independently_of_two_playbacks_history_and_preferences
             (profile.gain, profile.mute, profile.scope, owner),
             (Some(gain), None, None, None)
         );
+        // Graph visibility changes independently of the profile scan.
+        live.audio_event(
+            &mut catalog,
+            epoch,
+            &Event::Graph(volume_scout_observer::GraphEvent::Partial),
+        );
+        assert_eq!(catalog.profile_status(), ProfileStatus::Current);
+        assert_eq!(catalog.profiles().next().unwrap().0.gain, Some(gain));
         assert_eq!(catalog.applications().count(), 1);
         let app = catalog.applications().next().unwrap();
         assert!(app.favorite);

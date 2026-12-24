@@ -2,10 +2,11 @@
 //!
 //! Drive one [Connection] on its owner thread. Enqueue **all** [Message]s
 //! in order, including sync replies. Drain the queue before iterating again.
-//! Apply events with their original epoch. After a gap or loss, discard the
+//! Apply events with their original epoch. After playback inventory loss, discard the
 //! connection and start discovery on a fresh socket with a higher epoch.
 
 mod connection;
+mod graph;
 mod props;
 
 use audio_engine::{Epoch, Event};
@@ -16,7 +17,7 @@ pub use pipewire::Error;
 /// when processed. Apply it at the reply's position in the queue.
 #[derive(Debug)]
 pub enum Message {
-    /// A raw playback event, including connection loss or an inventory gap.
+    /// A raw playback or graph event, including connection loss or an inventory gap.
     Audio(Epoch, Event),
     /// Pass both fields to [Connection::done] in reception order.
     Done(Epoch, i32),

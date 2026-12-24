@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
     time::UNIX_EPOCH,
 };
-use volume_scout_core::{ApplicationId, HistoryEntry, HistoryKey};
+use volume_scout_core::{ApplicationId, HistoryEntry, HistoryKey, PlaybackId};
 
 pub(super) struct History {
     pub(super) root: Box,
@@ -21,14 +21,21 @@ pub(super) struct History {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
-    Change(u64),   // engine reception number, independent of timestamps
-    Import(usize), // immutable file order, loaded once at startup
+    Change(u64, PlaybackId), // a single reception can affect many openings
+    Import(usize),           // immutable file order, loaded once at startup
+}
+
+impl Key {
+    fn of(entry: &Entry) -> Self {
+        Self::Change(entry.received, entry.opening)
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Fields {
     gain: bool,
     ceiling: bool,
+    path: bool,
 }
 
 impl Fields {
@@ -36,6 +43,7 @@ impl Fields {
         Self {
             gain: entry.gain.is_some(),
             ceiling: entry.ceiling.is_some(),
+            path: entry.path.is_some(),
         }
     }
 
@@ -43,6 +51,7 @@ impl Fields {
         match filter {
             1 => self.gain,
             2 => self.ceiling,
+            3 => self.path,
             _ => true,
         }
     }
@@ -122,14 +131,21 @@ impl Record {
             };
             changes.push(format!("{caption}\n{compact}"));
         }
-        details.push_str(&format!(
-            "\n{}  ·  {}",
-            mute(lang, e.mute),
-            lang.tr("Origin unknown", "Origine inconnue")
-        ));
+        if let Some((before, after)) = &e.path {
+            let (caption, description) = lang.history_links(before, after);
+            changes.push(caption);
+            details.push('\n');
+            details.push_str(&description);
+        } else {
+            details.push_str(&format!(
+                "\n{}  ·  {}",
+                mute(lang, e.mute),
+                lang.tr("Origin unknown", "Origine inconnue")
+            ));
+        }
         let change = changes.join("\n");
         Self {
-            key: Key::Change(e.received),
+            key: Key::of(e),
             fields: Fields::of(e),
             app: e.app,
             search: format!("{details} {change}").to_lowercase(),
@@ -164,6 +180,18 @@ impl Record {
     }
 }
 
+// Only an explicit change of filter can choose a new first match.
+// Eviction, withdrawal or the expiry of a filtered field clears the inspector.
+fn selection(shown: &[Rc<Record>], selected: Option<Key>, refiltered: bool) -> Option<usize> {
+    if let Some(selected) = selected {
+        let index = shown.iter().position(|record| record.key == selected);
+        if index.is_some() || !refiltered {
+            return index;
+        }
+    }
+    (!shown.is_empty()).then_some(0)
+}
+
 #[derive(Default)]
 struct Data {
     recent: Vec<Rc<Record>>,
@@ -171,6 +199,7 @@ struct Data {
     failed: bool,
     shown: Vec<Rc<Record>>,
     selected: [Option<Key>; 2],
+    summary: String,
     oldest_first: bool,
     app: Option<ApplicationId>,
 }
@@ -261,10 +290,11 @@ impl History {
             lang.tr("Changes", "Variations"),
             "Gain",
             lang.tr("Ceiling", "Plafond"),
+            lang.tr("Links", "Liaisons"),
         ]);
         quantity.add_css_class("flat");
         quantity.set_tooltip_text(Some(
-            lang.tr("Filter by changed setting", "Filtrer par réglage modifié"),
+            lang.tr("Filter by change type", "Filtrer par type de variation"),
         ));
         let search = SearchEntry::builder().hexpand(true).build();
         let scope = Label::builder()
@@ -468,10 +498,11 @@ impl History {
                 .collect();
             data.failed = update.history_failed;
             self.loaded = true;
-        } else if data.recent.iter().map(|r| (r.key, r.fields)).eq(update
+        } else if data
             .recent
             .iter()
-            .map(|e| (Key::Change(e.received), Fields::of(e))))
+            .map(|r| (r.key, r.fields))
+            .eq(update.recent.iter().map(|e| (Key::of(e), Fields::of(e))))
         {
             return;
         }
@@ -481,7 +512,7 @@ impl History {
             .iter()
             .map(|e| {
                 cached
-                    .remove(&Key::Change(e.received))
+                    .remove(&Key::of(e))
                     .filter(|r| r.fields == Fields::of(e))
                     .unwrap_or_else(|| Rc::new(Record::live(lang, e)))
             })
@@ -556,8 +587,8 @@ impl View {
             )
         } else {
             lang.tr(
-                "Identified playbacks · Up to 200 changes per setting in this window",
-                "Lectures attribuées · 200 variations par réglage dans cette fenêtre",
+                "Identified playbacks · Up to 200 changes per type in this window",
+                "Lectures attribuées · 200 variations par type dans cette fenêtre",
             )
         };
         let count = if shown.len() == total {
@@ -565,7 +596,22 @@ impl View {
         } else {
             format!("{} / {total}", shown.len())
         };
-        self.summary.set_text(&format!("{count}   ·   {coverage}"));
+        let selected = data.selected[source];
+        let index = selection(
+            &shown,
+            selected,
+            reset && records.iter().any(|r| Some(r.key) == selected),
+        );
+        let notice = if selected.is_some() && index.is_none() && !shown.is_empty() {
+            lang.tr(
+                "Selection unavailable. Select a row.",
+                "Sélection indisponible. Choisissez une ligne.",
+            )
+        } else {
+            coverage
+        };
+        self.summary.set_text(&format!("{count}   ·   {notice}"));
+        let summary = format!("{count}   ·   {coverage}");
         self.empty.set_text(if imported && data.failed {
             lang.tr(
                 "Could not read history",
@@ -575,8 +621,8 @@ impl View {
             lang.tr("No matches", "Aucun résultat")
         } else if data.app.is_some() {
             lang.tr(
-                "No recent gain or ceiling changes for this application",
-                "Aucune variation récente de gain ou de plafond pour cette application",
+                "No recent changes for this application",
+                "Aucune variation récente pour cette application",
             )
         } else if imported {
             lang.tr(
@@ -584,18 +630,21 @@ impl View {
                 "Aucune entrée importée visible",
             )
         } else {
-            lang.tr(
-                "No gain or ceiling changes observed yet",
-                "Aucune variation de gain ou de plafond observée",
-            )
+            lang.tr("No changes observed yet", "Aucune variation observée")
         });
-        self.inspector.set_visible(!shown.is_empty());
-        if shown.is_empty() {
-            self.details.set_text("");
-        }
-        let selected = data.selected[source];
+        data.summary = summary;
         let old = std::mem::take(&mut data.shown);
         drop(data);
+
+        // Removing the focused row can make GTK select its neighbour.
+        // Leave focus on a stable control when the inspected fact expires.
+        if index.is_none() {
+            if self.list.focus_child().is_some() || self.inspector.focus_child().is_some() {
+                self.order.grab_focus();
+            }
+            self.details.set_text("");
+        }
+        self.inspector.set_visible(index.is_some());
 
         // Keep surviving widgets and keyboard focus during a live burst.
         // Suppress intermediate selections while GTK removes obsolete rows.
@@ -615,14 +664,12 @@ impl View {
                 self.list.insert(&row, i as i32);
             }
         }
-        let index = shown
-            .iter()
-            .position(|r| Some(r.key) == selected)
-            .unwrap_or(0);
         self.data.borrow_mut().shown = shown;
-        if let Some(row) = self.list.row_at_index(index as i32) {
+        if let Some(row) = index.and_then(|i| self.list.row_at_index(i as i32)) {
             self.list.select_row(Some(&row));
             self.inspect(&row);
+        } else {
+            self.list.unselect_all();
         }
         if reset {
             self.scroll.vadjustment().set_value(0.);
@@ -636,6 +683,8 @@ impl View {
             return;
         };
         data.selected[self.source.selected() as usize] = Some(record.key);
+        self.inspector.set_visible(true);
+        self.summary.set_text(&data.summary);
         if self.details.text() != record.details {
             let (heading, body) = record
                 .details
@@ -692,7 +741,7 @@ mod tests {
         assert!(row.details.contains("application.name:A&B"));
         assert!(row.search.contains("application.name:a&b"));
         assert!(!row.details.contains("Playback"));
-        assert!(row.key != Key::Change(0));
+        assert!(row.key != Key::Change(0, PlaybackId(1)));
     }
 
     #[test]
@@ -741,5 +790,28 @@ mod tests {
         assert_eq!(ceiling.cells[3], "Ceiling\n10× → 0.5×");
         assert!(!ceiling.search.contains("gain"));
         assert!(ceiling.details.contains("Mixing ceiling"));
+    }
+
+    #[test]
+    fn simultaneous_path_rows_have_distinct_cache_and_selection_keys() {
+        use volume_scout_observer::{Connections, Coverage};
+        let empty = Connections {
+            coverage: Coverage::Ready,
+            destinations: Vec::new(),
+        };
+        let mut entry = demo_entries().pop().unwrap();
+        entry.gain = None;
+        entry.path = Some((empty.clone(), empty));
+        let first = Rc::new(Record::live(En, &entry));
+        entry.opening = PlaybackId(entry.opening.0 + 1);
+        let second = Rc::new(Record::live(Fr, &entry));
+        assert!(first.key != second.key);
+        assert!(first.fields.matches(3) && !first.fields.matches(1));
+        assert!(second.search.contains("liaisons") && !second.search.contains("sourdine"));
+        let rows = [second.clone(), first.clone()];
+        assert_eq!(selection(&rows, Some(first.key), false), Some(1));
+        assert_eq!(selection(&rows[..1], Some(first.key), false), None);
+        assert_eq!(selection(&rows[1..], Some(second.key), false), None);
+        assert_eq!(selection(&rows, None, false), Some(0));
     }
 }

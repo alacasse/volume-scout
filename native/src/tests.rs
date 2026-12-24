@@ -528,3 +528,81 @@ fn node_state_is_ordered_without_replacing_or_repeating_measurements() {
     let current = session.engine().opening(new).unwrap();
     assert!(current.state.is_none() && current.measurement.is_none());
 }
+
+#[test]
+fn graph_facts_share_the_poll_order_without_changing_playback_or_profiles() {
+    use audio_engine::{Coverage, GraphEvent, GraphId, Node, NodeKind};
+
+    let mut session = session();
+    let send = enqueue(session.send.clone());
+    let s = stream(1, 55);
+    let node = Node {
+        id: GraphId {
+            epoch: s.epoch,
+            serial: s.serial,
+            generation: 1,
+        },
+        stream: Some(s),
+        kind: NodeKind::Playback,
+        name: None,
+    };
+    let ticket = session.state.reserve().unwrap();
+    for event in [
+        Event::Added(s),
+        identify(s),
+        measure(s, 0.5),
+        Event::Graph(GraphEvent::Node(node)),
+        Event::Ready,
+        Event::Graph(GraphEvent::Ready),
+    ] {
+        send(Message::Audio(s.epoch, event));
+    }
+    session
+        .send
+        .send(Input::Profiles(ticket, profile(0.3)))
+        .unwrap();
+    for event in [
+        Event::Graph(GraphEvent::Partial),
+        Event::Graph(GraphEvent::Gap),
+        measure(s, 0.4),
+        Event::Lost,
+    ] {
+        send(Message::Audio(s.epoch, event));
+    }
+    let Some(Change::Added(_, id)) = session.poll() else {
+        panic!()
+    };
+    assert_eq!(session.poll(), Some(Change::Identified(s.serial, id)));
+    assert_eq!(session.poll(), Some(Change::Props(s.serial, id)));
+    let original = session.engine().opening(s).unwrap().clone();
+    assert_eq!(session.poll(), Some(Change::Graph));
+    assert_eq!(session.transition().unwrap().opening, None);
+    assert_eq!(session.transition().unwrap().received, 4);
+    assert_eq!(session.poll(), Some(Change::Ready));
+    assert_eq!(
+        session.connections(id).unwrap().coverage,
+        Coverage::Discovering
+    );
+    assert_eq!(session.poll(), Some(Change::Graph));
+    assert_eq!(session.connections(id).unwrap().coverage, Coverage::Ready);
+    assert_eq!(session.transition().unwrap().received, 6);
+    assert!(matches!(
+        session.poll(),
+        Some(Change::Profiles { number: 1, .. })
+    ));
+    assert!(session.transition().is_none());
+    for coverage in [Coverage::Partial, Coverage::Lost] {
+        assert_eq!(session.poll(), Some(Change::Graph));
+        assert_eq!(session.connections(id).unwrap().coverage, coverage);
+        assert_eq!(session.engine().opening(s), Some(&original));
+        assert_eq!(session.engine().inventory(), Inventory::Ready);
+    }
+    assert_eq!(session.poll(), Some(Change::Props(s.serial, id)));
+    assert_eq!(session.transition().unwrap().received, 9);
+    assert_eq!(session.poll(), Some(Change::Lost));
+    assert!(session.connections(id).is_none());
+    session.state.reconnect(Epoch(2));
+    send(Message::Audio(s.epoch, Event::Graph(GraphEvent::Ready)));
+    assert_eq!(session.poll(), None);
+    assert!(session.transition().is_none());
+}

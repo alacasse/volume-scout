@@ -1,4 +1,5 @@
 //! Evidence supplied by the caller in connection order.
+use audio_engine::GraphEvent;
 pub use audio_engine::{Epoch, Levels, NodeState, Serial, StreamId};
 use volume_scout_core::{AudioProperties, ProfileKey, RestorationScope};
 
@@ -64,6 +65,8 @@ impl From<audio_engine::Identity> for Identity {
 /// Ordered input to [`crate::LivePlaybacks::audio_event`].
 #[derive(Debug)]
 pub enum Event {
+    /// A direct graph observation independent of playback visibility.
+    Graph(GraphEvent),
     /// Open a stream, possibly before its properties are known.
     Added(StreamId),
     /// Supply or revise the application's evidence.
@@ -86,6 +89,7 @@ impl From<audio_engine::Event> for Event {
     fn from(event: audio_engine::Event) -> Self {
         use audio_engine::Event as Raw;
         match event {
+            Raw::Graph(event) => Self::Graph(event),
             Raw::Added(s) => Self::Added(s),
             Raw::Identified(s, source) => Self::Identified(s, source.into()),
             Raw::Props(s, levels) => Self::Props(s, levels),
@@ -102,6 +106,7 @@ impl Event {
     pub(crate) fn raw(&self) -> audio_engine::Event {
         use audio_engine::Event as Raw;
         match self {
+            Self::Graph(event) => Raw::Graph(event.clone()),
             Self::Added(s) => Raw::Added(*s),
             Self::Identified(s, source) => Raw::Identified(*s, source.raw.clone()),
             Self::Props(s, levels) => Raw::Props(*s, levels.clone()),

@@ -77,13 +77,13 @@ as errors. Run each package separately to exercise its own test suites.
 
 | Package | What the tests cover |
 | --- | --- |
-| [audio-engine](../audio-engine/tests/engine.rs) | Ordered events, opening IDs, measurements and inventory loss |
-| [audio-pipewire](../audio-pipewire/src/tests.rs) | Discovery, subscriptions, error classification and [synthetic SPA properties](../audio-pipewire/src/props.rs) |
+| [audio-engine](../audio-engine/tests/engine.rs) | Ordered events, opening IDs, measurements, inventory loss and [direct links](../audio-engine/tests/graph.rs) |
+| [audio-pipewire](../audio-pipewire/src/tests.rs) | Discovery, subscriptions, [link resolution](../audio-pipewire/src/graph.rs), error classification and [synthetic SPA properties](../audio-pipewire/src/props.rs) |
 | [panel](../panel/src/tests.rs) | Two playbacks, removal, reconnection, filters, localized readings, profiles, favorites, [demo controls](../panel/src/demo.rs) and [recent changes](../panel/src/recent.rs) |
 | [core](../core/tests) | Recognition, [application compatibility](../core/src/compatibility/tests.rs), discovery, activity, grouping, measurements, profiles, protection choices and preference validation |
 | [config](../config/tests) | TOML diagnostics, round trips, safe saves and external edits |
-| [observer](../observer/tests) | File reads, startup and ordered updates to the catalog |
-| [native](../native/src/tests.rs) | Discovery, ordered changes and reconnection with a pending scan |
+| [observer](../observer/tests) | File reads, startup, direct connections and ordered updates to the catalog |
+| [native](../native/src/tests.rs) | Discovery, ordered playback and graph changes, and reconnection with a pending scan |
 
 The observer suites cover [history](../observer/tests/history.rs),
 [startup](../observer/tests/startup.rs),
@@ -136,6 +136,15 @@ and dark system themes, and a narrow window as well as the default size.
   changes from 10 to 0.5 and back. Its gain, mute and channel settings
   stay unchanged. Use the clock to verify both ceiling changes in the
   inspector. A missing gain must not hide a known ceiling.
+- In a fresh demo, press **Ctrl+L** three times. Playback #4 moves from
+  speakers to headphones, loses its visible links, then returns to the
+  speakers. Playback #5 stays on the speakers. Check that neither gain
+  nor ceiling changes. Press **Ctrl+L** once more to repeat the move in
+  the opposite link order.
+- Use Chromium's clock and choose **Links** in the changes filter. Check
+  the inspector for intermediate steps on #4. The first move briefly
+  shows two destinations. The second briefly shows no visible links.
+  Return to **Home** and verify both playbacks again.
 - Select **All**, search for an inactive application and mark it as a
   favorite. Return to the default filter and check that it appears there.
   Restart the demo to verify that the change was temporary.
@@ -241,6 +250,40 @@ does not override a reported `gap` or `lost`. If A stays continuous in R1 but
 the diagnostic is absent or different, the driver reports that the
 diagnostic was not reproduced (exit 3). Only a fully matched case
 passes. Stop on failure and keep the original result.
+
+### Direct playback links
+
+The [link scenarios](../bench/links.py) require PipeWire's `adapter` and
+`link-factory` modules, SPA audio conversion and the null audio sink.
+The driver uses `pw-cli` on the private server. For each order, check the
+graph and the rejection of faulty traces without the product before
+repeating the scenario with the client.
+
+```sh
+(
+  set -eu
+  out=$(mktemp -d)
+  trap 'rm -rf -- "$out"' EXIT
+  cargo build --locked --manifest-path native/Cargo.toml \
+    --example scout-bench --target-dir "$out"
+  python3 -I bench/run.py --self-test
+  for order in disconnect-first connect-first; do
+    python3 -I bench/run.py --self-test --case "$order"
+    python3 -I bench/run.py --case "$order" "$out/debug/examples/scout-bench"
+  done
+)
+```
+
+The driver moves playback A between two synthetic sinks while B stays on
+the original sink. It changes one stereo channel's link at a time. At each
+step, the client's direct links must match the independent `pw-dump` graph
+before the next action. Removing the old links first leaves A with no
+visible links until the new ones appear. Adding the new links first
+temporarily connects A to both sinks. Both playbacks must retain their
+gain, mute state, channel levels and mixing ceiling. Check that B's links
+survive the move and the removal of A's new sink. A partial graph cannot
+establish that a playback has no links. A visible link alone cannot
+establish that audio is audible.
 
 ### Private WirePlumber persistence
 

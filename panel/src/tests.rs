@@ -313,3 +313,191 @@ fn ceiling_details_retain_precision_on_both_sides_of_unity() {
         }
     }
 }
+
+#[test]
+fn history_retains_stereo_link_steps_between_identical_frames() {
+    use crate::recent::Recent;
+    use volume_scout_native::Change;
+    use volume_scout_observer::{
+        Connections, Coverage, Direction, Endpoint, GraphEvent, GraphId, Link, LinkState, Node,
+        NodeKind, Port,
+    };
+
+    let epoch = Epoch(1);
+    let mut catalog = Catalog::new([]).unwrap();
+    let mut live = LivePlaybacks::new(&mut catalog, epoch);
+    let id = |serial| GraphId {
+        epoch,
+        serial: Serial(serial),
+        generation: 1,
+    };
+    let stream = |serial| StreamId {
+        epoch,
+        serial: Serial(serial),
+    };
+    // Each node owns the next two serials for its left and right ports.
+    let (a, b, speakers, headset) = (10, 20, 30, 40);
+    let endpoint = |node, offset| Endpoint {
+        node: id(node),
+        port: id(node + offset),
+    };
+    let link = |serial, source, target, offset| {
+        GraphEvent::Link(Link {
+            id: id(serial),
+            output: endpoint(source, offset),
+            input: endpoint(target, offset),
+        })
+    };
+    let mut setup = Vec::new();
+    for (source, gain) in [(a, 0.25), (b, 0.75)] {
+        let s = stream(source);
+        setup.extend([
+            Event::Added(s),
+            Event::Identified(s, Identity::new(None, Some("Radio"), Some("radio"), None)),
+            Event::Props(
+                s,
+                Levels {
+                    gain: Some(gain),
+                    ceiling: Some(10.),
+                    ..Default::default()
+                },
+            ),
+        ]);
+    }
+    for (node, kind, direction) in [
+        (a, NodeKind::Playback, Direction::Output),
+        (b, NodeKind::Playback, Direction::Output),
+        (speakers, NodeKind::Sink, Direction::Input),
+        (headset, NodeKind::Sink, Direction::Input),
+    ] {
+        setup.push(Event::Graph(GraphEvent::Node(Node {
+            id: id(node),
+            kind,
+            stream: (kind == NodeKind::Playback).then_some(stream(node)),
+            name: None,
+        })));
+        for (offset, channel) in [(1, "FL"), (2, "FR")] {
+            setup.push(Event::Graph(GraphEvent::Port(Port {
+                id: id(node + offset),
+                node: id(node),
+                direction,
+                channel: Some(channel.into()),
+            })));
+        }
+    }
+    for graph in [
+        link(51, a, speakers, 1),
+        link(52, a, speakers, 2),
+        link(53, b, speakers, 1),
+        link(54, b, speakers, 2),
+        GraphEvent::Ready,
+    ] {
+        setup.push(Event::Graph(graph));
+    }
+    for event in setup {
+        live.apply(&mut catalog, epoch, &event).unwrap();
+    }
+    let mut recent = Recent::default();
+    let ready = live.apply(&mut catalog, epoch, &Event::Ready).unwrap();
+    recent.observe_with_connections(&Change::Ready, &catalog, ready.received, |p| {
+        live.connections(p)
+    });
+    let first = Snapshot::from(&catalog).with_connections(|p| live.connections(p));
+    let opening = live.playback_id(stream(a)).unwrap();
+    let other = live.playback_id(stream(b)).unwrap();
+    assert_eq!(first.apps.len(), 1);
+    assert_eq!(first.apps[0].open.as_ref().unwrap().len(), 2);
+
+    // A briefly has two destinations. Negotiation alone is not a new path.
+    let mut receptions = Vec::new();
+    for graph in [
+        link(61, a, headset, 1),
+        GraphEvent::State(id(61), LinkState::Negotiating),
+        link(62, a, headset, 2),
+        GraphEvent::Removed(id(61)),
+        GraphEvent::Removed(id(62)),
+    ] {
+        let topology = !matches!(graph, GraphEvent::State(..));
+        let fact = live
+            .apply(&mut catalog, epoch, &Event::Graph(graph))
+            .unwrap();
+        recent.observe_with_connections(&Change::Graph, &catalog, fact.received, |p| {
+            live.connections(p)
+        });
+        if topology {
+            receptions.push(fact.received);
+        }
+        assert_eq!(
+            live.connections(other).as_ref(),
+            first.connections.get(&other)
+        );
+    }
+    assert_eq!(
+        Snapshot::from(&catalog).with_connections(|p| live.connections(p)),
+        first
+    );
+
+    let ports = |path: &Connections| {
+        assert_eq!(path.coverage, Coverage::Ready);
+        let mut inputs = Vec::new();
+        for destination in &path.destinations {
+            for connection in &destination.links {
+                assert_eq!(connection.output.node, id(a));
+                assert_eq!(connection.input.node, destination.node.id);
+                inputs.push(connection.input.id.serial.0);
+            }
+        }
+        inputs.sort_unstable();
+        inputs
+    };
+    let steps = [
+        vec![31, 32],
+        vec![31, 32, 41],
+        vec![31, 32, 41, 42],
+        vec![31, 32, 42],
+        vec![31, 32],
+    ];
+    let entries = recent.entries();
+    assert_eq!(entries.len(), steps.len() - 1);
+    for (i, entry) in entries.iter().rev().enumerate() {
+        assert_eq!((entry.received, entry.opening), (receptions[i], opening));
+        assert_eq!(entry.app, Some(first.apps[0].id));
+        assert_eq!((entry.gain, entry.ceiling), (None, None));
+        let (before, after) = entry.path.as_ref().unwrap();
+        assert_eq!(ports(before), steps[i]);
+        assert_eq!(ports(after), steps[i + 1]);
+    }
+
+    // Removing a shared destination is one reception with two facts,
+    // both still attributable even though the display label is identical.
+    let removed = live
+        .apply(
+            &mut catalog,
+            epoch,
+            &Event::Graph(GraphEvent::Removed(id(speakers))),
+        )
+        .unwrap();
+    recent.observe_with_connections(&Change::Graph, &catalog, removed.received, |p| {
+        live.connections(p)
+    });
+    let entries = recent.entries();
+    assert_eq!(entries.len(), 6);
+    let mut affected = Vec::new();
+    for entry in &entries[..2] {
+        assert_eq!(entry.received, removed.received);
+        affected.push(entry.opening);
+        let (before, after) = entry.path.as_ref().unwrap();
+        assert_eq!(Some(before), first.connections.get(&entry.opening));
+        assert_eq!(after.coverage, Coverage::Ready);
+        assert!(after.destinations.is_empty());
+        let (_, text) = En.history_links(before, after);
+        assert!(text.contains("FL") && text.contains("FR"));
+        assert!(text.contains("No visible links"));
+        assert!(!text.contains("GraphId"));
+    }
+    affected.sort();
+    assert_eq!(affected, [opening, other]);
+    recent.withdraw(other, None);
+    assert_eq!(recent.entries().len(), 5);
+    assert!(recent.entries().iter().all(|e| e.opening == opening));
+}

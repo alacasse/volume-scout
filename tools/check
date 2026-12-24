@@ -28,11 +28,13 @@ tools/check
 LIBRARIES = {
     "audio-engine": """
         Cargo.toml
+        src/graph.rs
         src/lib.rs
     """.split(),
     "audio-pipewire": """
         Cargo.toml
         src/connection.rs
+        src/graph.rs
         src/lib.rs
         src/props.rs
         src/tests.rs
@@ -94,7 +96,7 @@ LIBRARIES = {
 }
 
 DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
-BENCH = {"bench/relay.py", "bench/run.py", "bench/scenario.py", "bench/trace.py"}
+BENCH = {"bench/links.py", "bench/relay.py", "bench/run.py", "bench/scenario.py", "bench/trace.py"}
 LOCAL = {
     "audio-engine": (),
     "audio-pipewire": ("audio-engine",),
@@ -137,6 +139,17 @@ exceeding_capacity_invalidates_the_inventory
 two_consumers_see_mixing_limits_with_constant_gain_and_no_invented_defaults
 malformed_mixing_fields_do_not_discard_independent_controls
 processing_state_has_its_own_transitions_without_replacing_props
+""".split(),
+        "graph": """
+moving_only_one_stereo_opening_preserves_the_other_in_both_orders
+unresolved_link_resolves_only_to_matching_direct_ports_and_keeps_its_state
+malformed_endpoints_do_not_manufacture_a_connection_or_confirm_absence
+stream_and_link_reuse_never_transfer_observations_to_a_successor
+graph_loss_is_independent_but_common_loss_revokes_every_opening
+shared_endpoint_removal_is_visible_once_for_each_opening_before_link_removals
+contradictory_source_port_never_confirms_an_empty_inventory
+a_late_source_node_cannot_claim_preexisting_links_for_a_reopened_stream
+node_announced_between_openings_stays_stale_when_replayed
 """.split(),
     },
     "audio-pipewire": {},
@@ -269,6 +282,7 @@ delayed_attribution_keeps_a_past_gain_separate_from_missing_current_levels
 delayed_attribution_preserves_both_readings_without_combining_their_fields
 late_identity_records_gain_and_ceiling_from_their_own_openings_and_receptions
 state_only_and_ceiling_only_do_not_refresh_the_last_gain
+graph_projection_excludes_reserved_players_and_does_not_republish_playbacks
 """.split(),
         "observation": """
 codex_display_key_never_replaces_raw_properties
@@ -316,6 +330,7 @@ UNIT_TESTS = {
     "audio-engine": """
 tests::exhausted_ids_preserve_openings_and_never_wrap
 tests::counter_exhaustion_reports_loss_without_reusing_numbers
+graph::tests::capacity_and_serial_churn_revoke_only_the_graph
 """.split(),
     "core": """
 compatibility::tests::removing_aliases_would_bypass_an_exclusion_even_with_a_missing_name
@@ -334,22 +349,32 @@ demo::tests::stable_frame_keeps_openings_last_reading_and_stored_values_separate
 demo::tests::favorite_and_profile_refresh_are_independent_and_session_local
 demo::tests::gain_history_stays_bounded_and_never_bridges_unknown_or_reconnected_openings
 demo::tests::ceiling_round_trip_preserves_gain_history_between_frames
+demo::tests::one_opening_moves_in_both_orders_without_touching_mixer_readings
+demo::tests::direct_links_distinguish_coverage_states_channels_and_namesakes
+demo::tests::compact_link_state_precedes_long_names_in_both_languages
 favorites::tests::invalid_preferences_report_the_file_property_and_position_in_both_languages
 favorites::tests::external_edit_preserves_both_the_file_and_unkeyed_discovery
 favorites::tests::first_save_and_removal_keep_the_same_application_on_disk
 i18n::tests::language_priority_plurals_and_levels
+model::tests::graph_projection_queries_only_current_product_openings
 recent::tests::captures_interleaved_openings_before_one_frame_even_if_closed
 recent::tests::unknown_gain_uncertain_identity_and_interruptions_break_continuity
 recent::tests::retains_only_the_newest_two_hundred_changes
 recent::tests::fast_round_trip_survives_one_frame_without_a_gain_or_another_opening
 recent::tests::missing_fields_break_only_their_own_continuity_and_state_does_not_sample
 recent::tests::retention_expires_half_a_pair_without_losing_or_duplicating_the_other_half
+recent::tests::names_order_and_negotiation_are_not_new_paths_but_port_incarnations_are
+recent::tests::incomplete_graph_and_missing_settings_break_only_their_own_comparisons
+recent::tests::never_compare_across_lost_attribution_replacement_or_removal
+recent::tests::each_quota_survives_turnover_of_the_other_two
+recent::tests::late_reservation_hides_the_destination_without_redacting_the_previous_opening
 tests::two_playbacks_removal_loss_and_reconnection
 tests::same_label_retains_distinguishing_criteria
 tests::inactive_gain_requires_a_visible_dedicated_link
 tests::filters_are_independent_and_history_never_creates_apps
 tests::independent_ceiling_survives_missing_gain_without_replacing_it
 tests::ceiling_details_retain_precision_on_both_sides_of_unity
+tests::history_retains_stereo_link_steps_between_identical_frames
 ui::cards::tests::distinct_search_results_and_unknown_inventory
 ui::cards::tests::reading_origin_is_independent_of_activity_and_preferences
 ui::cards::tests::gain_meter_distinguishes_unity_overflow_zero_and_missing
@@ -358,6 +383,7 @@ ui::history::tests::inspector_distinguishes_tiny_changes_and_never_infers_mute_o
 ui::history::tests::imported_rows_keep_typed_keys_separate_from_their_titles
 ui::history::tests::scoped_history_uses_application_ids_even_for_identical_labels
 ui::history::tests::one_reception_can_match_either_filter_then_only_the_surviving_field
+ui::history::tests::simultaneous_path_rows_have_distinct_cache_and_selection_keys
 ui::profiles::tests::typed_keys_preserve_scope_and_do_not_infer_ownership
 ui::tests::close_waits_for_save_and_stays_open_on_failure
 """.split(),
@@ -371,6 +397,13 @@ storage::tests::history_preserves_order_nullable_mute_and_forgotten
 storage::tests::history_rejects_lossy_metadata_before_replacement
 """.split(),
     "audio-pipewire": """
+graph::tests::pending_link_resolves_by_global_port_and_survives_unknown_state
+graph::tests::unplug_before_link_removal_never_retargets_old_or_pending_links
+graph::tests::controls_capture_and_non_audio_are_not_unresolved_playback_links
+graph::tests::hidden_audio_input_keeps_visible_links_and_prevents_a_false_empty_result
+graph::tests::a_non_playback_source_cannot_hide_a_contradictory_playback_port
+graph::tests::link_error_then_resource_error_preserves_the_observation_and_recovers
+graph::tests::graph_overflow_is_terminal_and_state_decoding_does_not_read_error_text
 props::tests::invalid_channel_map_discards_only_channel_levels
 props::tests::mono_zero_gain_and_mute_are_independent_of_channel_level
 props::tests::stereo_without_gain_preserves_order_even_without_positions
@@ -394,6 +427,7 @@ tests::core_error_requires_exact_diagnostic_and_retired_unanswered_subscription
 tests::offline_start_and_discovery_timeout_keep_catalog_and_reject_late_events
 tests::ready_includes_unmeasured_openings_before_removal
 tests::node_state_is_ordered_without_replacing_or_repeating_measurements
+tests::graph_facts_share_the_poll_order_without_changing_playback_or_profiles
 tests::gap_or_duplicate_opening_blocks_ready_until_reconnection
 tests::closing_two_playbacks_preserves_last_sample_and_mapping_in_reception_order
 tests::successful_scan_returning_after_reconnect_cannot_replace_profiles

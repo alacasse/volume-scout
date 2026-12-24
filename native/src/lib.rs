@@ -5,7 +5,7 @@
 //! [Session::catalog] before polling again. Callbacks enqueue evidence.
 //! Profile I/O runs on a worker.
 
-use audio_engine::{Engine, Epoch, Event, Serial, Transition};
+use audio_engine::{Connections, Engine, Epoch, Event, Serial, Transition};
 use audio_pipewire::{Connection, Message};
 use std::{
     io,
@@ -27,7 +27,7 @@ pub enum ProfileDiagnostic {
     Line(usize, ProfileProblem),
 }
 
-/// A change already applied to the catalog. Stream IDs survive removal here.
+/// A change already applied to the session. Stream IDs survive removal here.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
     Added(Serial, PlaybackId),
@@ -35,10 +35,15 @@ pub enum Change {
     Props(Serial, PlaybackId),
     State(Serial, PlaybackId),
     Removed(Serial, PlaybackId),
+    /// Read the graph event via Session::transition before polling again.
+    Graph,
     Ready,
     Gap,
     Lost,
-    Profiles { number: u64, complete: bool },
+    Profiles {
+        number: u64,
+        complete: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,6 +105,7 @@ impl State {
             Event::Props(s, _) => Change::Props(s.serial, self.live.playback_id(*s)?),
             Event::State(s, _) => Change::State(s.serial, self.live.playback_id(*s)?),
             Event::Removed(s) => Change::Removed(s.serial, removed?),
+            Event::Graph(_) => Change::Graph,
             Event::Ready => Change::Ready,
             Event::Gap => Change::Gap,
             Event::Lost => Change::Lost,
@@ -242,6 +248,12 @@ impl Session {
     /// Read alongside [Self::catalog] before polling again.
     pub fn engine(&self) -> &Engine {
         self.state.live.engine()
+    }
+
+    /// Direct links for one current playback, including graph coverage.
+    /// An empty list alone does not establish that the playback is silent.
+    pub fn connections(&self, playback: PlaybackId) -> Option<Connections> {
+        self.state.live.connections(playback)
     }
 
     /// Facts for the latest audio poll or explicit disconnect. A profile

@@ -3,6 +3,8 @@ pub mod diagnostics;
 mod readings;
 
 use crate::backend::{ConnectionStatus, StartError, Update};
+use std::collections::BTreeMap;
+use volume_scout_observer::{Connections, Port};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -66,6 +68,62 @@ impl Lang {
 }
 
 impl Lang {
+    /// Number ports locally across the pair. Equal or missing channel names
+    /// must not hide a different endpoint or reveal backend identifiers.
+    pub fn history_links(self, before: &Connections, after: &Connections) -> (String, String) {
+        let count = |view: &Connections| {
+            view.destinations
+                .iter()
+                .map(|d| d.links.len())
+                .sum::<usize>()
+        };
+        let (old, new) = (count(before), count(after));
+        let value = if old == new {
+            self.tr("Ports changed", "Ports modifiés").to_owned()
+        } else {
+            format!("{old} → {new}")
+        };
+        let caption = format!("{}\n{value}", self.tr("Links", "Liaisons"));
+        let views = [
+            (self.tr("Before", "Avant"), before),
+            (self.tr("After", "Après"), after),
+        ];
+        let mut lines = Vec::new();
+        for (when, view) in views {
+            lines.push(format!("{when} · {}", self.connections(Some(view))));
+        }
+        let mut ports = BTreeMap::new();
+        let mut port = |p: &Port| {
+            let next = ports.len() + 1;
+            let number = ports.entry(p.id).or_insert(next);
+            let channel = p
+                .channel
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .replace(char::is_control, " ");
+            if channel.is_empty() {
+                format!("Port {number}")
+            } else {
+                format!("{channel} [{number}]")
+            }
+        };
+        for (when, view) in views {
+            for destination in &view.destinations {
+                lines.push(format!("{when} · {}", self.destination(destination)));
+                for link in &destination.links {
+                    lines.push(format!(
+                        "  {} → {}  ·  {}",
+                        port(&link.output),
+                        port(&link.input),
+                        self.link_state(link.state)
+                    ));
+                }
+            }
+        }
+        (caption, lines.join("\n"))
+    }
+
     pub fn saving(self) -> &'static str {
         self.tr("Saving favorites…", "Enregistrement des favoris…")
     }

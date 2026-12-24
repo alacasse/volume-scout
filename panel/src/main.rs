@@ -56,8 +56,8 @@ fn main() -> glib::ExitCode {
     let lang = Lang::current();
     let mode = Mode::parse(std::env::args_os().skip(1));
     let usage = lang.tr(
-        "Usage: volume-scout-panel [--demo]\n  --demo  Use fictional data and keep favorites in memory.\n          Ctrl+G changes the gain. Ctrl+P toggles the mixing ceiling between 10× and 0.5×.\n          Ctrl+O disconnects or reconnects.",
-        "Utilisation : volume-scout-panel [--demo]\n  --demo  Utiliser des données fictives et garder les favoris en mémoire.\n          Ctrl+G change le gain. Ctrl+P fait alterner le plafond de mixage entre 10× et 0,5×.\n          Ctrl+O coupe ou rétablit la connexion.",
+        "Usage: volume-scout-panel [--demo]\n  --demo  Use fictional data and keep favorites in memory.\n          Ctrl+G changes the gain. Ctrl+P toggles the mixing ceiling between 10× and 0.5×.\n          Ctrl+L changes the first Chromium playback’s links.\n          Speakers → headphones → no visible links → speakers.\n          Ctrl+O disconnects or reconnects.",
+        "Utilisation : volume-scout-panel [--demo]\n  --demo  Utiliser des données fictives et garder les favoris en mémoire.\n          Ctrl+G change le gain. Ctrl+P fait alterner le plafond de mixage entre 10× et 0,5×.\n          Ctrl+L change les liaisons de la première lecture de Chromium.\n          Haut-parleurs → casque → aucune liaison visible → haut-parleurs.\n          Ctrl+O coupe ou rétablit la connexion.",
     );
     let Some(mode) = mode else {
         eprintln!("{usage}");

@@ -1,13 +1,19 @@
 //! Track ordered playback events without opening an audio connection.
 
+mod graph;
+pub use graph::{
+    Connection, Connections, Coverage, Destination, Direction, Endpoint, GraphEvent, GraphId, Link,
+    LinkState, Node, NodeKind, Port,
+};
+
 use std::collections::{HashMap, hash_map::Entry};
 
 /// Monotonically increasing connection number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Epoch(pub u64);
 
 /// Backend object serial, scoped to one connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Serial(pub u64);
 
 /// A backend stream address. Each opening gets a separate playback ID.
@@ -88,6 +94,8 @@ pub enum NodeState {
 /// Ordered input to the playback engine.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// A direct graph observation independent of playback visibility.
+    Graph(GraphEvent),
     /// Open a stream, possibly before its properties are known.
     Added(StreamId),
     /// Supply or revise the application's evidence.
@@ -259,6 +267,7 @@ pub struct Engine {
     received: u64,
     ids: Sequence,
     open: Vec<Opening>,
+    graph: graph::Graph,
 }
 
 impl Engine {
@@ -270,6 +279,7 @@ impl Engine {
             received: 0,
             ids: Sequence::default(),
             open: Vec::new(),
+            graph: graph::Graph::default(),
         }
     }
 
@@ -298,6 +308,16 @@ impl Engine {
         self.open.iter().find(|o| o.stream == stream)
     }
 
+    /// Visible direct links for the current opening. Only ready coverage
+    /// can confirm that there are no visible links. None means a retired or
+    /// unknown opening. Playback inventory readiness is independent.
+    pub fn connections(&self, id: OpeningId) -> Option<Connections> {
+        self.open
+            .iter()
+            .any(|o| o.id == id)
+            .then(|| self.graph.connections(id))
+    }
+
     /// Revoke all handles and begin discovery only for a newer connection.
     /// This changes the epoch without consuming an event number.
     pub fn reconnect(&mut self, epoch: Epoch) -> bool {
@@ -305,6 +325,7 @@ impl Engine {
             return false;
         }
         self.open.clear();
+        self.graph = graph::Graph::default();
         self.epoch = epoch;
         self.inventory = Inventory::Discovering;
         true
@@ -318,6 +339,10 @@ impl Engine {
         }
         let received = self.received.checked_add(1)?;
         let (opening, event) = match event {
+            Event::Graph(event) => {
+                let accepted = self.graph.apply(epoch, &self.open, event)?;
+                (None, Event::Graph(accepted))
+            }
             Event::Added(stream) => {
                 if stream.epoch != epoch {
                     return None;
@@ -348,7 +373,9 @@ impl Engine {
             }
             Event::Removed(stream) => {
                 let index = self.open.iter().position(|o| o.stream == *stream)?;
-                (Some(self.open.remove(index).id), event.clone())
+                let id = self.open.remove(index).id;
+                self.graph.close(id);
+                (Some(id), event.clone())
             }
             Event::Ready => {
                 self.inventory = Inventory::Ready;
@@ -365,6 +392,7 @@ impl Engine {
         };
         if matches!(event, Event::Gap | Event::Lost) {
             self.open.clear();
+            self.graph.lose();
             self.inventory = Inventory::Lost;
         }
         self.received = received;

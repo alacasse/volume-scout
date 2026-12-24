@@ -1,8 +1,118 @@
 use super::Lang;
 use crate::model::{App, Snapshot};
 use volume_scout_core::{Inheritance, Playback, ProfileStatus, SavedProfile};
+use volume_scout_observer::{Connections, Coverage, Destination, LinkState, NodeKind};
 
 impl Lang {
+    pub(super) fn link_state(self, state: LinkState) -> &'static str {
+        match state {
+            LinkState::Unknown => self.tr("State unknown", "État inconnu"),
+            LinkState::Error => self.tr("Error", "Erreur"),
+            LinkState::Unlinked => self.tr("Unlinked", "Déliée"),
+            LinkState::Init => self.tr("Initializing", "Initialisation"),
+            LinkState::Negotiating => self.tr("Negotiating", "Négociation"),
+            LinkState::Allocating => self.tr("Allocating", "Allocation"),
+            LinkState::Paused => self.tr("Paused", "En pause"),
+            LinkState::Active => self.tr("Active", "Active"),
+        }
+    }
+
+    pub(super) fn destination(self, destination: &Destination) -> String {
+        let kind = match destination.node.kind {
+            NodeKind::Sink => self.tr("Logical output", "Sortie logique"),
+            NodeKind::Intermediate => self.tr("Intermediate", "Intermédiaire"),
+            NodeKind::Playback => self.tr("Playback node", "Nœud de lecture"),
+            NodeKind::Unknown => self.tr("Unknown type", "Type inconnu"),
+        };
+        let name = destination
+            .node
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(self.tr("Unnamed", "Sans nom"));
+        format!("{kind} · {}", name.replace(char::is_control, " "))
+    }
+
+    /// Direct links only. Coverage describes the graph, never audibility.
+    pub fn connections(self, value: Option<&Connections>) -> String {
+        let Some(value) = value else {
+            return self.tr("Links unknown", "Liaisons inconnues").into();
+        };
+        let mut parts = Vec::new();
+        match value.coverage {
+            Coverage::Lost => return self.tr("Links unknown", "Liaisons inconnues").into(),
+            Coverage::Discovering => {
+                parts.push(self.tr("Finding links…", "Recherche des liaisons…").into())
+            }
+            Coverage::Partial => parts.push(self.tr("Partial view", "Vue partielle").into()),
+            Coverage::Ready if value.destinations.is_empty() => {
+                return self.tr("No visible links", "Aucune liaison visible").into();
+            }
+            Coverage::Ready => {}
+        }
+        // Keep the state visible even when the first name is ellipsized.
+        let mut states = value
+            .destinations
+            .iter()
+            .flat_map(|dest| dest.links.iter().map(|link| link.state));
+        if let Some(state) = states.next() {
+            if states.any(|other| other != state) {
+                parts.push(self.tr("Mixed states", "États différents").into());
+            } else if state != LinkState::Active {
+                parts.push(self.link_state(state).into());
+            }
+        }
+        if value.destinations.len() > 1 {
+            parts.push(format!("{} destinations", value.destinations.len()));
+        }
+        parts.extend(value.destinations.iter().map(|dest| self.destination(dest)));
+        parts.join(" · ")
+    }
+
+    pub fn connection_details(self, number: u64, value: Option<&Connections>) -> String {
+        let mut lines = vec![format!(
+            "{} #{number} · {}",
+            self.tr("Playback", "Lecture"),
+            self.tr("Direct links", "Liaisons directes")
+        )];
+        let Some(value) =
+            value.filter(|v| v.coverage != Coverage::Lost && !v.destinations.is_empty())
+        else {
+            lines.push(self.connections(value));
+            return lines.join("\n");
+        };
+        if value.coverage != Coverage::Ready {
+            lines.push(self.tr("Incomplete view", "Vue incomplète").into());
+        }
+        let channel = |label: &Option<String>| {
+            label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("?")
+                .replace(char::is_control, " ")
+        };
+        for (i, dest) in value.destinations.iter().enumerate() {
+            // List each incarnation, even when two labels are identical.
+            let title = self.destination(dest);
+            lines.push(if value.destinations.len() > 1 {
+                format!("{}. {title}", i + 1)
+            } else {
+                title
+            });
+            for link in &dest.links {
+                lines.push(format!(
+                    "  {} → {}   ·   {}",
+                    channel(&link.output.channel),
+                    channel(&link.input.channel),
+                    self.link_state(link.state)
+                ));
+            }
+        }
+        lines.join("\n")
+    }
+
     fn mute(self, mute: Option<bool>) -> &'static str {
         match mute {
             Some(true) => self.tr("Muted", "Sourdine activée"),

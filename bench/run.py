@@ -12,6 +12,7 @@ PYTHON = "/usr/bin/python3"
 SERVER = "/run/server"
 RELAY = "/run/relay"
 REMOTE = "scout-test"
+LINK_CASES = ("disconnect-first", "connect-first")
 
 
 def readonly(source, target=None):
@@ -89,16 +90,16 @@ def main():
     mode.add_argument("binary", type=Path, nargs="?")
     mode.add_argument("--self-test", action="store_true", help="exercise the driver alone")
     mode.add_argument("--wireplumber", action="store_true", help="check private persistence alone")
-    parser.add_argument("--case", choices=("C1", "B0", "R1"),
-                        help="run one subscription check with the supplied client")
+    parser.add_argument("--case", choices=("C1", "B0", "R1", *LINK_CASES),
+                        help="run one subscription or direct-link check")
     options = parser.parse_args()
-    if options.case and not options.binary:
+    if options.case and not options.binary and not (options.self_test and options.case in LINK_CASES):
         parser.error("--case requires a client executable")
     system_tree("/usr/lib64")
     cmd = sandbox(SERVER)
     for name in ["bwrap", "pipewire", "pw-cat", "pw-cli", "pw-dump", "python3"]:
         cmd.extend(readonly("/usr/bin/" + name))
-    for name in ["run.py", "scenario.py", "relay.py", "trace.py"]:
+    for name in ["run.py", "scenario.py", "relay.py", "trace.py", "links.py"]:
         cmd.extend(readonly(HERE / name, "/bench/" + name))
     if options.wireplumber:
         system_tree("/usr/share/wireplumber/scripts")

@@ -7,7 +7,8 @@ import sys
 import time
 import tomllib
 
-from run import RELAY, SERVER, REMOTE, check_inside, check_client, client_command
+import links
+from run import LINK_CASES, RELAY, SERVER, REMOTE, check_inside, check_client, client_command
 from relay import Relay, check_gate, check_rights
 from trace import Trace, check_rejections, failure_reason, require
 
@@ -15,12 +16,13 @@ APP = "org.example.ScoutGame"
 
 DAEMON = """
 context.properties = { core.daemon = true core.name = scout-test }
-context.spa-libs = { support.* = support/libspa-support }
+context.spa-libs = { support.* = support/libspa-support %s }
 context.modules = [
     { name = libpipewire-module-protocol-native }
     { name = libpipewire-module-access }
     { name = libpipewire-module-client-node }
     { name = libpipewire-module-metadata }
+    %s
 ]
 """
 
@@ -65,8 +67,9 @@ def stop(process):
             stream.close()
 
 
-def start(stack):
-    Path("daemon.conf").write_text(DAEMON)
+def start(stack, *, direct=False):
+    extra = (links.AUDIO_LIBS, links.MODULES) if direct else ("", "")
+    Path("daemon.conf").write_text(DAEMON % extra)
     daemon = subprocess.Popen(["pipewire", "-c", "/tmp/daemon.conf"])
     stack.callback(stop, daemon)
     deadline = time.monotonic() + 5
@@ -154,12 +157,51 @@ def probe(expected):
     relay.close()
 
 
-def connect(stack, relay, history, requested):
-    proc = subprocess.Popen([*client_command("/scout-bench"), CONFIG, HISTORY, PROFILES],
+def connect(stack, relay, history, requested, *, direct=False):
+    args = ["--links"] if direct else []
+    proc = subprocess.Popen([*client_command("/scout-bench"), CONFIG, HISTORY, PROFILES, *args],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     stack.callback(stop, proc)
     relay.accept()
-    return Trace(proc, history, requested)
+    checker = links.LinkTrace if direct else Trace
+    return checker(proc, history, requested)
+
+
+def direct_links(stack, case, self_test):
+    history, requested = fixtures()
+    start(stack, direct=True)
+    with open("/dev/zero", "rb") as silence:
+        for name in ("A", "B"):
+            player = subprocess.Popen([
+                "pw-cat", "-p", "--channels", "2", "--channel-map", "FL,FR", "--raw",
+                "--target", "0", "-P", f"{{ application.id = {APP} application.name = ScoutGame "
+                f"node.name = {name} adapter.auto-port-config = {{ mode = dsp position = preserve }} }}",
+                "-",
+            ], stdin=silence)
+            stack.callback(stop, player)
+    steps = links.move(APP, case)
+    initial = next(steps)
+    if not self_test:
+        relay = Relay()
+        trace = connect(stack, relay, history, requested, direct=True)
+        trace.initial(initial)
+        relay.verify()
+        initial.confirm(APP)
+    previous = initial
+    for current in steps:
+        if self_test and "headphones" not in current.nodes:
+            links.check_rejections(previous, current)
+        if not self_test:
+            trace.barrier(current)
+            current.confirm(APP)
+        previous = current
+    if self_test:
+        print(f"{case} driver passed. Product not exercised.")
+        return
+    trace.finish_links()
+    relay.close()
+    previous.confirm(APP)
+    print(f"{case} passed.")
 
 
 def scenario(stack, self_test):
@@ -357,6 +399,8 @@ if __name__ == "__main__":
     with ExitStack() as stack:
         if sys.argv[7:] == ["--wireplumber"]:
             persistence(stack)
+        elif sys.argv[-1] in LINK_CASES:
+            direct_links(stack, sys.argv[-1], "--self-test" in sys.argv)
         elif sys.argv[7:] in (["C1"], ["B0"], ["R1"]):
             case = sys.argv[7]
             relay = None

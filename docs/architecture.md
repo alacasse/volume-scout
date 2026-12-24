@@ -48,6 +48,43 @@ The catalog projects the ceiling alongside the original playback
 readings. A client interested in the other controls can read the
 engine's ordered transitions without a catalog or GTK.
 
+## Direct playback connections
+
+Use `Engine::connections(opening_id)` to inspect the [visible graph](../audio-engine/src/graph.rs)
+at the current reception. Use `LivePlaybacks::connections(playback_id)` or
+`Session::connections(playback_id)` for the product view, which excludes
+technical players. A missing opening is not an empty list of destinations.
+
+Each link joins an output port to an input port. Two stereo links to
+the same node give one destination with two links. Links to speakers and
+headphones give two destinations, even if both nodes have the same label.
+A sink is a logical output. If the next node is a filter, the direct
+connection ends there. Neither the default output nor a requested target
+establishes a link. Even an active link does not prove audible output.
+
+The adapter resolves registry addresses to object incarnations. A
+`GraphId` combines the connection epoch, object serial and generation.
+Removing an endpoint invalidates the corresponding connections. Reusing
+an address does not reconnect an old link. A disappearance can reflect
+lost visibility rather than unplugging a device.
+
+Graph events use the same reception sequence as playback measurements.
+A single `Change::Graph` can affect several playbacks. Read the transition
+and the new connections before polling again. A link can be visible
+before its state is known. The order describes callbacks, not an atomic
+move or a complete record of internal state changes.
+
+Graph coverage is separate from playback inventory. Only `Coverage::Ready`
+with no destinations confirms that no direct link is visible for this
+opening. During discovery or partial observation, known links remain
+useful but may not be exhaustive. A graph-only gap invalidates the graph
+until reconnection, not the playback readings. A connection loss invalidates
+both. The engine bounds the graph separately from the 256 openings:
+16,384 current objects and 262,144 distinct object serials per epoch.
+Exceeding either limit causes a graph-only gap.
+The [isolated link scenarios](testing.md#direct-playback-links)
+exercise both orders of adding and removing connections.
+
 ## Which gain?
 
 Consider a game and its launcher grouped under one application. They share
@@ -319,10 +356,10 @@ the catalog links the profile to one of its identities. Current file
 scans cannot prove that link.
 
 **History** separates imported records from changes on attributed
-playbacks in this window. The panel retains the latest 200 gain changes
-and the latest 200 ceiling changes. A single reception changing both
-appears once. When one change expires, the other stays visible.
-Use the **Changes** menu to filter by setting. Select a row to inspect
+playbacks in this window. The panel retains the latest 200 changes in
+each category: gain, mixing ceiling and direct links. A reception changing
+both gain and ceiling appears once. When one change expires, the other
+stays visible. Use the **Changes** menu to filter by type. Select a row to inspect
 it. For example,
 `0.5 → 0.125` tells you which playback changed, not who changed it or
 which value is right. Closing the panel discards these changes. It
@@ -358,13 +395,22 @@ worker. Connected scans use the session's asynchronous reader. Both update
 `Session::profile_diagnostic()` alongside the accepted scan. An expired
 reply after reconnection changes neither the data nor the diagnostic.
 
-All events reach the catalog in order. The worker tracks
+The engine processes audio events in order. Graph observations do not
+replace catalog measurements. The worker tracks
 [changes](../panel/src/recent.rs) before updating GTK. It compares
 known gains and ceilings independently for the same opening and
 attributed identity in a complete inventory. A missing field breaks
 continuity for that field only. Lost attribution or disconnection
 breaks both comparisons. The first known value after a break establishes
 a new baseline, not a change.
+
+Path comparisons use port and node incarnations, not names or link
+negotiation states. They require continuous attribution and ready graph
+coverage. Losing only graph coverage does not interrupt gain or ceiling
+comparisons. Removing the old links first can leave no visible link;
+adding the new ones first can leave two destinations. Preserve the
+observed steps rather than inferring a single move. A reception and
+opening together identify one change in the inspector.
 
 The worker publishes the latest
 [owned snapshot](../panel/src/model.rs) and typed diagnostics in one slot.

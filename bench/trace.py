@@ -1,5 +1,6 @@
 """Validate every line against the independent graph and file observations."""
 
+from contextlib import contextmanager, redirect_stdout
 import json
 import os
 import select
@@ -43,6 +44,9 @@ def number(value, expected):
 
 
 class Trace:
+    stream_events = STREAM_EVENTS
+    discovery = {"added", "identified", "props"}
+
     def __init__(self, process, history, requested):
         self.process = process
         self.history = history
@@ -154,7 +158,7 @@ class Trace:
             cause, key, pid = row["event"], row["serial"], row["id"]
             require(type(row["epoch"]) is int and row["epoch"] == epoch,
                     f"expected epoch {epoch}: {row}")
-            if cause in STREAM_EVENTS:
+            if cause in self.stream_events:
                 require(type(key) is int and opaque(pid), f"missing stream IDs: {row}")
                 if cause == "added" and (initial or event == "added"):
                     require(key in graph and key not in self.ids and pid not in self.ids.values(),
@@ -163,7 +167,7 @@ class Trace:
                 require(self.ids.get(key) == pid, f"changed stream ID: {row}")
             else:
                 require(key is None and pid is None, f"unexpected stream IDs: {row}")
-            if initial and cause in {"added", "identified", "props"}:
+            if initial and cause in self.discovery:
                 if cause == "identified":
                     identified.add(key)
                 if cause == "props":
@@ -183,23 +187,35 @@ class Trace:
             print(f"trace {self.seq} epoch {epoch} {event} serial={serial} id={pid} "
                   f"activity={row['activity']} open={row['open']} last={row['last']} "
                   f"profile={profile}", flush=True)
-            return
+            return row
 
     def finish(self, graph, profile, epoch=2):
         self.command("quit")
         self.expect("end", graph, profile, epoch=epoch)
+        self.check_exit()
+
+    def check_exit(self):
         self.process.stdin.close()
         require(self.process.wait(timeout=5) == 0, "observer exited unsuccessfully")
         require(not self.buffer and not self.process.stdout.read(1), "data after end")
 
 
-def check_rejections():
-    """Exercise framing and identity checks without a product executable."""
+@contextmanager
+def synthetic(records, code=0, checker=Trace):
     import io
-    from contextlib import contextmanager, redirect_stdout
     from tempfile import TemporaryFile
     from types import SimpleNamespace
 
+    with TemporaryFile() as stream, redirect_stdout(io.StringIO()):
+        for row in records:
+            stream.write(json.dumps(row).encode() + b"\n")
+        stream.seek(0)
+        process = SimpleNamespace(stdout=stream, stdin=io.BytesIO(), wait=lambda timeout: code)
+        yield checker(process, 0.4, 0.8)
+
+
+def check_rejections():
+    """Exercise framing and identity checks without a product executable."""
     levels = {10: (0.5, False, [0.625]), 20: (0.75, True, [0.25, 0.875])}
     a, b = [dict(id=str(key), member="game", gain=gain, mute=mute, channels=channels)
             for key, (gain, mute, channels) in levels.items()]
@@ -218,15 +234,6 @@ def check_rejections():
     lost = dict(ready, seq=10, event="lost", activity="unknown", open=None)
     again = dict(ready, seq=11, epoch=2, activity="inactive", open=[])
     end = dict(again, seq=12, event="end")
-
-    @contextmanager
-    def synthetic(records, code=0):
-        with TemporaryFile() as stream, redirect_stdout(io.StringIO()):
-            for row in records:
-                stream.write(json.dumps(row).encode() + b"\n")
-            stream.seek(0)
-            process = SimpleNamespace(stdout=stream, stdin=io.BytesIO(), wait=lambda timeout: code)
-            yield Trace(process, 0.4, 0.8)
 
     def replay(final, tail, code=0):
         with synthetic([*rows, final, removed_a, removed_b, lost, again, *tail], code) as trace:

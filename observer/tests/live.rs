@@ -687,3 +687,129 @@ fn delayed_attribution_preserves_both_readings_without_combining_their_fields() 
         (other_id, Some(0.0), None)
     );
 }
+
+#[test]
+fn graph_projection_excludes_reserved_players_and_does_not_republish_playbacks() {
+    use volume_scout_observer::{
+        Coverage, Direction, Endpoint, GraphEvent as G, GraphId, Link, LinkState, Node, NodeKind,
+        Port,
+    };
+    let mut catalog = skyrim();
+    let member = game(&catalog).identities[0].id;
+    let mut live = LivePlaybacks::new(&mut catalog, FIRST);
+    let (a, b) = (stream(1), stream(2));
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            Event::Added(a),
+            Event::Added(b),
+            Event::Ready,
+            identify(a, Some(GAME)),
+            mixing(a, Some(0.5), Some(10.0)),
+        ],
+    );
+    let player = live.playback_id(a).unwrap();
+    let technical = live.playback_id(b).unwrap();
+    let raw = live.engine().opening(b).unwrap().id;
+    let id = |serial| GraphId {
+        epoch: FIRST,
+        serial: Serial(serial),
+        generation: 1,
+    };
+    let node = |stream: StreamId| {
+        G::Node(Node {
+            id: id(stream.serial.0),
+            stream: Some(stream),
+            kind: NodeKind::Playback,
+            name: None,
+        })
+    };
+    let port = |n, parent, direction| {
+        G::Port(Port {
+            id: id(n),
+            node: id(parent),
+            direction,
+            channel: None,
+        })
+    };
+    let link = |n, source, output, target, input| {
+        G::Link(Link {
+            id: id(n),
+            output: Endpoint {
+                node: id(source),
+                port: id(output),
+            },
+            input: Endpoint {
+                node: id(target),
+                port: id(input),
+            },
+        })
+    };
+    let history = catalog.history().to_vec();
+    let preferences = catalog.export_preferences().unwrap();
+    let sample = catalog.playback(player).unwrap().clone();
+    for event in [
+        node(a),
+        node(b),
+        port(10, 1, Direction::Output),
+        port(20, 2, Direction::Input),
+        port(21, 2, Direction::Output),
+        port(30, 3, Direction::Input),
+        G::Node(Node {
+            id: id(3),
+            kind: NodeKind::Sink,
+            name: Some("Speaker".into()),
+            stream: None,
+        }),
+        link(101, 1, 10, 2, 20),
+        link(102, 2, 21, 3, 30),
+        link(103, 1, 10, 3, 30),
+        G::Ready,
+    ] {
+        let input = audio_engine::Event::Graph(event);
+        let transition = live
+            .apply(&mut catalog, FIRST, &Event::from(input.clone()))
+            .unwrap();
+        assert_eq!(transition.event, input);
+        assert_eq!(transition.opening, None);
+    }
+    assert_eq!(live.connections(player).unwrap().destinations.len(), 2);
+    assert_eq!(live.connections(technical).unwrap().destinations.len(), 1);
+    let internal = Identity::new(None, Some("Player"), None, None).reserved_player();
+    live.audio_event(&mut catalog, FIRST, &Event::Identified(b, internal));
+    assert_eq!(live.connections(technical), None);
+    assert_eq!(
+        live.engine().connections(raw).unwrap().destinations.len(),
+        1
+    );
+    let filtered = live.connections(player).unwrap();
+    assert_eq!(filtered.coverage, Coverage::Partial);
+    assert_eq!(filtered.destinations.len(), 1);
+    assert_eq!(filtered.destinations[0].node.id, id(3));
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            Event::Graph(G::Removed(id(101))),
+            Event::Graph(G::State(id(103), LinkState::Active)),
+        ],
+    );
+    let visible = live.connections(player).unwrap();
+    assert_eq!(visible.coverage, Coverage::Ready);
+    assert_eq!(visible.destinations[0].links[0].state, LinkState::Active);
+    assert_eq!(catalog.playback(player), Some(&sample));
+    assert_eq!(catalog.last_live(member), Some(&sample));
+    assert_eq!(catalog.last_ceiling(member), Some((player, 10.0)));
+    assert_eq!(catalog.history(), history);
+    assert_eq!(catalog.export_preferences().unwrap(), preferences);
+    // Clear the product projection independently. A graph event must not
+    // reconstruct it, even when the engine still sees this opening.
+    catalog.replace_playbacks(None).unwrap();
+    live.audio_event(&mut catalog, FIRST, &Event::Graph(G::Gap));
+    assert_eq!(game(&catalog).activity, Activity::Unknown);
+    assert!(!live.disconnected());
+    assert_eq!(live.connections(player).unwrap().coverage, Coverage::Lost);
+    live.audio_event(&mut catalog, FIRST, &Event::Removed(a));
+    assert_eq!(live.connections(player), None);
+}

@@ -8,9 +8,12 @@ for the next opening.
 Volume Scout shows each application's open playbacks in a standalone
 GTK 4 panel. Compare gains, mixing ceilings and mute states on each card.
 A ceiling can change while the gain and both channel settings stay at 1.
-Expand the details to see channels and the last readings for each identity.
-Open **History** to inspect recent gain and ceiling changes. The panel observes audio without changing
-it. The star saves a favorite in [preferences](docs/configuration.md).
+Each playback also shows its [direct connections](docs/architecture.md#direct-playback-connections).
+Two playbacks from the same application can use different outputs.
+Expand the details to see channels, link states and the last readings for
+each identity. Open **History** to inspect recent gain, ceiling and path
+changes. The panel observes audio without changing it. The star saves a
+favorite in [preferences](docs/configuration.md).
 There are no gain controls or protection management in this version.
 
 With the [panel prerequisites](docs/testing.md#prerequisites), build from
@@ -29,7 +32,9 @@ panel/target/debug/volume-scout-panel --demo
 
 In the demo, press **Ctrl+G** to change a playback's gain,
 **Ctrl+P** to change only its mixing ceiling or **Ctrl+O**
-to simulate losing and regaining the connection. Favorites stay in
+to simulate losing and regaining the connection. Press **Ctrl+L** in
+successive steps to move one Chromium playback to headphones, remove
+that output and link the playback to speakers again. Favorites stay in
 memory. The demo does not open the PipeWire socket or load your profiles,
 preferences or history.
 
@@ -40,7 +45,7 @@ for filters, file locations and connection behavior.
 
 | Package | Use it to |
 | --- | --- |
-| [`audio-engine`](audio-engine/src/lib.rs) | Track openings, node states, ordered measurements and inventory loss without I/O or product dependencies. |
+| [`audio-engine`](audio-engine/src/lib.rs) | Track openings, direct links, node states, ordered measurements and inventory loss without I/O or product dependencies. |
 | [`audio-pipewire`](audio-pipewire/src/lib.rs) | Supply playback events from a connected PipeWire socket without loading Volume Scout. |
 | [`volume-scout-panel`](panel/src/main.rs) | Inspect live readings, saved profiles, history and choices. Save favorites. |
 | [`volume-scout-core`](core/src/lib.rs) | Recognize applications, group identities and track playbacks, favorites and requested gains in memory. |

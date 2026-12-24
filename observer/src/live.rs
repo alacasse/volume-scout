@@ -1,6 +1,6 @@
 //! Project a single ordered audio source into the catalog.
 use crate::{Epoch, Event, Identity, Levels, PlaybackObservation, StreamId};
-use audio_engine::{Engine, Inventory, Opening, OpeningId, Transition};
+use audio_engine::{Connections, Coverage, Engine, Inventory, Opening, OpeningId, Transition};
 use std::collections::HashMap;
 use volume_scout_core::{Catalog, IdentityId, Playback, PlaybackId};
 
@@ -128,6 +128,26 @@ impl LivePlaybacks {
         &self.engine
     }
 
+    /// Direct connections for a visible product opening, even before
+    /// attribution. Technical players are hidden from this view.
+    pub fn connections(&self, id: PlaybackId) -> Option<Connections> {
+        let opening = self
+            .engine
+            .openings()
+            .iter()
+            .find(|o| o.id.number() == id.0)?;
+        self.playback_id(opening.stream)?;
+        let mut view = self.engine.connections(opening.id)?;
+        view.destinations.retain(|d| {
+            let visible = d.node.stream.is_none_or(|s| self.playback_id(s).is_some());
+            if !visible && view.coverage == Coverage::Ready {
+                view.coverage = Coverage::Partial;
+            }
+            visible
+        });
+        Some(view)
+    }
+
     /// Look up a product opening even during discovery. Capture this before removal.
     pub fn playback_id(&self, stream: StreamId) -> Option<PlaybackId> {
         let id = self.engine.opening(stream)?.id;
@@ -180,8 +200,11 @@ impl LivePlaybacks {
         event: &Event,
     ) -> Option<Transition> {
         let transition = self.engine.apply(epoch, &event.raw())?;
-        // State is observable in the engine but changes no catalog field.
-        if matches!(transition.event, audio_engine::Event::State(..)) {
+        // Graph and state events change no catalog field.
+        if matches!(
+            transition.event,
+            audio_engine::Event::State(..) | audio_engine::Event::Graph(_)
+        ) {
             return Some(transition);
         }
         if let Some(id) = transition.opening {

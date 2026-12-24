@@ -82,7 +82,11 @@ Discovery alone leaves activity unchanged.
 ## Supply observations
 
 Prefer the [ordered tracker](docs/architecture.md#ordered-playback-events)
-for event sequences. For a single reading, use
+for event sequences. For direct connections, follow the
+[graph contract](docs/architecture.md#direct-playback-connections).
+Send graph facts through the same ordered tracker. Never use a global
+port address as a persistent identifier or treat an incomplete graph
+as an empty one. For a single reading, use
 `PlaybackObservation::new(id, identity.as_ref(), &levels)`. Its
 `properties` contain raw evidence for discovery with
 `PlaybackObservation::APP_ID_SCOPE`. The playback starts unattributed.

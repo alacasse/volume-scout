@@ -15,7 +15,10 @@ use volume_scout_core::{
     SavedProfile,
 };
 use volume_scout_native::Change;
-use volume_scout_observer::{Epoch, Event, Identity, Levels, LivePlaybacks, Serial, StreamId};
+use volume_scout_observer::{
+    Direction, Endpoint, Epoch, Event, GraphEvent, GraphId, Identity, Levels, Link, LinkState,
+    LivePlaybacks, Node, NodeKind, Port, Serial, StreamId,
+};
 
 const CHROMIUM: &str = "org.chromium.Chromium";
 const FIREFOX: &str = "org.mozilla.firefox";
@@ -25,8 +28,8 @@ const GAINS: [Option<f64>; 4] = [Some(0.5), Some(0.125), Some(0.), None];
 
 pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<RefCell<Demo>>) {
     let banner = adw::Banner::new(lang.tr(
-        "Demo · Fictional data    Ctrl+G\u{a0}Gain    Ctrl+P\u{a0}Ceiling    Ctrl+O\u{a0}Connection",
-        "Démo · Données fictives    Ctrl+G\u{a0}Gain    Ctrl+P\u{a0}Plafond    Ctrl+O\u{a0}Connexion",
+        "Demo · Fictional data   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Ceiling   Ctrl+L\u{a0}Links   Ctrl+O\u{a0}Connection",
+        "Démo · Données fictives   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Plafond   Ctrl+L\u{a0}Liaisons   Ctrl+O\u{a0}Connexion",
     ));
     banner.set_revealed(true);
     panel.root.add_top_bar(&banner);
@@ -40,6 +43,7 @@ pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<Ref
         match key.to_lower() {
             gdk::Key::g => state.borrow_mut().cycle_gain(),
             gdk::Key::p => state.borrow_mut().toggle_ceiling(),
+            gdk::Key::l => state.borrow_mut().cycle_links(),
             gdk::Key::o => state.borrow_mut().toggle_connection(),
             _ => return glib::Propagation::Proceed,
         }
@@ -141,7 +145,18 @@ fn profiles(refreshed: bool) -> ProfileScan {
     ])
 }
 
+/// Step in the fictional event sequence. Displayed links always come from the engine.
+#[derive(Clone, Copy)]
+enum Step {
+    Speakers,
+    Headphones,
+    Unplugged,
+}
+
 pub struct Demo {
+    lang: Lang,
+    step: Step,
+    generation: u64,
     catalog: Catalog,
     live: LivePlaybacks,
     seed: Vec<Entry>,
@@ -173,6 +188,7 @@ impl Demo {
         let firefox = configured(FIREFOX);
         let mut retired = BTreeMap::new();
         for entry in seed.iter_mut().rev() {
+            entry.path = None;
             // These opening numbers belong only to recent::demo_entries.
             // Never infer a recorded application's identity from its label.
             entry.app = match entry.opening.0 {
@@ -192,6 +208,9 @@ impl Demo {
             });
         }
         let mut demo = Self {
+            lang,
+            step: Step::Speakers,
+            generation: 1,
             catalog,
             live,
             seed,
@@ -218,8 +237,8 @@ impl Demo {
         let epoch = self.live.engine().epoch();
         let fact = self.live.apply(&mut self.catalog, epoch, &event).unwrap();
         self.dirty = true;
-        // Only mixer readings occur between Ready and Lost in this scenario.
         let change = match event {
+            Event::Graph(_) => Change::Graph,
             Event::Ready => Change::Ready,
             Event::Lost => Change::Lost,
             Event::Props(stream, _) => {
@@ -228,8 +247,12 @@ impl Demo {
             _ => return,
         };
         let offset = self.seed.first().map_or(0, |entry| entry.received);
-        self.recent
-            .observe(&change, &self.catalog, offset + fact.received);
+        self.recent.observe_with_connections(
+            &change,
+            &self.catalog,
+            offset + fact.received,
+            |id| self.live.connections(id),
+        );
     }
 
     fn measure(
@@ -291,6 +314,7 @@ impl Demo {
         ));
         self.measure(closed, Some(0.75), None, false, [1., 1.]);
         self.event(Event::Removed(closed));
+        self.initial_links();
         self.event(Event::Ready);
     }
 
@@ -336,7 +360,8 @@ impl Demo {
             return None;
         }
         let update = Update {
-            snapshot: Snapshot::from(&self.catalog),
+            snapshot: Snapshot::from(&self.catalog)
+                .with_connections(|id| self.live.connections(id)),
             recent: self.recent.entries_with_seed(&self.seed),
             status: if self.live.disconnected() {
                 ConnectionStatus::Offline
@@ -362,10 +387,154 @@ impl Demo {
     }
 }
 
+// Synthetic serials: playback streams 1–4, destinations 10–12, ports
+// starting at 100 and one distinct pair of link serials per stereo route.
+const SPEAKERS: u64 = 10;
+const HEADPHONES: u64 = 11;
+const FILTER: u64 = 12;
+const FIRST_SPEAKERS: u64 = 200;
+const SECOND_SPEAKERS: u64 = 202;
+const MUSIC_FILTER: u64 = 204;
+const FIRST_HEADPHONES: u64 = 206;
+
+fn endpoint(node: GraphId, side: u64) -> Endpoint {
+    let port = GraphId {
+        serial: Serial(100 + 2 * node.serial.0 + side),
+        ..node
+    };
+    Endpoint { node, port }
+}
+
+impl Demo {
+    fn object(&self, serial: u64) -> GraphId {
+        let generation = match serial {
+            HEADPHONES | FIRST_SPEAKERS | FIRST_HEADPHONES => self.generation,
+            _ => 1,
+        };
+        GraphId {
+            epoch: self.live.engine().epoch(),
+            serial: Serial(serial),
+            generation,
+        }
+    }
+
+    fn stereo_node(&mut self, serial: u64, kind: NodeKind, name: Option<&str>) {
+        let id = self.object(serial);
+        let stream = (kind == NodeKind::Playback).then(|| self.stream(serial));
+        self.event(Event::Graph(GraphEvent::Node(Node {
+            id,
+            kind,
+            stream,
+            name: name.map(String::from),
+        })));
+        let direction = if stream.is_some() {
+            Direction::Output
+        } else {
+            Direction::Input
+        };
+        for (side, channel) in [(0, "FL"), (1, "FR")] {
+            self.event(Event::Graph(GraphEvent::Port(Port {
+                id: endpoint(id, side).port,
+                node: id,
+                direction,
+                channel: Some(channel.into()),
+            })));
+        }
+    }
+
+    fn stereo_links(&mut self, first: u64, from: u64, to: u64, state: LinkState) {
+        for side in 0..2 {
+            let id = GraphId {
+                serial: Serial(first + side),
+                ..self.object(first)
+            };
+            self.event(Event::Graph(GraphEvent::Link(Link {
+                id,
+                output: endpoint(self.object(from), side),
+                input: endpoint(self.object(to), side),
+            })));
+            self.event(Event::Graph(GraphEvent::State(id, state)));
+        }
+    }
+
+    fn unlink(&mut self, first: u64) {
+        for side in 0..2 {
+            let id = GraphId {
+                serial: Serial(first + side),
+                ..self.object(first)
+            };
+            self.event(Event::Graph(GraphEvent::Removed(id)));
+        }
+    }
+
+    fn initial_links(&mut self) {
+        self.step = Step::Speakers;
+        self.generation = 1;
+        for serial in 1..=4 {
+            self.stereo_node(serial, NodeKind::Playback, None);
+        }
+        self.stereo_node(
+            SPEAKERS,
+            NodeKind::Sink,
+            Some(self.lang.tr("Speakers", "Haut-parleurs")),
+        );
+        self.stereo_node(
+            FILTER,
+            NodeKind::Intermediate,
+            Some(self.lang.tr("Equalizer", "Égaliseur")),
+        );
+        self.stereo_links(FIRST_SPEAKERS, 1, SPEAKERS, LinkState::Active);
+        self.stereo_links(SECOND_SPEAKERS, 2, SPEAKERS, LinkState::Active);
+        self.stereo_links(MUSIC_FILTER, 3, FILTER, LinkState::Paused);
+        self.event(Event::Graph(GraphEvent::Ready));
+    }
+
+    fn cycle_links(&mut self) {
+        if self.live.disconnected() {
+            return;
+        }
+        self.step = match self.step {
+            Step::Speakers => {
+                self.stereo_node(
+                    HEADPHONES,
+                    NodeKind::Sink,
+                    Some(self.lang.tr("Headphones", "Casque")),
+                );
+                // Alternate both observed orders. History sees every transition
+                // even when the two destinations overlap for less than a frame.
+                let remove_first = self.generation.is_multiple_of(2);
+                if remove_first {
+                    self.unlink(FIRST_SPEAKERS);
+                }
+                self.stereo_links(FIRST_HEADPHONES, 1, HEADPHONES, LinkState::Active);
+                if !remove_first {
+                    self.unlink(FIRST_SPEAKERS);
+                }
+                Step::Headphones
+            }
+            Step::Headphones => {
+                self.unlink(FIRST_HEADPHONES);
+                let node = self.object(HEADPHONES);
+                for side in 0..2 {
+                    self.event(Event::Graph(GraphEvent::Removed(endpoint(node, side).port)));
+                }
+                self.event(Event::Graph(GraphEvent::Removed(node)));
+                Step::Unplugged
+            }
+            Step::Unplugged => {
+                self.generation += 1;
+                self.stereo_links(FIRST_SPEAKERS, 1, SPEAKERS, LinkState::Active);
+                Step::Speakers
+            }
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::App;
+    use volume_scout_observer::Coverage;
 
     fn chromium(frame: &Update) -> &App {
         frame
@@ -374,6 +543,157 @@ mod tests {
             .iter()
             .find(|a| a.label == "Chromium")
             .unwrap()
+    }
+
+    #[test]
+    fn one_opening_moves_in_both_orders_without_touching_mixer_readings() {
+        let mut demo = Demo::new(Lang::Fr);
+        let initial = demo.take().unwrap();
+        let open = chromium(&initial).open.as_ref().unwrap();
+        let (a, b) = (open[0].id, open[1].id);
+        let paths = &initial.snapshot.connections;
+        assert_eq!((a.0, b.0), (4, 5));
+        for id in [a, b] {
+            let dest = &paths[&id].destinations[0];
+            assert_eq!(dest.node.name.as_deref(), Some("Haut-parleurs"));
+            assert_eq!(dest.links.len(), 2);
+            assert!(
+                dest.links
+                    .iter()
+                    .all(|link| link.state == LinkState::Active)
+            );
+        }
+        let mut last = initial.recent[0].received;
+        let mut speakers = paths[&a].clone();
+        for overlap in [true, false] {
+            demo.cycle_links();
+            let moved = demo.take().unwrap();
+            let headphones = &moved.snapshot.connections[&a];
+            assert_eq!(headphones.destinations.len(), 1);
+            assert_eq!(
+                headphones.destinations[0].node.name.as_deref(),
+                Some("Casque")
+            );
+            assert_eq!(headphones.destinations[0].links.len(), 2);
+            let changes = moved
+                .recent
+                .iter()
+                .take_while(|e| e.received > last)
+                .map(|entry| entry.path.as_ref().unwrap().1.destinations.len())
+                .collect::<Vec<_>>();
+            assert!(changes.contains(&if overlap { 2 } else { 0 }));
+            assert!(!changes.contains(&if overlap { 0 } else { 2 }));
+
+            demo.cycle_links();
+            let unplugged = demo.take().unwrap();
+            let empty = &unplugged.snapshot.connections[&a];
+            assert_eq!(empty.coverage, Coverage::Ready);
+            assert!(empty.destinations.is_empty());
+            demo.cycle_links();
+            let restored = demo.take().unwrap();
+            let next = &restored.snapshot.connections[&a];
+            assert_eq!(next.destinations[0].node, speakers.destinations[0].node);
+            assert_ne!(
+                next.destinations[0].links[0].link.id,
+                speakers.destinations[0].links[0].link.id
+            );
+            speakers = next.clone();
+            last = restored.recent[0].received;
+            for frame in [&moved, &unplugged, &restored] {
+                assert_eq!(frame.snapshot.apps, initial.snapshot.apps);
+                assert_eq!(frame.snapshot.connections[&b], paths[&b]);
+                assert!(
+                    frame
+                        .recent
+                        .iter()
+                        .filter(|e| e.path.is_some())
+                        .all(|e| e.opening == a && e.gain.is_none() && e.ceiling.is_none())
+                );
+                assert_eq!(
+                    frame.recent.iter().filter(|e| e.gain.is_some()).count(),
+                    200
+                );
+            }
+        }
+        demo.toggle_connection();
+        let offline = demo.take().unwrap();
+        assert!(offline.snapshot.connections.is_empty());
+        demo.cycle_links();
+        assert!(demo.take().is_none());
+        demo.toggle_connection();
+        let back = demo.take().unwrap();
+        assert!(!back.snapshot.connections.contains_key(&a));
+        assert_eq!(back.recent, offline.recent);
+    }
+
+    #[test]
+    fn direct_links_distinguish_coverage_states_channels_and_namesakes() {
+        let lang = Lang::En;
+        let mut demo = Demo::new(lang);
+        let initial = demo.take().unwrap();
+        let paths = &initial.snapshot.connections;
+        let unknown = &initial.snapshot.unattributed.as_ref().unwrap()[0];
+        assert_eq!(lang.connections(paths.get(&unknown.id)), "No visible links");
+        assert_eq!(lang.connections(None), "Links unknown");
+        let music = demo.live.playback_id(demo.stream(3)).unwrap();
+        let summary = lang.connections(paths.get(&music));
+        assert!(summary.contains("Intermediate") && summary.contains("Paused"));
+
+        let id = chromium(&initial).open.as_ref().unwrap()[0].id;
+        let mut view = paths[&id].clone();
+        let mut second = view.destinations[0].clone();
+        second.node.id.generation += 1;
+        second.links[0].state = LinkState::Negotiating;
+        second.links[1].state = LinkState::Error;
+        second.links[1].input.channel = None;
+        view.destinations.push(second);
+        let summary = lang.connections(Some(&view));
+        assert!(summary.starts_with("Mixed states · 2 destinations"));
+        assert_eq!(summary.matches("Speakers").count(), 2);
+        let details = lang.connection_details(id.0, Some(&view));
+        assert!(details.contains("FL → FL   ·   Negotiating"));
+        assert!(details.contains("FR → ?   ·   Error"));
+        view.destinations[0].node.name = None;
+        view.destinations[1].node.name = Some("  ".into());
+        view.coverage = Coverage::Partial;
+        let french = Lang::Fr.connections(Some(&view));
+        assert!(french.contains("Vue partielle"));
+        assert_eq!(french.matches("Sans nom").count(), 2);
+        view.destinations.clear();
+        for coverage in [Coverage::Partial, Coverage::Discovering, Coverage::Lost] {
+            view.coverage = coverage;
+            assert_ne!(lang.connections(Some(&view)), "No visible links");
+        }
+    }
+
+    #[test]
+    fn compact_link_state_precedes_long_names_in_both_languages() {
+        let mut demo = Demo::new(Lang::En);
+        let initial = demo.take().unwrap();
+        let id = chromium(&initial).open.as_ref().unwrap()[0].id;
+        let mut view = initial.snapshot.connections[&id].clone();
+        view.destinations[0].node.name = Some("Long destination ".repeat(30));
+        for (state, en, fr) in [
+            (LinkState::Paused, "Paused", "En pause"),
+            (LinkState::Error, "Error", "Erreur"),
+        ] {
+            for link in &mut view.destinations[0].links {
+                link.state = state;
+            }
+            assert!(Lang::En.connections(Some(&view)).starts_with(en));
+            assert!(Lang::Fr.connections(Some(&view)).starts_with(fr));
+            view.destinations[0].links[0].state = LinkState::Active;
+            assert!(
+                Lang::En
+                    .connections(Some(&view))
+                    .starts_with("Mixed states")
+            );
+            assert!(
+                Lang::Fr
+                    .connections(Some(&view))
+                    .starts_with("États différents")
+            );
+        }
     }
 
     #[test]

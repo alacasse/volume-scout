@@ -14,6 +14,7 @@ use gtk4::{
 };
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use volume_scout_core::{ApplicationId, Playback, PlaybackId};
+use volume_scout_observer::Connections;
 
 type OpenHistory = Rc<dyn Fn(ApplicationId, String)>;
 
@@ -70,7 +71,7 @@ impl Cards {
         self.unattributed.root.set_visible(any);
         if any {
             self.unattributed
-                .readings(lang, unknown, None, &self.columns);
+                .readings(lang, unknown, None, data, &self.columns);
         }
         // IDs persist for the session. Filtering hides a card without
         // disturbing its disclosure or attaching its star to a namesake.
@@ -125,6 +126,7 @@ impl Cards {
                 lang,
                 app.open.as_deref().unwrap_or_default(),
                 Some(app),
+                data,
                 &self.columns,
             );
             show(&card.status, &lang.app_summary(app, data));
@@ -473,7 +475,14 @@ impl Card {
         }
     }
 
-    fn readings(&mut self, lang: Lang, open: &[Playback], app: Option<&App>, columns: &Columns) {
+    fn readings(
+        &mut self,
+        lang: Lang,
+        open: &[Playback],
+        app: Option<&App>,
+        data: &Snapshot,
+        columns: &Columns,
+    ) {
         if app.is_none() {
             show(&self.status, &lang.count(open.len()));
         }
@@ -494,7 +503,7 @@ impl Card {
                 self.channels.append(&row.mirror);
                 row
             });
-            row.update(lang, p, app);
+            row.update(lang, p, app, data.connections.get(&p.id));
         }
     }
 }
@@ -596,6 +605,8 @@ fn mute_state(lang: Lang, mute: Option<bool>) -> (&'static str, &'static str) {
 
 struct Reading {
     line: gtk::Box,
+    destination: Label,
+    links: Label,
     value: Label,
     ceiling: Label,
     ceiling_value: Cell<Option<f64>>,
@@ -611,14 +622,16 @@ struct Reading {
 
 impl Reading {
     fn new(id: PlaybackId, columns: &Columns) -> Self {
-        let line = gtk::Box::new(Horizontal, 6);
-        line.set_height_request(28);
+        let line = gtk::Box::new(Vertical, 0);
+        let levels = gtk::Box::new(Horizontal, 6);
+        levels.set_height_request(28);
+        line.append(&levels);
         let number = format!("#{}", id.0);
         let name = Label::new(Some(&number));
         name.set_xalign(0.);
         name.set_selectable(true);
         columns.id.add_widget(&name);
-        line.append(&name);
+        levels.append(&name);
         let gauge = DrawingArea::builder()
             .hexpand(true)
             .content_width(36)
@@ -641,14 +654,27 @@ impl Reading {
                 name.color(),
             )
         });
-        line.append(&gauge);
-        line.append(&value);
+        levels.append(&gauge);
+        levels.append(&value);
         let ceiling = Label::builder().width_chars(6).selectable(true).build();
         columns.ceiling.add_widget(&ceiling);
-        line.append(&ceiling);
+        levels.append(&ceiling);
         let mute = Image::new();
         columns.mute.add_widget(&mute);
-        line.append(&mute);
+        levels.append(&mute);
+        let path = gtk::Box::new(Horizontal, 6);
+        let arrow = Label::new(Some("→"));
+        arrow.add_css_class("dim-label");
+        columns.id.add_widget(&arrow);
+        path.append(&arrow);
+        let destination = Label::builder()
+            .xalign(0.)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        destination.add_css_class("caption");
+        path.append(&destination);
+        line.append(&path);
 
         let mirror = gtk::Box::new(Vertical, 0);
         let pair = gtk::Box::new(Horizontal, 9);
@@ -664,8 +690,15 @@ impl Reading {
         other.set_selectable(true);
         other.add_css_class("caption");
         mirror.append(&other);
+        let links = wrapping();
+        links.add_css_class("caption");
+        links.set_selectable(true);
+        links.set_margin_top(4);
+        mirror.append(&links);
         Self {
             line,
+            destination,
+            links,
             value,
             ceiling,
             ceiling_value: Cell::new(None),
@@ -680,7 +713,22 @@ impl Reading {
         }
     }
 
-    fn update(&self, lang: Lang, p: &Playback, app: Option<&App>) {
+    fn update(
+        &self,
+        lang: Lang,
+        p: &Playback,
+        app: Option<&App>,
+        connections: Option<&Connections>,
+    ) {
+        let summary = lang.connections(connections);
+        if self.destination.text() != summary {
+            show(&self.destination, &summary);
+            self.destination.set_tooltip_text(Some(&summary));
+            let description = format!("{} #{} · {summary}", lang.tr("Playback", "Lecture"), p.id.0);
+            self.destination
+                .update_property(&[Property::Label(&description)]);
+        }
+        show(&self.links, &lang.connection_details(p.id.0, connections));
         if self.gain.replace(p.gain) != p.gain || self.value.text().is_empty() {
             let text = factor_text(lang, p.gain);
             show(&self.value, &text);

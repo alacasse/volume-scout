@@ -12,6 +12,10 @@ mod profiles;
 mod startup;
 mod storage;
 
+pub use audio_engine::{
+    Connection, Connections, Coverage, Destination, Direction, Endpoint, GraphEvent, GraphId, Link,
+    LinkState, Node, NodeKind, Port,
+};
 pub use input::{Epoch, Event, Identity, Levels, NodeState, Serial, StreamId};
 pub use live::LivePlaybacks;
 pub use observation::{PlaybackIds, PlaybackObservation};
