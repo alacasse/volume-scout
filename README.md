@@ -5,13 +5,28 @@ of `0.25`. PipeWire's `Props.volume` scales the signal separately from
 channel levels and mute. WirePlumber may also remember a different gain
 for the next opening.
 
-Volume Scout is a set of Rust libraries for tracking these values by
-application. Supply files and ordered events yourself, or use the native
-backend to observe a PipeWire connection. The libraries never change
-playback. There is no desktop application or active protection rule.
+Volume Scout shows each application's open playbacks in a standalone
+GTK 4 panel. Expand a row to compare gains, mute and channels with the
+last reading for each identity. The panel observes audio without changing
+it. The star saves a favorite in [preferences](docs/configuration.md).
+There are no gain controls or protection management in this version.
+
+With the [panel prerequisites](docs/testing.md#prerequisites), build from
+the repository root.
+
+```sh
+cargo build --locked --manifest-path panel/Cargo.toml
+```
+
+The desktop executable is `panel/target/debug/volume-scout-panel` with
+Cargo's default target directory. Starting it reads the configured files
+and connects to PipeWire. Use [package checks](docs/testing.md) for
+testing without a desktop. See [using the panel](docs/architecture.md#using-the-panel)
+for filters, file locations and connection behavior.
 
 | Package | Use it to |
 | --- | --- |
+| [`volume-scout-panel`](panel/src/main.rs) | Inspect live readings, saved profiles, history and choices. Save favorites. |
 | [`volume-scout-core`](core/src/lib.rs) | Recognize applications, group identities and track playbacks, favorites and requested gains in memory. |
 | [`volume-scout-config`](config/src/lib.rs) | Load, validate and explicitly save [TOML preferences](docs/configuration.md). |
 | [`volume-scout-observer`](observer/src/lib.rs) | Read history and saved profiles and feed playback events to the catalog. |

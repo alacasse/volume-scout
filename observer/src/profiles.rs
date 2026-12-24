@@ -1,7 +1,7 @@
 //! Read-only translation of one bounded stream-properties snapshot.
 use crate::{
     Levels,
-    storage::{ENTRY_LIMIT, StateFile, Unique, key, levels},
+    storage::{ENTRY_LIMIT, KeyError, StateFile, Unique, key, levels},
 };
 use std::{collections::HashSet, io, path::Path};
 use volume_scout_core::{Catalog, ProfileKey, ProfileScan, ProfileScope, SavedProfile};
@@ -20,20 +20,22 @@ pub struct ProfileEntry {
 /// Parsed occurrences in file order, including duplicates and masked keys.
 #[derive(Debug, Default, PartialEq)]
 pub struct Scan {
-    /// All decoded occurrences, before masks or ownership resolution.
+    /// All recognized occurrences, before masks or ownership resolution.
     pub entries: Vec<ProfileEntry>,
     /// Incomplete scans are diagnostic only.
     pub incomplete: bool,
 }
 
-/// A reason the file cannot replace the last complete scan.
+/// A line diagnostic. Only warnings permit replacing the last complete scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileProblem {
     /// Malformed section header or assignment.
     InvalidLine,
     /// An output profile appeared outside the stream-properties section.
     WrongSection,
-    /// Unsupported, empty, oversized or malformed restoration key.
+    /// A valid entry with an unsupported key type was skipped.
+    UnsupportedType,
+    /// Empty, oversized or malformed restoration key.
     InvalidKey,
     /// A previous occurrence decoded to the same key.
     DuplicateKey,
@@ -45,6 +47,12 @@ pub enum ProfileProblem {
     InvalidLevels,
     /// Empty channel data or inconsistent map and level counts.
     ChannelLayout,
+}
+
+impl ProfileProblem {
+    pub fn is_warning(self) -> bool {
+        self == Self::UnsupportedType
+    }
 }
 
 /// Unfiltered diagnostics. Use the catalog for visible profiles and freshness.
@@ -101,6 +109,7 @@ fn parse_profiles(text: &str) -> ProfileReport {
     let mut entries = Vec::new();
     let mut active = true;
     let mut seen = HashSet::new();
+    let mut count = 0;
     for (index, line) in text.lines().enumerate() {
         let mut problem = |cause| problems.push((index + 1, cause));
         if line.starts_with('[') {
@@ -132,16 +141,22 @@ fn parse_profiles(text: &str) -> ProfileReport {
             .replace(r"\s", " ")
             .replace(r"\o", "[")
             .replace(r"\c", "]");
-        let Some(parsed) = key(&decoded) else {
-            problem(ProfileProblem::InvalidKey);
-            continue;
+        let parsed = match key(&decoded) {
+            Ok(key) => Some(key),
+            Err(KeyError::Unsupported) => None,
+            Err(KeyError::Invalid) => {
+                problem(ProfileProblem::InvalidKey);
+                continue;
+            }
         };
-        if !seen.insert(decoded) {
-            problem(ProfileProblem::DuplicateKey);
-        }
-        if entries.len() >= ENTRY_LIMIT {
+        count += 1;
+        if count > ENTRY_LIMIT {
             problem(ProfileProblem::TooManyEntries);
             break;
+        }
+        let duplicate = !seen.insert(decoded);
+        if duplicate {
+            problem(ProfileProblem::DuplicateKey);
         }
         let Ok(Unique(value)) = serde_json::from_str::<Unique>(data) else {
             problem(ProfileProblem::InvalidJson);
@@ -161,16 +176,20 @@ fn parse_profiles(text: &str) -> ProfileReport {
             levels.invalid = true;
             levels.channels = None;
         }
-        entries.push(ProfileEntry {
-            raw: line.into(),
-            key: parsed,
-            levels,
-        });
+        if let Some(key) = parsed {
+            entries.push(ProfileEntry {
+                raw: line.into(),
+                key,
+                levels,
+            });
+        } else if !duplicate && !levels.invalid {
+            problem(ProfileProblem::UnsupportedType);
+        }
     }
     ProfileReport {
         scan: Scan {
             entries,
-            incomplete: !problems.is_empty(),
+            incomplete: problems.iter().any(|(_, problem)| !problem.is_warning()),
         },
         problems,
     }

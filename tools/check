@@ -54,6 +54,18 @@ LIBRARIES = {
         src/startup.rs
         src/storage.rs
     """.split(),
+    "panel": """
+        Cargo.toml
+        src/backend.rs
+        src/favorites.rs
+        src/i18n.rs
+        src/i18n/diagnostics.rs
+        src/i18n/readings.rs
+        src/main.rs
+        src/model.rs
+        src/tests.rs
+        src/ui.rs
+    """.split(),
     "native": """
         Cargo.toml
         src/connection.rs
@@ -70,12 +82,14 @@ LOCAL = {
     "config": ("core",),
     "observer": ("core", "config"),
     "native": ("core", "observer"),
+    "panel": ("core", "config", "observer", "native"),
 }
 EXTERNAL = {
     "core": (),
     "config": ("toml_edit", "toml_parser"),
     "observer": ("serde", "serde_json"),
     "native": ("pipewire", "serde_json"),
+    "panel": ("gtk4", "libadwaita", "rustix", "tempfile"),
 }
 EXAMPLE = "docs/config.example.toml"
 FIXTURES = {
@@ -83,6 +97,7 @@ FIXTURES = {
     "config": (EXAMPLE, "config/tests/common/mod.rs"),
     "observer": (EXAMPLE,),
     "native": ("native/examples/scout-bench.rs",),
+    "panel": (),
 }
 
 # Each integration suite also names its source file under tests/.
@@ -126,6 +141,7 @@ last_live_uses_original_reception_per_identity_across_inventory_changes
 last_live_requires_a_known_member_and_a_measured_gain
 """.split(),
         "preferences": """
+previewing_a_favorite_does_not_reserve_a_key_or_mutate_choices
 skyrim_preferences_round_trip_without_observations_or_old_launcher_choices
 persistent_keys_are_unique_and_survive_rename_group_split_and_restore
 disabled_explicit_default_and_absent_gain_survive_without_resolving_overlap
@@ -217,6 +233,9 @@ invalid_measurements_are_flagged_without_losing_independent_fields
 """.split(),
         "profiles": """
 skyrim_profiles_change_independently_of_two_playbacks_history_and_preferences
+non_application_profiles_keep_typed_masks_and_never_identify_senders
+unsupported_types_warn_only_for_well_formed_entries
+unsupported_types_count_toward_the_profile_limit
 startup_masks_are_typed_and_survive_disk_changes_and_history_only_loads
 unreadable_history_suppresses_profiles_but_not_favorites_or_live_activity
 missing_and_empty_history_allow_ordered_profiles_with_optional_levels
@@ -234,9 +253,25 @@ startup_defaults_missing_files_independently_without_creating_them
 """.split(),
     },
     "native": {},
+    "panel": {},
 }
 
 UNIT_TESTS = {
+    "panel": """
+backend::tests::resolve_relative_xdg_values_against_defaults_only
+backend::tests::profile_warnings_errors_and_recovery_are_localized_without_private_values
+backend::tests::offline_refresh_masks_forgotten_keys_and_preserves_the_last_complete_read
+backend::tests::absent_socket_keeps_favorites_editable_and_shutdown_drains_saves
+favorites::tests::invalid_preferences_report_the_file_property_and_position_in_both_languages
+favorites::tests::external_edit_preserves_both_the_file_and_unkeyed_discovery
+favorites::tests::first_save_and_removal_keep_the_same_application_on_disk
+i18n::tests::language_priority_plurals_and_levels
+tests::two_playbacks_removal_loss_and_reconnection
+tests::same_label_retains_distinguishing_criteria
+tests::inactive_gain_requires_a_visible_dedicated_link
+tests::filters_are_independent_and_history_never_creates_apps
+ui::tests::close_waits_for_save_and_stays_open_on_failure
+""".split(),
     "observer": """
 live::tests::reserved_player_with_early_props_never_becomes_a_catalog_member
 observation::tests::exhausted_ids_preserve_openings_and_never_wrap
@@ -248,6 +283,8 @@ storage::tests::history_preserves_order_nullable_mute_and_forgotten
 storage::tests::history_rejects_lossy_metadata_before_replacement
 """.split(),
     "native": """
+tests::accepted_scan_prioritizes_errors_and_clears_diagnostics_on_recovery
+tests::offline_start_and_discovery_timeout_keep_catalog_and_reject_late_events
 props::tests::invalid_channel_map_discards_only_channel_levels
 props::tests::mono_zero_gain_and_mute_are_independent_of_channel_level
 props::tests::stereo_without_gain_preserves_order_even_without_positions
@@ -289,7 +326,7 @@ def inventory(mode):
     else:
         paths = set(PUBLIC).union(*(inputs(package) for package in DEFAULT_PACKAGES))
         if mode == "list":
-            paths.update(inputs("native"), BENCH)
+            paths.update(inputs("native"), inputs("panel"), BENCH)
     for name in sorted(paths):
         path = Path(name)
         for part in (*reversed(path.parents), path):
@@ -341,7 +378,7 @@ def test(package, required, *target):
 def check(package):
     if package != "core":
         cargo(package, "fetch", "--locked")
-    if package in ("observer", "native"):
+    if package in ("observer", "native", "panel"):
         # Keep the feature and duplicate-version diagnostics for the full dependency graph.
         cargo(package, "tree", "--frozen", "-e", "features")
         cargo(package, "tree", "--frozen", "-d")
@@ -350,10 +387,12 @@ def check(package):
     cargo(package, "build", "--frozen")
     if package == "native":
         cargo(package, "build", "--frozen", "--example", "scout-bench")
-    test(package, UNIT_TESTS.get(package, ()), "--lib")
+    target = ("--bin", "volume-scout-panel") if package == "panel" else ("--lib",)
+    test(package, UNIT_TESTS.get(package, ()), *target)
     for suite, required in TESTS[package].items():
         test(package, required, "--test", suite)
-    cargo(package, "test", "--frozen", "--all-features", "--doc")
+    if package != "panel":
+        cargo(package, "test", "--frozen", "--all-features", "--doc")
     cargo(package, "clippy", "--frozen", "--all-targets", "--all-features", "--", "-D", "warnings")
     print("OK", package, flush=True)
 
@@ -361,7 +400,7 @@ def check(package):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("list", *LIBRARIES, "all"),
-                        help="all checks core, config and observer. Native needs the PipeWire SDK.")
+                        help="all checks core, config and observer. Native and panel need the PipeWire SDK. Panel also needs GTK and libadwaita.")
     mode = parser.parse_args().mode
     paths = inventory(mode)
     if mode == "list":

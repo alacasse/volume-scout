@@ -9,6 +9,10 @@ pub enum ProfileKey {
     AppId(String),
     AppName(String),
     SharedNotification,
+    MediaName(String),
+    NodeName(String),
+    /// Notification uses its existing SharedNotification key.
+    MediaRole(String),
 }
 
 /// Supply Dedicated only with independent evidence of exclusive scope.
@@ -56,9 +60,13 @@ fn valid(profiles: &[SavedProfile]) -> bool {
     let mut seen = BTreeSet::new();
     let level = |v: &f64| v.is_finite() && *v >= 0.0;
     profiles.iter().all(|profile| {
+        let valid_value = |s: &str| !s.is_empty() && !s.contains('\0');
+        let dedicated = profile.scope == Some(ProfileScope::Dedicated);
         let valid_key = match &profile.key {
-            ProfileKey::AppId(s) | ProfileKey::AppName(s) => !s.is_empty() && !s.contains('\0'),
-            ProfileKey::SharedNotification => profile.scope != Some(ProfileScope::Dedicated),
+            ProfileKey::AppId(s) | ProfileKey::AppName(s) => valid_value(s),
+            ProfileKey::SharedNotification => !dedicated,
+            ProfileKey::MediaName(s) | ProfileKey::NodeName(s) => !dedicated && valid_value(s),
+            ProfileKey::MediaRole(s) => !dedicated && valid_value(s) && s != "Notification",
         };
         valid_key
             && seen.insert(&profile.key)
@@ -83,7 +91,9 @@ impl Catalog {
     /// Supply only the application key of an identified, nontechnical live
     /// opening. This changes visibility only. A role cannot identify a sender.
     pub fn unmask_live_application(&mut self, key: &ProfileKey) {
-        if !self.profiles.masks_unknown && !matches!(key, ProfileKey::SharedNotification) {
+        if !self.profiles.masks_unknown
+            && matches!(key, ProfileKey::AppId(_) | ProfileKey::AppName(_))
+        {
             self.profiles.forgotten.remove(key);
         }
     }

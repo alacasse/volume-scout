@@ -111,9 +111,15 @@ fn invalid_and_partial_scans_never_merge_into_complete_profiles() {
     assert!(catalog.partial_profiles().is_empty());
     let mut bad = first.clone();
     bad.channels = Some(vec![f64::INFINITY]);
+    let mut dedicated_role = saved(ProfileKey::MediaRole("Music".into()));
+    dedicated_role.scope = Some(ProfileScope::Dedicated);
     for invalid in [
         vec![first.clone(), first],
         vec![saved(ProfileKey::AppId(String::new()))],
+        vec![saved(ProfileKey::MediaRole("Notification".into()))],
+        vec![saved(ProfileKey::NodeName("invalid\0name".into()))],
+        vec![saved(ProfileKey::MediaName(String::new()))],
+        vec![dedicated_role],
         vec![bad],
     ] {
         assert_eq!(

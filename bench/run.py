@@ -89,7 +89,11 @@ def main():
     mode.add_argument("binary", type=Path, nargs="?")
     mode.add_argument("--self-test", action="store_true", help="exercise the driver alone")
     mode.add_argument("--wireplumber", action="store_true", help="check private persistence alone")
+    parser.add_argument("--case", choices=("C1", "B0", "R1"),
+                        help="run one subscription check with the supplied client")
     options = parser.parse_args()
+    if options.case and not options.binary:
+        parser.error("--case requires a client executable")
     system_tree("/usr/lib64")
     cmd = sandbox(SERVER)
     for name in ["bwrap", "pipewire", "pw-cat", "pw-cli", "pw-dump", "python3"]:
@@ -111,6 +115,8 @@ def main():
         cmd.append("--self-test")
     if options.wireplumber:
         cmd.append("--wireplumber")
+    if options.case:
+        cmd.append(options.case)
     result = subprocess.run(cmd, env={}, stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=90)
     sys.stdout.buffer.write(result.stdout)

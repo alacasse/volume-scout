@@ -14,6 +14,34 @@ fn session() -> Session {
     }
 }
 
+#[test]
+fn offline_start_and_discovery_timeout_keep_catalog_and_reject_late_events() {
+    let mut session = Session::disconnected(Catalog::new([]).unwrap());
+    assert!(session.catalog().unattributed().is_none());
+    assert_eq!(
+        session.state.reserve().err().unwrap().kind(),
+        io::ErrorKind::NotConnected
+    );
+    let a = stream(2, 30);
+    session.state.reconnect(a.epoch);
+    for event in [Event::Added(a), identify(a), measure(a, 0.0)] {
+        session.state.audio(a.epoch, event).unwrap();
+    }
+    let app = session.catalog().applications().next().unwrap();
+    let id = app.id;
+    let identity = app.identities[0].id;
+    session.set_favorite(id, true).unwrap();
+    session.disconnect();
+    assert_eq!(session.state.audio(a.epoch, Event::Ready), None);
+    let app = session.catalog().applications().next().unwrap();
+    assert!(app.favorite);
+    assert_eq!(app.activity, Activity::Unknown);
+    assert_eq!(
+        session.catalog().last_live(identity).unwrap().gain,
+        Some(0.0)
+    );
+}
+
 fn stream(epoch: u64, serial: u64) -> StreamId {
     StreamId {
         epoch: Epoch(epoch),
@@ -175,6 +203,13 @@ fn reconnect_during_read(reply: io::Result<ProfileReport>) {
     let member = session.catalog().applications().next().unwrap().identities[0].id;
     assert_eq!(session.poll(), Some(Change::Lost));
     assert!(session.catalog().unattributed().is_none());
+    assert_eq!(
+        session
+            .scan_offline(std::path::Path::new(""))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
     session.state.reconnect(new.epoch);
     enqueue(old.epoch, Event::Ready);
     assert_eq!(session.poll(), None);
@@ -202,6 +237,7 @@ fn reconnect_during_read(reply: io::Result<ProfileReport>) {
         assert!(Instant::now() < deadline);
         assert_eq!(session.poll(), None);
     }
+    assert_eq!(session.profile_diagnostic(), None);
     let catalog = session.catalog();
     let last = catalog.last_live(member).unwrap();
     assert_eq!((last.id, last.gain), (previous, Some(0.0)));
@@ -423,4 +459,46 @@ fn core_error_requires_exact_diagnostic_and_retired_unanswered_subscription() {
         classify(&mut targets, core, NO_ENTRY, diagnostic),
         Some(Event::Lost)
     ));
+}
+
+#[test]
+fn accepted_scan_prioritizes_errors_and_clears_diagnostics_on_recovery() {
+    use ProfileDiagnostic::{Line, Read};
+    use ProfileProblem::{InvalidLevels, UnsupportedType};
+    let mut s = session();
+    let mut report = profile(0.5).unwrap();
+    report.problems.push((2, UnsupportedType));
+    let ticket = s.state.reserve().unwrap();
+    s.send.send(Input::Profiles(ticket, Ok(report))).unwrap();
+    assert!(matches!(
+        s.poll(),
+        Some(Change::Profiles { complete: true, .. })
+    ));
+    assert_eq!(s.profile_diagnostic(), Some(Line(2, UnsupportedType)));
+    let mut report = profile(0.).unwrap();
+    report.scan.incomplete = true;
+    report.problems = vec![(2, UnsupportedType), (4, InvalidLevels)];
+    let ticket = s.state.reserve().unwrap();
+    s.send.send(Input::Profiles(ticket, Ok(report))).unwrap();
+    assert!(matches!(
+        s.poll(),
+        Some(Change::Profiles {
+            complete: false,
+            ..
+        })
+    ));
+    assert_eq!(s.profile_diagnostic(), Some(Line(4, InvalidLevels)));
+    assert_eq!(s.catalog().profile_status(), ProfileStatus::Stale);
+    let ticket = s.state.reserve().unwrap();
+    s.state
+        .profiles(ticket, Err(io::ErrorKind::PermissionDenied.into()));
+    assert_eq!(
+        s.profile_diagnostic(),
+        Some(Read(io::ErrorKind::PermissionDenied))
+    );
+    assert_eq!(s.catalog().profiles().next().unwrap().0.gain, Some(0.5));
+    let ticket = s.state.reserve().unwrap();
+    s.state.profiles(ticket, profile(0.));
+    assert_eq!(s.profile_diagnostic(), None);
+    assert_eq!(s.catalog().profile_status(), ProfileStatus::Current);
 }

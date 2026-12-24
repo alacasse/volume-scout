@@ -15,10 +15,18 @@ use std::{
     thread,
     time::Duration,
 };
-use volume_scout_core::{Catalog, PlaybackId};
+use volume_scout_core::{ApplicationId, Catalog, CatalogError, PlaybackId};
 use volume_scout_observer::{
-    Epoch, Event, LivePlaybacks, ProfileReport, Serial, apply_profiles, read_profiles,
+    Epoch, Event, LivePlaybacks, ProfileProblem, ProfileReport, Serial, apply_profiles,
+    read_profiles,
 };
+
+/// A display-safe summary. Never include keys, paths, raw lines or OS messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileDiagnostic {
+    Read(io::ErrorKind),
+    Line(usize, ProfileProblem),
+}
 
 /// A change already applied to the catalog. Stream IDs survive removal here.
 #[derive(Debug, PartialEq, Eq)]
@@ -51,6 +59,7 @@ struct State {
     epoch: Epoch,
     issued: u64,
     in_flight: Option<Ticket>,
+    profile_diagnostic: Option<ProfileDiagnostic>,
 }
 
 impl State {
@@ -63,6 +72,7 @@ impl State {
             epoch,
             issued: 0,
             in_flight: None,
+            profile_diagnostic: None,
         }
     }
 
@@ -123,6 +133,19 @@ impl State {
         Ok(ticket)
     }
 
+    fn apply_scan(&mut self, result: &io::Result<ProfileReport>) {
+        apply_profiles(result, &mut self.catalog);
+        self.profile_diagnostic = match result {
+            Err(error) => Some(ProfileDiagnostic::Read(error.kind())),
+            Ok(report) => report
+                .problems
+                .iter()
+                .find(|(_, problem)| !problem.is_warning())
+                .or_else(|| report.problems.first())
+                .map(|&(line, problem)| ProfileDiagnostic::Line(line, problem)),
+        };
+    }
+
     fn profiles(&mut self, ticket: Ticket, result: io::Result<ProfileReport>) -> Option<Change> {
         if self.in_flight != Some(ticket) {
             return None;
@@ -134,7 +157,7 @@ impl State {
         if !current {
             return None;
         }
-        apply_profiles(&result, &mut self.catalog);
+        self.apply_scan(&result);
         Some(Change::Profiles {
             number: ticket.number,
             complete: result.is_ok_and(|report| !report.scan.incomplete),
@@ -151,6 +174,27 @@ pub struct Session {
 }
 
 impl Session {
+    /// Keep a startup catalog even when the first socket is unavailable.
+    /// Use reconnect for the first connection and every subsequent attempt.
+    pub fn disconnected(catalog: Catalog) -> Self {
+        let (send, receive) = mpsc::channel();
+        let mut session = Self {
+            state: State::new(catalog),
+            connection: None,
+            send,
+            receive,
+        };
+        session.disconnect();
+        session
+    }
+
+    /// Abandon an unresponsive connection. Invalidate its inventory and any
+    /// pending profile result, just as for an observed loss.
+    pub fn disconnect(&mut self) {
+        self.state.audio(self.epoch(), Event::Lost);
+        self.connection = None;
+    }
+
     /// Start inventory discovery. No profiles are read until requested.
     pub fn connect(catalog: Catalog, socket: UnixStream) -> Result<Self, pipewire::Error> {
         let state = State::new(catalog);
@@ -166,6 +210,31 @@ impl Session {
 
     pub fn catalog(&self) -> &Catalog {
         &self.state.catalog
+    }
+
+    /// Apply a favorite change after persistence without replacing the tracker.
+    pub fn set_favorite(&mut self, id: ApplicationId, favorite: bool) -> Result<(), CatalogError> {
+        self.state.catalog.set_favorite(id, favorite)
+    }
+
+    /// First blocking problem or, for a complete scan, the first warning.
+    /// Only accepted scans update this alongside the catalog's freshness.
+    pub fn profile_diagnostic(&self) -> Option<ProfileDiagnostic> {
+        self.state.profile_diagnostic
+    }
+
+    /// Read profiles synchronously when no live connection needs polling.
+    /// As with scan, poll until any expired read has released its slot.
+    pub fn scan_offline(&mut self, path: &std::path::Path) -> io::Result<bool> {
+        if !self.state.live.disconnected() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if self.state.in_flight.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let result = read_profiles(path);
+        self.state.apply_scan(&result);
+        result.map(|report| !report.scan.incomplete)
     }
 
     pub fn epoch(&self) -> Epoch {

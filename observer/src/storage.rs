@@ -72,14 +72,14 @@ fn parse_history(text: &str) -> Option<History> {
 
     let mut history = History::default();
     for raw in forgotten {
-        let parsed = key(raw.as_str()?)?;
+        let parsed = key(raw.as_str()?).ok()?;
         if history.forgotten.contains(&parsed) {
             return None;
         }
         history.forgotten.push(parsed);
     }
     for (raw, data) in known {
-        let parsed = key(raw)?;
+        let parsed = key(raw).ok()?;
         let title = data.get("title")?.as_str()?;
         let levels = levels(data);
         // Validate even hidden entries before publishing any history.
@@ -95,7 +95,7 @@ fn parse_history(text: &str) -> Option<History> {
         let key = match parsed {
             ProfileKey::AppId(id) => HistoryKey::AppId(id, AppIdScope::SharedOrUnknown),
             ProfileKey::AppName(name) => HistoryKey::AppName(name),
-            ProfileKey::SharedNotification => return None,
+            _ => return None,
         };
         if hidden {
             continue;
@@ -123,12 +123,11 @@ impl StateFile {
             Self::Profiles => path.metadata(),
         };
         let initial = match metadata() {
-            Ok(meta) if meta.is_file() && meta.len() <= FILE_LIMIT as u64 => meta,
-            Ok(_) => {
-                return Err(io::Error::other(
-                    "state file exceeds bounds or is not regular",
-                ));
+            Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidInput.into()),
+            Ok(meta) if meta.len() > FILE_LIMIT as u64 => {
+                return Err(io::ErrorKind::FileTooLarge.into());
             }
+            Ok(meta) => meta,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
@@ -160,16 +159,33 @@ impl StateFile {
     }
 }
 
-pub(crate) fn key(text: &str) -> Option<ProfileKey> {
-    let (kind, value) = text.split_once(':')?;
+pub(crate) enum KeyError {
+    Invalid,
+    Unsupported,
+}
+
+pub(crate) fn key(text: &str) -> Result<ProfileKey, KeyError> {
+    let (kind, value) = text.split_once(':').ok_or(KeyError::Invalid)?;
     if text.len() > STRING_LIMIT || value.is_empty() || value.contains('\0') {
-        return None;
+        return Err(KeyError::Invalid);
     }
     match kind {
-        "application.id" => Some(ProfileKey::AppId(value.into())),
-        "application.name" => Some(ProfileKey::AppName(value.into())),
-        "media.role" if value == "Notification" => Some(ProfileKey::SharedNotification),
-        _ => None,
+        "application.id" => Ok(ProfileKey::AppId(value.into())),
+        "application.name" => Ok(ProfileKey::AppName(value.into())),
+        "media.role" if value == "Notification" => Ok(ProfileKey::SharedNotification),
+        "media.role" => Ok(ProfileKey::MediaRole(value.into())),
+        "media.name" => Ok(ProfileKey::MediaName(value.into())),
+        "node.name" => Ok(ProfileKey::NodeName(value.into())),
+        _ if kind.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        }) =>
+        {
+            Err(KeyError::Unsupported)
+        }
+        _ => Err(KeyError::Invalid),
     }
 }
 

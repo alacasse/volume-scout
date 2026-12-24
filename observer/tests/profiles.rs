@@ -358,7 +358,10 @@ Output/Audio:application.id:C={"channelMap":["FL"],"channelVolumes":[1,0.2]}"#;
 fn read_errors_and_limits_keep_last_complete_until_empty_or_missing_file() {
     let files = Files::new();
     let mut catalog = Catalog::new([]).unwrap();
-    assert!(load_profiles(&files.0, &mut catalog).is_err());
+    assert_eq!(
+        load_profiles(&files.0, &mut catalog).err().unwrap().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
     assert_eq!(catalog.profile_status(), ProfileStatus::Unknown);
     assert!(!files.scan(&mut catalog, SAVED).scan.incomplete);
     let too_many = (0..257)
@@ -368,7 +371,13 @@ fn read_errors_and_limits_keep_last_complete_until_empty_or_missing_file() {
     assert_eq!(report.problems, [(257, ProfileProblem::TooManyEntries)]);
     assert_eq!(catalog.partial_profiles().len(), 256);
     fs::write(files.0.join("large"), vec![0; 1024 * 1024 + 1]).unwrap();
-    assert!(load_profiles(&files.0.join("large"), &mut catalog).is_err());
+    assert_eq!(
+        load_profiles(&files.0.join("large"), &mut catalog)
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::FileTooLarge
+    );
     assert_eq!(catalog.profile_status(), ProfileStatus::Stale);
     assert!(catalog.partial_profiles().is_empty());
     assert_eq!(catalog.profiles().next().unwrap().0.gain, Some(0.25));
@@ -522,4 +531,99 @@ fn live_display_key_wins_over_restoration_scope_and_name_only_needs_no_member() 
         [&raw]
     );
     assert!(matches!(catalog.unattributed(), Some([p]) if p.identity.is_none()));
+}
+
+#[test]
+fn non_application_profiles_keep_typed_masks_and_never_identify_senders() {
+    let files = Files::new();
+    let contents = r#"Output/Audio:media.name:shared.game={"volume":0}
+Output/Audio:node.name:shared.game={"mute":true}
+Output/Audio:media.role:Music={"volume":0.5}
+Output/Audio:application.id:shared.game={"volume":1}"#;
+    let mut catalog = files.start(None).catalog;
+    let report = files.scan(&mut catalog, contents);
+    assert_eq!(report.problems, []);
+    assert_eq!(catalog.applications().count(), 1);
+    assert!(catalog.history().is_empty());
+    assert!(
+        catalog
+            .profiles()
+            .all(|(p, owner)| p.scope.is_none() && owner.is_none())
+    );
+    assert_eq!(catalog.profiles().next().unwrap().0.gain, Some(0.0));
+
+    let startup = files.start(Some(r#"{"known":{},"forgotten":["media.name:shared.game","node.name:shared.game","media.role:Music"]}"#));
+    startup.history.unwrap();
+    let mut catalog = startup.catalog;
+    assert!(!files.scan(&mut catalog, contents).scan.incomplete);
+    for key in [
+        ProfileKey::MediaName("shared.game".into()),
+        ProfileKey::NodeName("shared.game".into()),
+        ProfileKey::MediaRole("Music".into()),
+    ] {
+        catalog.unmask_live_application(&key);
+        assert!(catalog.profile_masks().unwrap().contains(&key));
+    }
+    assert_eq!(
+        catalog.profiles().map(|(p, _)| &p.key).collect::<Vec<_>>(),
+        [&ProfileKey::AppId("shared.game".into())]
+    );
+    for mask in ["vendor.unknown:X", "media.name:", "node.name:"] {
+        let startup = files.start(Some(&format!(r#"{{"known":{{}},"forgotten":["{mask}"]}}"#)));
+        assert!(startup.history.is_err());
+        assert!(startup.catalog.profile_masks().is_none());
+    }
+}
+
+#[test]
+fn unsupported_types_warn_only_for_well_formed_entries() {
+    use ProfileProblem::*;
+    let files = Files::new();
+    let mut catalog = Catalog::new([]).unwrap();
+    let future = r#"Output/Audio:vendor.future:A\sB={"volume":1}"#;
+    let report = files.scan(&mut catalog, &format!("{future}\n{SAVED}"));
+    assert_eq!(report.problems, [(1, UnsupportedType)]);
+    assert!(UnsupportedType.is_warning());
+    assert!(!report.scan.incomplete);
+    assert_eq!(report.scan.entries.len(), 1);
+    assert_eq!(catalog.profile_status(), ProfileStatus::Current);
+    for (input, error) in [
+        ("bad type:A={}", InvalidKey),
+        ("vendor..future:A={}", InvalidKey),
+        (":A={}", InvalidKey),
+        ("media.name:={}", InvalidKey),
+        ("vendor.future:={}", InvalidKey),
+        ("vendor.future:Q={", InvalidJson),
+        (r#"vendor.future:Q={"mute":null}"#, InvalidLevels),
+        (r#"vendor.future:Q={"channelVolumes":[]}"#, ChannelLayout),
+        ("vendor.future:A B={}", DuplicateKey),
+    ] {
+        let report = files.scan(&mut catalog, &format!("{future}\nOutput/Audio:{input}"));
+        assert_eq!(report.problems, [(1, UnsupportedType), (2, error)]);
+        assert!(report.scan.incomplete);
+        assert_eq!(catalog.profile_status(), ProfileStatus::Stale);
+        assert_eq!(catalog.profiles().next().unwrap().0.gain, Some(0.25));
+    }
+    let report = files.scan(&mut catalog, future);
+    assert!(!report.scan.incomplete);
+    assert_eq!(catalog.profile_status(), ProfileStatus::Current);
+    assert_eq!(catalog.profiles().count(), 0);
+}
+
+#[test]
+fn unsupported_types_count_toward_the_profile_limit() {
+    let files = Files::new();
+    let mut catalog = Catalog::new([]).unwrap();
+    let mut input = (0..255)
+        .map(|i| format!("Output/Audio:vendor.future:{i}={{}}\n"))
+        .collect::<String>();
+    input.push_str(SAVED);
+    assert!(!files.scan(&mut catalog, &input).scan.incomplete);
+    input.push_str("\nOutput/Audio:vendor.future:last={}");
+    let report = files.scan(&mut catalog, &input);
+    assert_eq!(
+        report.problems.last(),
+        Some(&(257, ProfileProblem::TooManyEntries))
+    );
+    assert_eq!(catalog.profile_status(), ProfileStatus::Stale);
 }

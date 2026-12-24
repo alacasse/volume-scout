@@ -69,8 +69,22 @@ example, this line supplies only gain.
 Output/Audio:application.id:shared.game={"volume":0.25}
 ```
 
+The reader keeps `application.id`, `application.name`, `media.name`,
+`node.name` and `media.role` as distinct key types. The Notification
+role retains its shared key. Other roles, media names and node names
+have no known owner. None of these keys creates an application or a
+history record. A forgotten key can mask any recognized profile type.
+An unknown type in the forgotten list makes profile visibility unknown.
+
 - A complete scan replaces the profiles in file order and sets status to
   `Current`. An empty or missing file is a complete empty scan.
+- A well-formed entry of an unsupported type produces a nonblocking
+  `UnsupportedType` warning and is skipped. A type is one or more
+  dot-separated segments of ASCII letters, digits, underscores or
+  hyphens. Key, JSON and level validation, decoded duplicate detection
+  and the 256-entry limit still apply. A scan with only such warnings
+  replaces the previous snapshot with the recognized entries, possibly
+  none. Check `scan.incomplete` for failure, even when `problems` is nonempty.
 - Check I/O errors and the returned report. An invalid field or duplicate
   decoded key can make a successful read incomplete. A failed or partial
   scan leaves the last complete snapshot `Stale`, or the status `Unknown`
@@ -154,7 +168,11 @@ Core errors cause `Lost` with one narrow exception. The backend accepts
 PipeWire 1.6.12's exact `-ENOENT` diagnostic `unknown resource <proxy> op:1`
 once if it still holds that local proxy after removal and the
 `subscribe_params` request has had no reply. [Synthetic tests](../native/src/tests.rs)
-cover this race. It has not been reproduced on a running server.
+cover the classification. The [isolated bench](testing.md#removal-during-subscription)
+holds a second playback's subscription across its removal and checks the
+server diagnostic through the removal sync reply. It also requires a fresh
+measurement of the surviving playback on the same connection. A successful
+measurement alone cannot establish that the server sent this diagnostic.
 
 The [decoder](../native/src/props.rs) reads volume, mute, channel levels
 and channel map separately. An absent or empty map supplies no positions.
@@ -175,3 +193,67 @@ updates freshness and leaves the playback inventory alone. A second scan
 returns `WouldBlock` while a read is outstanding. Keep polling even after
 reconnecting so a late reply can release the slot without changing the
 new epoch's profiles.
+
+## Using the panel
+
+The first view shows favorites and active applications once each. Choose
+**All applications** to see other known entries, including inactive ones.
+**Protection choices** lists configured applications even during global
+suspension. These preferences cannot establish whether a rule is loaded.
+Unattributed playbacks have their own expandable row in the first two
+views. The panel looks for themed icons matching identity criteria and
+falls back to a generic application icon.
+
+Expand a row to see every playback and its channels in backend order.
+Playback numbers identify openings for the lifetime of the panel.
+Identity numbers are local to a row. Check the listed criteria to
+distinguish applications that share a display name. Each
+identity has its own last live reading, which may belong to a playback
+that already closed. If a gain is missing, the current reading stays
+unknown even when a last reading exists. The panel follows the system
+theme and chooses English or French from the user's language preferences.
+
+**Saved profiles** shows the last complete visible scan. Use the refresh
+button to read the file again. An incomplete read marks retained data
+as outdated. The panel shows the first blocking problem or, if there
+is none, the first warning. A line diagnostic gives the one-based line
+number and issue. A file read error instead gives the failure category
+when available. Neither diagnostic includes file paths, keys or payloads.
+A successful clean refresh clears the diagnostic. An inactive row can show a labeled saved gain only when
+the catalog links the profile to one of its identities. Current file
+scans cannot prove that link. **History** shows imported records separately.
+
+The [worker](../panel/src/backend.rs) loads preferences and history once
+at startup, then scans profiles. It uses these paths.
+
+- [Preferences](configuration.md) follow `XDG_CONFIG_HOME`.
+- History is `gains-audio/history.json` and profiles are
+  `wireplumber/stream-properties` under `XDG_STATE_HOME`, falling back to
+  `$HOME/.local/state`.
+- The socket is `PIPEWIRE_REMOTE` (default `pipewire-0`). Relative names
+  resolve under `PIPEWIRE_RUNTIME_DIR` or `XDG_RUNTIME_DIR`.
+
+The star previews a preference export, saves it through the loaded
+configuration handle and updates the catalog only on success. Invalid
+preferences disable editing. After correcting a file or encountering an
+external edit, restart the panel to reload it. History and profiles are
+read-only. If you close the window while saving, the panel waits for
+the result and stays open on failure so you can read the diagnostic.
+
+### Panel data flow
+
+One worker owns a disconnected session from startup, including during
+socket failures. It retries every two seconds and abandons initial
+discovery after ten seconds without a complete inventory. Loss makes
+activity unknown until a new inventory is ready. The same session keeps
+the catalog and last readings across attempts. Offline scans run on that
+worker. Connected scans use the session's asynchronous reader. Both update
+`Session::profile_diagnostic()` alongside the accepted scan. An expired
+reply after reconnection changes neither the data nor the diagnostic.
+
+All events reach the catalog in order. The worker publishes the latest
+[owned snapshot](../panel/src/model.rs) and typed diagnostics in one slot.
+GTK can skip intermediate frames. The [presentation](../panel/src/ui.rs)
+keeps expanders by application ID, sends favorite and refresh commands
+and uses [localized text](../panel/src/i18n.rs). The session never owns
+widgets or translates messages.

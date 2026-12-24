@@ -258,3 +258,28 @@ fn disabled_explicit_default_and_absent_gain_survive_without_resolving_overlap()
         Recognition::Ambiguous
     );
 }
+
+#[test]
+fn previewing_a_favorite_does_not_reserve_a_key_or_mutate_choices() {
+    let mut c = catalog();
+    let game = owner(&c, GAME).id;
+    c.rename(owner(&c, LAUNCHER).id, "Skyrim".into()).unwrap();
+    let initial = c.export_preferences().unwrap();
+    let foreign = owner(&catalog(), GAME).id;
+    assert_eq!(c.preview_favorite(foreign, true), Ok(None));
+    assert_eq!(c.preview_favorite(game, false), Ok(Some(initial.clone())));
+
+    let preview = c.preview_favorite(game, true).unwrap().unwrap();
+    assert_eq!(c.export_preferences().unwrap(), initial);
+    assert_eq!(owner(&c, GAME).key, None);
+    assert!(!owner(&c, GAME).favorite);
+    c.set_favorite(game, true).unwrap();
+    assert_eq!(owner(&c, GAME).key, Some("skyrim-2"));
+    assert_eq!(c.export_preferences().unwrap(), preview);
+
+    let removal = c.preview_favorite(game, false).unwrap().unwrap();
+    assert!(owner(&c, GAME).favorite);
+    c.set_favorite(game, false).unwrap();
+    assert_eq!(c.export_preferences().unwrap(), removal);
+    assert_eq!(owner(&c, GAME).key, Some("skyrim-2"));
+}

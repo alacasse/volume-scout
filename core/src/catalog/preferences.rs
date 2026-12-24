@@ -122,9 +122,13 @@ impl Catalog {
     /// Allocate once, independently of later label and membership edits.
     pub(super) fn customize(&mut self, id: ApplicationId) {
         let entry = &self.known[&id];
-        if entry.key.is_some() {
-            return;
+        if entry.key.is_none() {
+            let key = self.new_key(entry);
+            self.known.get_mut(&id).unwrap().key = Some(key);
         }
+    }
+
+    fn new_key(&self, entry: &Entry) -> String {
         let label = entry.label.as_ref().unwrap_or(&entry.identities[0].label);
         let mut base = label
             .split(|c: char| !c.is_ascii_alphanumeric())
@@ -141,14 +145,43 @@ impl Catalog {
             key = format!("{base}-{suffix}");
             suffix += 1;
         }
-        self.known.get_mut(&id).unwrap().key = Some(key);
+        key
     }
 
     /// Exclude untouched discoveries. Never skip an unrepresentable choice.
     pub fn export_preferences(&self) -> Result<Preferences, PreferenceError> {
+        self.snapshot(None)
+    }
+
+    /// Preview the export after `set_favorite`, or None for an unknown handle.
+    /// No key is reserved. Apply the edit before any other catalog mutation
+    /// to get the same persistent key.
+    pub fn preview_favorite(
+        &self,
+        id: ApplicationId,
+        favorite: bool,
+    ) -> Result<Option<Preferences>, PreferenceError> {
+        if !self.known.contains_key(&id) {
+            return Ok(None);
+        }
+        self.snapshot(Some((id, favorite))).map(Some)
+    }
+
+    fn snapshot(
+        &self,
+        edit: Option<(ApplicationId, bool)>,
+    ) -> Result<Preferences, PreferenceError> {
         let mut applications = Vec::new();
-        for entry in self.known.values() {
-            let Some(key) = &entry.key else { continue };
+        for (&id, entry) in &self.known {
+            let favorite = match edit {
+                Some((target, value)) if target == id => value,
+                _ => entry.favorite,
+            };
+            let key = match &entry.key {
+                Some(key) => key.clone(),
+                None if favorite != entry.favorite => self.new_key(entry),
+                None => continue,
+            };
             let mut members = Vec::new();
             for source in &entry.identities {
                 let criteria =
@@ -164,9 +197,9 @@ impl Catalog {
                 });
             }
             applications.push(ApplicationPreference {
-                key: key.clone(),
+                key,
                 label: entry.label.clone(),
-                favorite: entry.favorite,
+                favorite,
                 protection: entry.protection,
                 members,
             });

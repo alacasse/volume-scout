@@ -8,8 +8,8 @@ import time
 import tomllib
 
 from run import RELAY, SERVER, REMOTE, check_inside, check_client, client_command
-from relay import Relay, check_rights
-from trace import Trace, check_rejections, require
+from relay import Relay, check_gate, check_rights
+from trace import Trace, check_rejections, failure_reason, require
 
 APP = "org.example.ScoutGame"
 
@@ -154,9 +154,18 @@ def probe(expected):
     relay.close()
 
 
+def connect(stack, relay, history, requested):
+    proc = subprocess.Popen([*client_command("/scout-bench"), CONFIG, HISTORY, PROFILES],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    stack.callback(stop, proc)
+    relay.accept()
+    return Trace(proc, history, requested)
+
+
 def scenario(stack, self_test):
     if self_test:
         check_rejections()
+        check_gate()
     history, requested = fixtures()
     first_profile = inject(0.25)  # Present before startup, visible only on scan.
     start(stack)
@@ -170,11 +179,7 @@ def scenario(stack, self_test):
         trace = None
     else:
         relay = Relay()
-        proc = subprocess.Popen([*client_command("/scout-bench"), CONFIG, HISTORY, PROFILES],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        stack.callback(stop, proc)
-        relay.accept()
-        trace = Trace(proc, history, requested)
+        trace = connect(stack, relay, history, requested)
         trace.expect("ready", initial)
         relay.verify()
         require(snapshot(expected) == initial, "graph changed on connection")
@@ -221,6 +226,66 @@ def scenario(stack, self_test):
     trace.finish(snapshot(expected), profile)
     relay.close()
     print("Observer scenario passed.")
+
+
+def subscription(stack, case, relay):
+    history, requested = fixtures()
+    inject(0.25)
+    start(stack)
+    expected = {}
+    a, first = open_stream(stack, expected, 0.5, [0.625])
+    initial = witness(expected)
+    print(f"{case} A serial={a}, graph (global ID, levels)={initial}", flush=True)
+    trace = connect(stack, relay, history, requested)
+    trace.expect("ready", expected)
+    trace.anchor = a
+    relay.verify()
+    require(witness(expected) == initial, "A changed on connection")
+    diagnostic = None
+    if case != "C1":
+        relay.arm()
+        b, second = open_stream(stack, expected, 0.375, [0.25, 0.875], mute=True)
+        both = witness(expected)
+        print(f"{case} B serial={b}, graph={both}", flush=True)
+        require(both[a] == initial[a], "A changed while opening B")
+        trace.wait_relay(relay.wait_held, both[b][0])
+        pending = {**expected, b: (None, None, None)}
+        trace.expect("added", pending, serial=b)
+        trace.expect("identified", pending, serial=b)
+        trace.quiet()
+        if case == "B0":
+            relay.release()
+            trace.expect("props", expected, serial=b)
+            require(witness(expected) == both, "graph changed after subscribing")
+        require(second.poll() is None, "B exited early")
+        stop(second)
+        del expected[b]
+        trace.wait_relay(relay.wait_removed)
+        trace.expect("removed", expected, serial=b)
+        remaining = witness(expected)
+        require(remaining == initial, "A changed on removal of B")
+        print(f"{case} after removing B, graph={remaining}", flush=True)
+        if case == "R1":
+            relay.release()
+        diagnostic = trace.wait_relay(relay.wait_done)
+        print(f"{case} removal sync done, diagnostic={diagnostic}", flush=True)
+        if case == "B0":
+            require(diagnostic == "none", "unexpected diagnostic in control")
+        else:
+            require(diagnostic in {"exact", "other", "none"}, "unknown diagnostic")
+
+    require(first.poll() is None and witness(expected) == initial, "A no longer stable")
+    trace.quiet()
+    set_gain(initial, a, 0.125)
+    expected[a] = (0.125, False, [0.625])
+    current = witness(expected)
+    require(current[a][0] == initial[a][0], "A global ID changed")
+    print(f"{case} fresh stimulus, graph={current}", flush=True)
+    trace.expect("props", expected, serial=a)
+    trace.finish(expected, None, epoch=1)
+    relay.close()
+    require(first.poll() is None and witness(expected) == current, "A changed at end")
+    return diagnostic
 
 
 def persistence(stack):
@@ -292,5 +357,17 @@ if __name__ == "__main__":
     with ExitStack() as stack:
         if sys.argv[7:] == ["--wireplumber"]:
             persistence(stack)
+        elif sys.argv[7:] in (["C1"], ["B0"], ["R1"]):
+            case = sys.argv[7]
+            relay = None
+            try:
+                relay = Relay(race=case != "C1")
+                diagnostic = subscription(stack, case, relay)
+            except Exception as exc:
+                sys.exit(f"{case} {failure_reason(exc, relay.abort if relay else None)}")
+            if case == "R1" and diagnostic != "exact":
+                print(f"R1 diagnostic not reproduced ({diagnostic}), A remained continuous.")
+                sys.exit(3)
+            print(f"{case} passed.")
         else:
             scenario(stack, sys.argv[7:] == ["--self-test"])
