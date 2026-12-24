@@ -1,6 +1,6 @@
 use volume_scout_core::{
     Activity, AppIdScope, AudioProperties, Catalog, CatalogError, Criteria, CriteriaError,
-    IdentityId, Inheritance, Playback, PlaybackId, Recognition, RestorationScope,
+    DiscoveryError, IdentityId, Inheritance, Playback, PlaybackId, Recognition, RestorationScope,
 };
 
 const GAME: IdentityId = IdentityId(1);
@@ -251,6 +251,7 @@ fn separate_openings_can_share_an_identity_but_a_profile_cannot_supply_it() {
         identity: catalog.recognize(properties).attributed_identity(),
         scope: Some(RestorationScope::Shared("Notification".into())),
         gain: Some(0.25),
+        ceiling: None,
         mute: None,
         channels: None,
     };
@@ -270,6 +271,24 @@ fn separate_openings_can_share_an_identity_but_a_profile_cannot_supply_it() {
     );
     assert_eq!(catalog.unattributed().unwrap(), &[unknown]);
     assert_eq!(catalog.recognize(SKYRIM), Recognition::Unique(GAME));
+}
+
+#[test]
+fn a_profile_only_match_is_a_candidate_even_with_more_observed_fields() {
+    let profile = AudioProperties {
+        app_id: CODEX.app_id,
+        ..Default::default()
+    };
+    let catalog = single(Criteria::new(profile).unwrap());
+    for observed in [profile, CODEX] {
+        assert!(catalog.matching_identities(observed).eq([GAME]));
+        assert_eq!(catalog.recognize(observed), Recognition::Unconfirmed(GAME));
+        assert_eq!(catalog.recognize(observed).attributed_identity(), None);
+        assert_eq!(
+            catalog.resolve(observed),
+            Err(DiscoveryError::InsufficientProperties)
+        );
+    }
 }
 
 #[test]

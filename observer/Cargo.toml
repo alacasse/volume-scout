@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+audio-engine = { path = "../audio-engine" }
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 volume-scout-config = { path = "../config" }

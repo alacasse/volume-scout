@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
-    Criteria, GroupPreview, IdentityId, Inheritance, Playback, PlaybackId, Protection,
-    SeparationChoice, SeparationPreview,
+    Compatibility, Criteria, GroupPreview, IdentityId, Inheritance, Playback, PlaybackId,
+    Protection, SeparationChoice, SeparationPreview,
 };
 
 pub(crate) mod discovery;
@@ -158,6 +158,7 @@ impl Entry {
 }
 
 pub struct Catalog {
+    pub(crate) compatibility: Compatibility,
     known: BTreeMap<ApplicationId, Entry>,
     history: Vec<discovery::HistoryEntry>,
     profiles: profiles::Profiles,
@@ -167,6 +168,7 @@ pub struct Catalog {
     // None distinguishes loss of visibility from a complete observation.
     unattributed: Option<Vec<Playback>>,
     last_live: BTreeMap<IdentityId, (u64, Playback)>,
+    last_ceiling: BTreeMap<IdentityId, (u64, PlaybackId, f64)>,
 }
 
 impl Catalog {
@@ -174,7 +176,10 @@ impl Catalog {
     pub fn new(
         identities: impl IntoIterator<Item = (IdentityId, String)>,
     ) -> Result<Self, CatalogError> {
-        Self::build(identities.into_iter().map(|(id, label)| (id, label, None)))
+        Self::build(
+            Compatibility::product(),
+            identities.into_iter().map(|(id, label)| (id, label, None)),
+        )
     }
 
     /// Supply one set of criteria per identity, including inactive sources.
@@ -182,14 +187,28 @@ impl Catalog {
     pub fn with_criteria(
         identities: impl IntoIterator<Item = (IdentityId, String, Criteria)>,
     ) -> Result<Self, CatalogError> {
-        Self::build(
+        Compatibility::product().with_criteria(identities)
+    }
+}
+
+impl Compatibility {
+    /// Create a catalog using this selection for every subsequent operation.
+    pub(crate) fn with_criteria(
+        self,
+        identities: impl IntoIterator<Item = (IdentityId, String, Criteria)>,
+    ) -> Result<Catalog, CatalogError> {
+        Catalog::build(
+            self,
             identities
                 .into_iter()
                 .map(|(id, label, c)| (id, label, Some(c))),
         )
     }
+}
 
+impl Catalog {
     fn build(
+        compatibility: Compatibility,
         identities: impl IntoIterator<Item = (IdentityId, String, Option<Criteria>)>,
     ) -> Result<Self, CatalogError> {
         let mut labels = BTreeMap::new();
@@ -221,6 +240,7 @@ impl Catalog {
             })
             .collect();
         Ok(Self {
+            compatibility,
             known,
             criteria,
             history: Vec::new(),
@@ -228,6 +248,7 @@ impl Catalog {
             suspended: false,
             unattributed: None,
             last_live: BTreeMap::new(),
+            last_ceiling: BTreeMap::new(),
         })
     }
 

@@ -6,8 +6,10 @@ channel levels and mute. WirePlumber may also remember a different gain
 for the next opening.
 
 Volume Scout shows each application's open playbacks in a standalone
-GTK 4 panel. Expand a row to compare gains, mute and channels with the
-last reading for each identity. The panel observes audio without changing
+GTK 4 panel. Compare gains, mixing ceilings and mute states on each card.
+A ceiling can change while the gain and both channel settings stay at 1.
+Expand the details to see channels and the last readings for each identity.
+Open **History** to inspect recent gain and ceiling changes. The panel observes audio without changing
 it. The star saves a favorite in [preferences](docs/configuration.md).
 There are no gain controls or protection management in this version.
 
@@ -19,13 +21,27 @@ cargo build --locked --manifest-path panel/Cargo.toml
 ```
 
 The desktop executable is `panel/target/debug/volume-scout-panel` with
-Cargo's default target directory. Starting it reads the configured files
+Cargo's default target directory. Start it with fictional data first:
+
+```sh
+panel/target/debug/volume-scout-panel --demo
+```
+
+In the demo, press **Ctrl+G** to change a playback's gain,
+**Ctrl+P** to change only its mixing ceiling or **Ctrl+O**
+to simulate losing and regaining the connection. Favorites stay in
+memory. The demo does not open the PipeWire socket or load your profiles,
+preferences or history.
+
+Starting the executable **without** `--demo` reads the configured files
 and connects to PipeWire. Use [package checks](docs/testing.md) for
 testing without a desktop. See [using the panel](docs/architecture.md#using-the-panel)
 for filters, file locations and connection behavior.
 
 | Package | Use it to |
 | --- | --- |
+| [`audio-engine`](audio-engine/src/lib.rs) | Track openings, node states, ordered measurements and inventory loss without I/O or product dependencies. |
+| [`audio-pipewire`](audio-pipewire/src/lib.rs) | Supply playback events from a connected PipeWire socket without loading Volume Scout. |
 | [`volume-scout-panel`](panel/src/main.rs) | Inspect live readings, saved profiles, history and choices. Save favorites. |
 | [`volume-scout-core`](core/src/lib.rs) | Recognize applications, group identities and track playbacks, favorites and requested gains in memory. |
 | [`volume-scout-config`](config/src/lib.rs) | Load, validate and explicitly save [TOML preferences](docs/configuration.md). |
@@ -42,12 +58,16 @@ tools/check core
 ```
 
 Each package has its own Cargo manifest and lockfile. For an example of
-using the first three, see the [profile tests](observer/tests/profiles.rs).
+using the catalog with the observer, see the [profile tests](observer/tests/profiles.rs).
 They show how a saved gain can change while the live readings, history
 and requested gain stay the same. No GTK or audio session is required.
 
-Run `tools/check all` for those three packages. With the PipeWire
-development files, `tools/check native` also builds the bench client
+For playback tracking alone, see the [standalone client](audio-pipewire/examples/minimal.rs).
+It uses only the two audio libraries from this repository.
+
+Run `tools/check all` for the engine, core, config and observer. With the PipeWire
+development files, `tools/check audio-pipewire` checks the adapter and
+`tools/check native` also builds the bench client
 without connecting to a server. The [isolated bench](docs/testing.md#isolated-pipewire-bench)
 is a separate check that creates synthetic streams on a disposable server.
 

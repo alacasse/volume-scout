@@ -66,15 +66,6 @@ impl Lang {
 }
 
 impl Lang {
-    pub fn views(self) -> [&'static str; 5] {
-        [
-            self.tr("Favorites and active", "Favoris et actives"),
-            self.tr("All applications", "Toutes les applications"),
-            self.tr("Protection choices", "Choix de protection"),
-            self.tr("Saved profiles", "Profils mémorisés"),
-            self.tr("History", "Historique"),
-        ]
-    }
     pub fn saving(self) -> &'static str {
         self.tr("Saving favorites…", "Enregistrement des favoris…")
     }

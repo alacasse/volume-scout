@@ -14,6 +14,7 @@ fn playback(id: u64, identity: Option<IdentityId>, gain: Option<f64>) -> Playbac
         id: PlaybackId(id),
         identity,
         gain,
+        ceiling: None,
         mute: None,
         channels: None,
         scope: None,

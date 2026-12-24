@@ -1,10 +1,13 @@
 # Contributing to Volume Scout
 
 Read the [architecture](docs/architecture.md) for the data flow from files
-and playback events. Keep catalog decisions in [core](core/src/lib.rs),
+and playback events. Keep opening lifetimes, measurement validation and
+inventory state in [audio-engine](audio-engine/src/lib.rs). Keep PipeWire
+subscriptions, decoding and synchronization in [audio-pipewire](audio-pipewire/src/lib.rs).
+Neither library depends on Volume Scout. Keep catalog decisions in [core](core/src/lib.rs),
 TOML and safe saves in [config](config/src/lib.rs), and read-only adapters
-in [observer](observer/src/lib.rs). Keep PipeWire subscriptions, callback
-decoding and session ownership in [native](native/src/lib.rs). Keep the GTK
+in [observer](observer/src/lib.rs). The product [session](native/src/lib.rs)
+owns the catalog and orders audio and profile replies. Keep the GTK
 presentation and client actions in [panel](panel/src/main.rs). Each package
 owns its manifest and lockfile. There is no root package or Cargo workspace.
 
@@ -24,7 +27,8 @@ separately. Omit personal paths, real history, captures and desktop state.
 Never access a user's audio session or change settings to run a check.
 
 Keep `tools/check all` independent of PipeWire headers and services.
-Run `tools/check native` for backend changes and `tools/check panel` for
+Run `tools/check audio-pipewire` and `tools/check native` for backend changes
+and `tools/check panel` for
 the desktop client. Keep the protocol for the
 [bench client](native/examples/scout-bench.rs) in the example. The
 [Python driver](bench/run.py) checks its output against independent graph
@@ -51,9 +55,21 @@ group several identities. Each identity can have several open playbacks.
   `Chromium` are `ChatGPT` and `ChatGPT (deleted)` equivalent binaries.
   An explicit ID requirement still applies. The profile key
   `local.codex.playback` alone is insufficient.
-- Only `Recognition::Unique` yields an ID via `attributed_identity()`.
+- Use `matching_identities` for direct candidates and `resolve` for a
+  nonmutating attribution decision. Only `Ok(Some(id))` assigns a member.
+  This does not identify who changed the volume.
+  A criterion consisting solely of the historical Codex profile ID or a
+  match with a possible excluded sibling can yield `Recognition::Unconfirmed`.
+  Only `Recognition::Unique` yields an ID via `attributed_identity()`.
   Two matching identities are ambiguous, even in the same group or if
   one is more specific. A name alone cannot establish the sender.
+
+Keep software-specific recognition in the [compiled additions](core/src/compatibility.rs).
+The [Codex signature](core/src/compatibility/codex.rs) participates in
+matching, suggestions, preference validation and history visibility.
+Register additions together. Check overlap against existing criteria,
+including exclusions and incomplete observations. Changing incident
+detection must not change how existing criteria or profile keys are read.
 
 Use `catalog.discover(label, properties, scope)` to reuse a member or
 add a new application with default settings. Missing evidence for a
@@ -74,14 +90,17 @@ Check `invalid_levels` for malformed values or inconsistent channel counts.
 Gain and channel levels must be finite and nonnegative. A channel vector
 must have 1 to 64 entries and match the map length when supplied. Invalid
 gain and invalid channels are discarded independently. Channels keep
-backend order. The map stays in the original `Levels`.
+backend order. The map stays in the original `Levels`. Validate software
+channels separately against the same map. Preserve a valid ceiling even
+when the gain is missing. A node state update is not a measurement.
 
 When managing openings directly, keep one `PlaybackIds` per catalog. Use
 `id_for(stream)` on each reading, `release(stream)` on close and `clear()`
 on disconnect. Exhaustion returns `None` for a new opening. Never recycle
 an ID. Pass complete snapshots to `replace_playbacks`. Use `None` for
 lost visibility and `Some(vec![])` for a confirmed empty inventory.
-Only `record_live` records a member's last measurement. Preserve the
+Use `record_live` for a member's last gain and last mixing ceiling;
+each follows its own most recent valid observation. Preserve the
 original reception number across delayed attribution and reconnects.
 
 For direct catalog updates, pass all visible entries in order to

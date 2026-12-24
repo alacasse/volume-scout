@@ -2,7 +2,7 @@
 //! ownership, visibility and the meaning of a missing observation.
 use volume_scout_core::{
     Activity, ApplicationId, Catalog, Criteria, HistoryEntry, Identity, IdentityId, Playback,
-    ProfileStatus, Protection, SavedProfile,
+    PlaybackId, ProfileStatus, Protection, SavedProfile,
 };
 
 #[derive(Debug, PartialEq)]
@@ -30,6 +30,8 @@ pub struct App {
 pub struct Member {
     pub identity: Identity,
     pub last: Option<Playback>,
+    /// Independent of the last gain. The two readings can belong to different openings.
+    pub last_ceiling: Option<(PlaybackId, f64)>,
     pub criteria: Option<Criteria>,
 }
 
@@ -48,6 +50,7 @@ impl From<&Catalog> for Snapshot {
                     .map(|identity| Member {
                         identity: identity.clone(),
                         last: catalog.last_live(identity.id).cloned(),
+                        last_ceiling: catalog.last_ceiling(identity.id),
                         criteria: catalog.criteria(identity.id).cloned(),
                     })
                     .collect(),

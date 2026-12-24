@@ -46,6 +46,7 @@ fn choosing_a_gain_neither_checks_an_application_nor_changes_measurements() {
         id: PlaybackId(1),
         identity: Some(GAME),
         gain: Some(0.25),
+        ceiling: None,
         mute: Some(true),
         channels: Some(vec![0.125, 0.5]),
         scope: Some(RestorationScope::Shared("Notification".into())),

@@ -3,6 +3,7 @@
 use crate::{
     favorites::{self, SaveError},
     model::Snapshot,
+    recent::{Entry, Recent},
 };
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::{
@@ -14,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use volume_scout_config::{Config, Diagnostic, LoadError, config_path};
-use volume_scout_core::ApplicationId;
+use volume_scout_core::{ApplicationId, PlaybackId};
 use volume_scout_native::{Change, ProfileDiagnostic, Session};
 use volume_scout_observer::load_catalog;
 
@@ -39,6 +40,7 @@ pub enum ConnectionStatus {
 
 pub struct Update {
     pub snapshot: Snapshot,
+    pub recent: Vec<Entry>,
     pub status: ConnectionStatus,
     pub startup_errors: Arc<Vec<Diagnostic>>,
     pub history_failed: bool,
@@ -159,6 +161,7 @@ enum Scan {
 struct Worker {
     paths: Paths,
     session: Session,
+    recent: Recent,
     config: Option<Config>,
     connection: Connection,
     scan: Scan,
@@ -179,6 +182,7 @@ impl Worker {
         Self {
             paths,
             session: Session::disconnected(startup.catalog),
+            recent: Recent::default(),
             config,
             connection: Connection::Offline(Instant::now()),
             scan: Scan::Queued,
@@ -201,6 +205,7 @@ impl Worker {
         };
         Update {
             snapshot: Snapshot::from(self.session.catalog()),
+            recent: self.recent.entries(),
             status,
             startup_errors: self.startup_errors.clone(),
             history_failed: self.history_failed,
@@ -248,6 +253,7 @@ impl Worker {
     }
 
     fn retry(&mut self) {
+        self.recent.disconnect();
         self.connection = Connection::Offline(Instant::now() + Duration::from_secs(2));
         // A pending read expires with its connection. Repeat it offline.
         if self.scan == Scan::Running {
@@ -276,7 +282,23 @@ impl Worker {
             }
             _ => {}
         }
-        match self.session.poll() {
+        let change = self.session.poll();
+        // Node state alone does not change a card or establish a new reading.
+        if matches!(change, Some(Change::State(..))) {
+            return false;
+        }
+        // Even a poll without a product change can withdraw a technical
+        // opening. Consume the transition before another poll replaces it.
+        if let Some(fact) = self.session.transition() {
+            if let Some(change) = &change {
+                self.recent
+                    .observe(change, self.session.catalog(), fact.received);
+            } else if let Some(id) = fact.opening {
+                self.recent.withdraw(PlaybackId(id.number()));
+                return true;
+            }
+        }
+        match change {
             None => return false,
             Some(Change::Lost | Change::Gap) => self.retry(),
             Some(Change::Ready) => self.connection = Connection::Ready,
@@ -324,7 +346,7 @@ impl Worker {
 mod tests {
     use super::*;
     use std::fs;
-    use volume_scout_core::ProfileStatus;
+    use volume_scout_core::{ProfileKey, ProfileStatus};
 
     fn paths(root: &Path) -> Paths {
         Paths::resolve(|key| match key {
@@ -437,8 +459,10 @@ mod tests {
         assert_eq!(current.snapshot.freshness, ProfileStatus::Current);
         assert_eq!(current.snapshot.profiles.len(), 1);
         assert!(current.snapshot.apps.is_empty());
-        assert!(Fr.profiles(&current.snapshot).contains("node.name:Radio"));
-        assert!(!Fr.profiles(&current.snapshot).contains("Private"));
+        assert_eq!(
+            current.snapshot.profiles[0].0.key,
+            ProfileKey::NodeName("Radio".into())
+        );
 
         write(
             &path,
@@ -485,9 +509,9 @@ mod tests {
         assert_eq!(recovered.profile_diagnostic, None);
         assert_eq!(recovered.snapshot.freshness, ProfileStatus::Current);
         assert_eq!(recovered.snapshot.profiles[0].0.gain, Some(0.));
-        assert!(
-            En.profiles(&recovered.snapshot)
-                .contains("media.role:Music")
+        assert_eq!(
+            recovered.snapshot.profiles[0].0.key,
+            ProfileKey::MediaRole("Music".into())
         );
     }
 

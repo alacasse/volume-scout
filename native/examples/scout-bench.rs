@@ -31,12 +31,14 @@ fn playback(p: &Playback) -> Value {
     })
 }
 
-fn trace(session: &Session, seq: u64, change: Option<Change>) -> io::Result<()> {
+fn trace(session: &Session, seq: &mut u64, change: Option<Change>) -> io::Result<()> {
     let (event, stream) = match change {
         Some(Change::Added(s, id)) => ("added", Some((s, id))),
         Some(Change::Identified(s, id)) => ("identified", Some((s, id))),
         Some(Change::Props(s, id)) => ("props", Some((s, id))),
         Some(Change::Removed(s, id)) => ("removed", Some((s, id))),
+        // Node states are outside this protocol and consume no trace number.
+        Some(Change::State(..)) => return Ok(()),
         Some(Change::Ready) => ("ready", None),
         Some(Change::Gap) => ("gap", None),
         Some(Change::Lost) => ("lost", None),
@@ -48,6 +50,9 @@ fn trace(session: &Session, seq: u64, change: Option<Change>) -> io::Result<()> 
         }
         None => ("end", None),
     };
+    *seq = seq
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("sequence exhausted"))?;
     let catalog = session.catalog();
     let game = catalog
         .applications()
@@ -83,7 +88,7 @@ fn trace(session: &Session, seq: u64, change: Option<Change>) -> io::Result<()> 
         .profiles()
         .find(|(p, _)| matches!(&p.key, ProfileKey::AppId(key) if key == GAME));
     let row = json!({
-        "seq": seq, "epoch": session.epoch().0, "event": event,
+        "seq": *seq, "epoch": session.epoch().0, "event": event,
         "serial": stream.map(|(s,_)|s.0), "id": stream.map(|(_,id)|id.0.to_string()),
         "activity": activity, "open": open, "last": catalog.last_live(member.id).map(playback),
         "profile_status": status, "profile": profile.and_then(|(p,_)|p.gain),
@@ -122,8 +127,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             if matches!(change, Change::Profiles { .. } | Change::Gap | Change::Lost) {
                 scanning = false;
             }
-            seq = seq.checked_add(1).ok_or("sequence exhausted")?;
-            trace(&session, seq, Some(change))?;
+            trace(&session, &mut seq, Some(change))?;
         }
         // Finish the command before processing a pipelined quit. A lost
         // connection cancels the pending reply but allows reconnection.
@@ -144,13 +148,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Err(e) => return Err(e.into()),
             },
             Some("reconnect") => session.reconnect(socket()?)?,
-            Some("quit") => {
-                return Ok(trace(
-                    &session,
-                    seq.checked_add(1).ok_or("sequence exhausted")?,
-                    None,
-                )?);
-            }
+            Some("quit") => return Ok(trace(&session, &mut seq, None)?),
             _ => return Err("unknown command".into()),
         }
         pending = None;

@@ -2,8 +2,8 @@
 
 Run [tools/check](../tools/check) from the repository root as a regular
 user. Package checks use synthetic data and temporary files. None needs
-a display or a running audio server. Both `tools/check native` and
-`tools/check panel` need PipeWire development files. Only the panel
+a display or a running audio server. The `audio-pipewire`, `native` and
+`panel` checks need PipeWire development files. Only the panel
 check needs GTK. The [isolated bench](#isolated-pipewire-bench)
 is a separate, explicit step.
 
@@ -11,15 +11,15 @@ is a separate, explicit step.
 
 - Use Python 3, a Rust 2024 toolchain with Cargo, rustfmt and Clippy, a
   linker and a temporary filesystem that allows executables.
-- `core` uses only the Rust standard library and runs offline with an empty
-  crate cache. For the other packages, provide Linux and registry access
-  or a cache containing the locked dependencies. Configuration storage
-  tests need advisory directory locks and hard links.
+- `audio-engine` and `core` use only the Rust standard library and run
+  offline with an empty crate cache. For the other packages, provide Linux
+  and registry access or a cache containing the locked dependencies.
+  Configuration storage tests need advisory directory locks and hard links.
 - Keep [config.example.toml](config.example.toml) available. Both the
   configuration and observer tests include it at compile time.
-- For `native`, supply a C compiler, `pkg-config`, the headers and link
-  libraries for PipeWire and SPA, and libclang with its resource headers
-  for bindgen. Check both modules with
+- For `audio-pipewire` and `native`, supply a C compiler, `pkg-config`, the
+  headers and link libraries for PipeWire and SPA, and libclang with its
+  resource headers for bindgen. Check both modules with
   `pkg-config --modversion libpipewire-0.3 libspa-0.2`.
 - For `panel`, also provide GTK 4.10+ and libadwaita 1.4+ development
   files and a toolchain compatible with the locked gtk-rs dependencies.
@@ -29,53 +29,71 @@ is a separate, explicit step.
 
 ```sh
 tools/check list
+tools/check audio-engine
 tools/check core
 tools/check config
 tools/check observer
 ```
 
 `list` validates the full public inventory, including the native backend,
-the panel, the example and the bench scripts, and prints it in sorted order.
+the panel, the examples and the bench scripts, and prints it in sorted order.
 It does not build anything. A package check copies the selected inputs
 and local library dependencies to a temporary tree, including uncommitted
 changes. Missing inputs or symlinks in their paths fail the check. Extra
-files are ignored. Use `tools/check all` to run core, config and observer
-from one copy without the native backend or bench.
+files are ignored. Use `tools/check all` to run `audio-engine`, `core`,
+`config` and `observer` from one copy without PipeWire, GTK or the bench.
 
-With the native prerequisites, run this additional check.
+With the native prerequisites, run both checks.
 
 ```sh
+tools/check audio-pipewire
 tools/check native
 ```
 
-It also builds the [scout-bench example](../native/examples/scout-bench.rs)
-without running it. The temporary build is removed after the check.
+The `audio-pipewire` check copies only the two audio packages and the
+check script. It builds the [minimal example](../audio-pipewire/examples/minimal.rs)
+and compiles the same code as an independent client in a temporary crate.
+The client's only direct dependencies are `audio-engine` and `audio-pipewire`.
+Its lockfile extends the adapter lockfile with the client itself. The check
+rejects extra local crates, Volume Scout packages, GTK and libadwaita in the
+resolved graph. It also prints the client's normal dependency tree.
+Build tools such as `system-deps` can use TOML during compilation.
+
+The `native` check builds the [scout-bench example](../native/examples/scout-bench.rs).
+Neither check runs an example or opens an audio connection.
 
 With the panel prerequisites, run `tools/check panel`. It builds the
-standalone executable and tests its worker, file handling, projections
-and localized text without initializing GTK. This check uses an absent
-socket in a disposable runtime directory. It does not test widgets or
-start a PipeWire server.
+standalone executable and tests the worker, file handling, projections,
+localized text, demo data and recent history without initializing GTK.
+The worker tests use an absent socket in a disposable runtime directory.
+Check the [rendered panel](#inspect-the-demo) separately.
 
-Each package uses its own manifest and lockfile. The checks verify
-dependencies, formatting, build, unit and integration tests where present, library doc tests
-and Clippy with warnings denied. Required test names must pass. Checking
-a dependent package does not run its dependencies' test suites.
+Each package uses its own manifest and lockfile. The checks verify direct
+dependencies for the package and all its local dependencies before fetching
+locked crates. They check formatting and run builds, tests and Clippy
+with `--frozen`. Tests include unit and integration suites where present
+and library doc tests. Required test names must pass. Clippy treats warnings
+as errors. Run each package separately to exercise its own test suites.
 
 | Package | What the tests cover |
 | --- | --- |
-| [panel](../panel/src/tests.rs) | Two playbacks, removal, loss and reconnection, filters, localized readings, profile ownership, offline refresh and safe favorites |
-| [core](../core/tests) | Recognition, discovery, activity, grouping, measurements, profiles, protection choices and preference validation |
+| [audio-engine](../audio-engine/tests/engine.rs) | Ordered events, opening IDs, measurements and inventory loss |
+| [audio-pipewire](../audio-pipewire/src/tests.rs) | Discovery, subscriptions, error classification and [synthetic SPA properties](../audio-pipewire/src/props.rs) |
+| [panel](../panel/src/tests.rs) | Two playbacks, removal, reconnection, filters, localized readings, profiles, favorites, [demo controls](../panel/src/demo.rs) and [recent changes](../panel/src/recent.rs) |
+| [core](../core/tests) | Recognition, [application compatibility](../core/src/compatibility/tests.rs), discovery, activity, grouping, measurements, profiles, protection choices and preference validation |
 | [config](../config/tests) | TOML diagnostics, round trips, safe saves and external edits |
-| [observer](../observer/tests) | File reads, startup and ordered events, with 33 integration scenarios plus internal checks |
-| [native](../native/src/tests.rs) | Discovery, ordered changes, reconnection with a pending scan and [synthetic SPA properties](../native/src/props.rs) |
+| [observer](../observer/tests) | File reads, startup and ordered updates to the catalog |
+| [native](../native/src/tests.rs) | Discovery, ordered changes and reconnection with a pending scan |
 
-The observer suites cover [history](../observer/tests/history.rs) (4),
-[startup](../observer/tests/startup.rs) (5),
-[single readings](../observer/tests/observation.rs) (7),
-[ordered events](../observer/tests/live.rs) (6) and
-[saved profiles](../observer/tests/profiles.rs) (11). To focus on a suite
-during development, select its manifest and test target explicitly.
+The observer suites cover [history](../observer/tests/history.rs),
+[startup](../observer/tests/startup.rs),
+[single readings](../observer/tests/observation.rs),
+[ordered events](../observer/tests/live.rs),
+[saved profiles](../observer/tests/profiles.rs) and
+[simulated gain decisions](../observer/tests/simulation.rs).
+The simulations report what would be restored on synthetic traces without
+applying a gain. To focus on a suite during development, select its
+manifest and test target explicitly.
 
 ```sh
 cargo test --locked --manifest-path observer/Cargo.toml --test profiles
@@ -93,6 +111,48 @@ what a running audio server emits or what a desktop session restores.
 The native tests hold a profile read open across a simulated disconnect
 and reconnect. They exercise both late success and late failure. The
 bench below tests an actual relay disconnect after the scans have finished.
+
+## Inspect the demo
+
+Use a disposable graphical session with a fresh home and runtime directory.
+Keep the desktop session bus, audio sockets and personal files outside it.
+Build the panel and pass `--demo` explicitly. Running the executable without
+arguments starts normal observation.
+
+```sh
+out=$(mktemp -d)
+cargo build --locked --manifest-path panel/Cargo.toml --target-dir "$out"
+"$out/debug/volume-scout-panel" --demo
+```
+
+Confirm the demo banner before interacting. Try English and French, light
+and dark system themes, and a narrow window as well as the default size.
+
+- On **Home**, expand Chromium. Check that each playback has its own
+  gain, mute and channel readings. Use **Ctrl+G** repeatedly to see
+  the first gain change, reach zero and become unknown. The second playback
+  should stay muted at its own gain.
+- Press **Ctrl+P** twice. The first Chromium playback's mixing ceiling
+  changes from 10 to 0.5 and back. Its gain, mute and channel settings
+  stay unchanged. Use the clock to verify both ceiling changes in the
+  inspector. A missing gain must not hide a known ceiling.
+- Select **All**, search for an inactive application and mark it as a
+  favorite. Return to the default filter and check that it appears there.
+  Restart the demo to verify that the change was temporary.
+- Open history from Chromium's card. Check that unrelated applications
+  are absent. Go back and verify the filter, scroll position and expanded
+  details on **Home**.
+- Use **Ctrl+O** to disconnect and reconnect. Lost visibility must not
+  imply that all playbacks closed. Check that **Protection** shows saved
+  choices without claiming active protection. Search for `Music` in
+  **Profiles** and refresh. The saved gain should change independently
+  of the live readings.
+- In **History**, search, change the sort order and select a row. Scroll
+  the list while checking that the inspector retains the selected details.
+  Switch between changes in this window and imported entries.
+
+The demo uses fictional data. It cannot validate a real connection,
+desktop audio changes or persistence of user preferences.
 
 ## Isolated PipeWire bench
 
@@ -218,7 +278,8 @@ diff -u "$out/tracked" "$out/inputs"
 tools/check all
 ```
 
-For backend changes, also run `tools/check native` inside that export.
+For backend changes, also run `tools/check audio-pipewire` and
+`tools/check native` inside that export.
 For desktop changes, run `tools/check panel` there as well.
 Report the isolated bench separately from package checks.
 

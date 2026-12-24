@@ -47,17 +47,21 @@ fn two_playbacks_removal_loss_and_reconnection() {
     catalog.set_favorite(id, true).unwrap();
     let frame = Snapshot::from(&catalog);
     assert_eq!(frame.apps.len(), 1);
-    assert_eq!(frame.unattributed.unwrap().len(), 1);
+    assert_eq!(frame.unattributed.as_ref().unwrap().len(), 1);
     let app = &frame.apps[0];
     assert!(Filter::Main.includes(app));
     let open = app.open.as_deref().unwrap();
     assert_eq!(open.len(), 2);
     let (first, second) = (&open[0], &open[1]);
     assert_ne!(first.id, second.id);
-    let summary = Fr.summary(Some(open));
-    assert!(summary.contains("2 lectures"));
-    assert!(summary.contains("Gain 0,125   ·   Sourdine désactivée"));
-    assert!(summary.contains("Gain 0   ·   Sourdine activée"));
+    assert_eq!(Fr.app_summary(app, &frame), "2 lectures");
+    let current = Fr.playbacks(open, Some(app));
+    assert!(current.contains(&format!(
+        "#{}   Gain 0,125   ·   Sourdine désactivée",
+        first.id.0
+    )));
+    assert!(current.contains(&format!("#{}   Gain 0   ·   Sourdine activée", second.id.0)));
+    assert!(Fr.details(app, &frame).starts_with(&current));
 
     live.audio_event(&mut catalog, epoch, &Event::Removed(b));
     let one = Snapshot::from(&catalog);
@@ -72,7 +76,7 @@ fn two_playbacks_removal_loss_and_reconnection() {
     live.audio_event(&mut catalog, epoch, &measure(a, None, false));
     let missing = Snapshot::from(&catalog);
     assert!(
-        En.app_summary(&missing.apps[0], &missing)
+        En.details(&missing.apps[0], &missing)
             .contains("Gain unknown")
     );
     live.audio_event(&mut catalog, epoch, &Event::Lost);
@@ -120,7 +124,10 @@ fn inactive_gain_requires_a_visible_dedicated_link() {
     for scope in [None, Some(ProfileScope::Shared)] {
         c.update_profiles(scan(scope));
         assert_eq!(summary(&c), "Inactive");
-        assert!(Fr.profiles(&Snapshot::from(&c)).contains("Gain mémorisé 0"));
+        let visible = Snapshot::from(&c).profiles;
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].1, None);
+        assert!(Fr.saved_levels(&visible[0].0).contains("Gain mémorisé 0"));
     }
     c.update_profiles(scan(Some(ProfileScope::Dedicated)));
     assert!(summary(&c).contains("Gain mémorisé 0"));
@@ -133,6 +140,7 @@ fn inactive_gain_requires_a_visible_dedicated_link() {
         id: PlaybackId(4),
         identity: Some(id),
         gain: None,
+        ceiling: None,
         mute: None,
         channels: None,
         scope: None,
@@ -142,7 +150,7 @@ fn inactive_gain_requires_a_visible_dedicated_link() {
     c.replace_playbacks(Some(vec![])).unwrap();
     c.restrict_profiles(Some(vec![key]));
     assert_eq!(summary(&c), "Inactive");
-    assert!(!Fr.profiles(&Snapshot::from(&c)).contains("radio"));
+    assert!(Snapshot::from(&c).profiles.is_empty());
 }
 
 #[test]
@@ -168,7 +176,9 @@ fn filters_are_independent_and_history_never_creates_apps() {
     assert_eq!(count(Filter::Main), 0);
     assert_eq!(count(Filter::All), 2);
     assert_eq!(count(Filter::Protection), 1);
-    assert!(En.history(&frame).contains("Historical gain 0.35"));
+    assert_eq!(frame.history.len(), 1);
+    assert_eq!(frame.history[0].title, "Old radio");
+    assert_eq!(En.level(frame.history[0].gain), "0.35");
     let details = En.details(&frame.apps[0], &frame);
     assert!(!details.contains("0.35"));
     assert!(details.contains("Requested gain 1"));
@@ -195,5 +205,111 @@ fn same_label_retains_distinguishing_criteria() {
     for (app, binary) in snapshot.apps.iter().zip(["player-a", "player-b"]) {
         assert_eq!(app.label, "Radio");
         assert!(Fr.details(app, &snapshot).contains(binary));
+    }
+}
+
+#[test]
+fn independent_ceiling_survives_missing_gain_without_replacing_it() {
+    use volume_scout_observer::NodeState;
+
+    let mut catalog = Catalog::new([]).unwrap();
+    let epoch = Epoch(1);
+    let mut live = LivePlaybacks::new(&mut catalog, epoch);
+    let stream = |serial| StreamId {
+        epoch,
+        serial: Serial(serial),
+    };
+    let (a, b) = (stream(1), stream(2));
+    let identify =
+        |s| Event::Identified(s, Identity::new(None, Some("Radio"), Some("radio"), None));
+    let measure = |s, gain, ceiling| {
+        Event::Props(
+            s,
+            Levels {
+                gain,
+                ceiling,
+                ..Default::default()
+            },
+        )
+    };
+    for event in [
+        Event::Added(a),
+        identify(a),
+        measure(a, Some(0.25), Some(10.)),
+        Event::Added(b),
+        identify(b),
+        measure(b, None, Some(0.)),
+        Event::Ready,
+    ] {
+        live.audio_event(&mut catalog, epoch, &event);
+    }
+    let first = Snapshot::from(&catalog);
+    let app = &first.apps[0];
+    let open = app.open.as_ref().unwrap();
+    let (gain_source, ceiling_source) = (open[0].id, open[1].id);
+    assert_eq!((open[0].gain, open[0].ceiling), (Some(0.25), Some(10.)));
+    assert_eq!((open[1].gain, open[1].ceiling), (None, Some(0.)));
+    let member = &app.members[0];
+    assert_eq!(member.last.as_ref(), Some(&open[0]));
+    assert_eq!(member.last_ceiling, Some((ceiling_source, 0.)));
+    let details = Fr.details(app, &first);
+    assert!(details.contains("Plafond de mixage 10"));
+    assert!(details.contains("Gain inconnu   ·   Sourdine inconnue   ·   Plafond de mixage 0"));
+    assert!(details.contains(&format!(
+        "Dernier plafond de mixage   ·   Lecture #{}   ·   0×",
+        ceiling_source.0
+    )));
+
+    live.audio_event(&mut catalog, epoch, &Event::State(b, NodeState::Suspended));
+    assert_eq!(Snapshot::from(&catalog), first);
+    live.audio_event(&mut catalog, epoch, &Event::Removed(b));
+    live.audio_event(&mut catalog, epoch, &measure(a, Some(0.75), None));
+    let second = Snapshot::from(&catalog);
+    let app = &second.apps[0];
+    let p = &app.open.as_ref().unwrap()[0];
+    assert_eq!((p.id, p.gain, p.ceiling), (gain_source, Some(0.75), None));
+    assert_eq!(app.members[0].last.as_ref(), Some(p));
+    assert_eq!(app.members[0].last_ceiling, member.last_ceiling);
+    let details = En.details(app, &second);
+    assert!(details.contains("Mixing ceiling unknown"));
+    assert!(details.contains(&format!(
+        "Last mixing ceiling   ·   Playback #{}   ·   0×",
+        ceiling_source.0
+    )));
+    live.audio_event(&mut catalog, epoch, &Event::Lost);
+    let offline = Snapshot::from(&catalog);
+    assert_eq!(offline.apps[0].open, None);
+    assert_eq!(offline.apps[0].members[0].last_ceiling, member.last_ceiling);
+}
+
+#[test]
+fn ceiling_details_retain_precision_on_both_sides_of_unity() {
+    let id = IdentityId(1);
+    let mut catalog = Catalog::new([(id, "Radio".into())]).unwrap();
+    let sample = |ceiling| Playback {
+        id: PlaybackId(1),
+        identity: Some(id),
+        gain: None,
+        ceiling: Some(ceiling),
+        mute: None,
+        channels: None,
+        scope: None,
+    };
+    for (iteration, (value, en, fr)) in [
+        (0.99999, "0.99999×", "0,99999×"),
+        (1.00001, "1.00001×", "1,00001×"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = sample(value);
+        catalog.record_live(iteration as u64 + 1, &p);
+        catalog.replace_playbacks(Some(vec![p])).unwrap();
+        let snapshot = Snapshot::from(&catalog);
+        for (lang, expected) in [(En, en), (Fr, fr)] {
+            let details = lang.details(&snapshot.apps[0], &snapshot);
+            // Current playback and the independent last ceiling.
+            assert_eq!(details.matches(expected).count(), 2);
+        }
     }
 }

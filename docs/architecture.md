@@ -3,9 +3,50 @@
 The [catalog](../core/src/lib.rs) is the in-memory model. The
 [configuration library](../config/src/lib.rs) reads and saves preferences.
 The [observer](../observer/src/lib.rs) reads files at explicit paths and
-translates events supplied by its caller. The optional [native backend](../native/src/lib.rs)
+projects playback events onto the catalog. The optional [native backend](../native/src/lib.rs)
 owns a PipeWire connection and feeds those events to the observer.
 Only the caller selects the socket. No library writes to the graph.
+
+## Playback tracking without Volume Scout
+
+The [engine](../audio-engine/src/lib.rs) tracks openings, not applications.
+For an in-memory source, start with `Engine::new(epoch)`. Pass each event to
+`apply(epoch, &event)` once. Share its returned transition and the engine's
+current state before applying the next event. Two views can read the same
+transition without competing for it. An ignored event returns `None`.
+
+For example, two players named Chromium can open at 0.25 and 0.50. Each
+has its own opening ID even if neither can be attributed to an application.
+A repeated 0.25 is another reception. If both close before discovery ends,
+the transitions still carry the readings and the closing IDs, even though
+the first complete inventory is empty. Losing the connection does **not**
+confirm inactivity. Reconnect with a higher epoch. An opening ID is
+local to one engine, not a persistent identity.
+
+The [PipeWire adapter](../audio-pipewire/src/lib.rs) accepts a connected
+socket and a callback. Queue both audio events and sync replies in callback
+order. Resolve a sync reply at its position in that queue, not ahead of
+earlier audio events. The [minimal client](../audio-pipewire/examples/minimal.rs)
+does not need a catalog, preferences, history or GTK. Volume Scout uses
+the same adapter and engine, adding profile replies to its own queue.
+
+## Mixing controls and node state
+
+An open playback need not be running. A node state update does not
+replace its measurements, and running does not prove that samples are
+audible. The engine exposes the state independently of attribution.
+
+The engine also tracks optional mixing controls: floor, ceiling,
+volume lock, software mute and software channel levels. For example, a
+playback may report a gain of 1 and two channel levels of 1 while its
+`channelmix.max-volume` drops from 10 to 0.5. These are settings, not
+signal measurements. A ceiling is not a multiplier. Software levels
+can replace ordinary channel levels in the mixer; their presence alone
+does not tell a client which set is in use.
+
+The catalog projects the ceiling alongside the original playback
+readings. A client interested in the other controls can read the
+engine's ordered transitions without a catalog or GTK.
 
 ## Which gain?
 
@@ -25,6 +66,25 @@ why the catalog keeps these values separate.
 Reading the updated profile changes only the saved state. A stored gain
 cannot tell us who set it, whether it was intentional or which playback
 used it. No library applies a gain.
+
+## Simulating a protection decision
+
+The [simulation](../core/src/simulation.rs) is separate from the panel,
+the engine and the user's preferences. Its [test client](../observer/tests/simulation.rs)
+feeds ordered transitions and the matching catalog state into a trial.
+It models **Codex as the trigger**, not necessarily the player that became
+quieter. A music playback drops from 0.50 to 0.125. The test supplies
+evidence that one dictation episode applied this change and ended. It
+also assumes opt-in, isolation, continuity and no intervening user choice
+or competing episode. These are synthetic inputs, not PipeWire facts.
+
+With those assumptions the trial can return `WouldRestore` for that
+opening at 0.50 once. With the same readings but no evidence of the
+episode's end, it returns nothing. A volume lock at the start or a
+simultaneous change to the mixing controls also rules out this gain-only
+scenario. Closing the opening cancels the trial;
+no decision follows the profile to a new opening. This checks decision
+logic, not real incident detection, safe writes or profile recovery.
 
 ## Startup and history
 
@@ -118,7 +178,8 @@ a stream within it. Each opening gets its own playback ID.
    `audio_event(&mut catalog, epoch, &event)` in reception order, using the
    originating epoch even for events without a stream ID.
 2. Send `Added` for each opening, `Identified` as evidence arrives, `Props`
-   for measurements and `Removed` on closure. For a reserved technical
+   for measurements, `State` for node state and `Removed` on closure.
+   For a reserved technical
    player, pass `identity.reserved_player()` to `Identified` so the tracker
    withdraws the pending opening. A silent, unmeasured or unattributed
    opening still belongs in the inventory.
@@ -132,12 +193,24 @@ a stream within it. Each opening gets its own playback ID.
    epoch and repeat discovery. Old events are ignored. A profile read
    failure belongs on the profile path.
 
+Use `LivePlaybacks::apply` **instead of** `audio_event` when you also need
+the ordered transition. The tracker projects the same engine inventory
+onto the catalog, keeping attribution and pending readings separately.
+For instance, identifying a reserved player withdraws it from the product
+view without inventing a closure in the engine.
+
 A valid live gain, including zero, carries mute and channels from that
 same reading. Missing gain leaves the current gain unknown and preserves
 the last measurement. When two openings belong to one member, the last
 gain follows the original order of `Props`, even if identification comes
 late. Closing streams, regrouping members and losing the connection do
 not erase those readings. They stay in memory and out of exported preferences.
+
+`last_ceiling(member_id)` returns the opening ID and value of the most
+recent valid mixing ceiling independently. For example, a ceiling
+received without a gain updates this pair but leaves `last_live` alone.
+The two readings can come from different openings. Neither fills a
+missing field in the current playback.
 
 ## Native PipeWire session
 
@@ -148,7 +221,13 @@ Each `poll()` applies at most one change. On `Some(change)`, read
 that change did. A poll can return `None` during discovery or while
 waiting for input. Keep polling.
 
-The [connection](../native/src/connection.rs) follows visible
+Use `Session::transition()` for the values of the audio event just
+processed and `Session::engine()` for the corresponding raw inventory.
+Read both before polling again. Two readers can borrow the same event.
+An idle poll, ignored input or profile reply clears the transition.
+The GTK snapshot is not a record of all events.
+
+The [connection](../audio-pipewire/src/connection.rs) follows visible
 `Stream/Output/Audio` nodes. Discovery waits for three matching PipeWire
 sync replies in order. The first covers the registry, the second covers
 bindings to the initial nodes and the third covers subscriptions to their
@@ -167,17 +246,27 @@ ignored while its removal is being synchronized.
 Core errors cause `Lost` with one narrow exception. The backend accepts
 PipeWire 1.6.12's exact `-ENOENT` diagnostic `unknown resource <proxy> op:1`
 once if it still holds that local proxy after removal and the
-`subscribe_params` request has had no reply. [Synthetic tests](../native/src/tests.rs)
+`subscribe_params` request has had no reply. [Synthetic tests](../audio-pipewire/src/tests.rs)
 cover the classification. The [isolated bench](testing.md#removal-during-subscription)
 holds a second playback's subscription across its removal and checks the
 server diagnostic through the removal sync reply. It also requires a fresh
 measurement of the surviving playback on the same connection. A successful
 measurement alone cannot establish that the server sent this diagnostic.
 
-The [decoder](../native/src/props.rs) reads volume, mute, channel levels
-and channel map separately. An absent or empty map supplies no positions.
+The [decoder](../audio-pipewire/src/props.rs) reads volume, mute, channel levels,
+channel map, software mute and software levels separately. It reads only
+`channelmix.min-volume`, `channelmix.max-volume` and
+`channelmix.lock-volumes` from the nested `params` structure.
+An absent or empty map supplies no positions.
 A malformed map or one that disagrees with the channel count invalidates
 the channel levels. Valid gain and mute still apply.
+
+One node can report several `Props` objects. Enumeration cursors do not
+identify the mixer. The adapter ignores a filter object containing only
+unrelated parameters. Each accepted mixing object replaces the measurement:
+a ceiling-only reading does not borrow a gain from a previous callback.
+If multiple objects report mixing controls, the client sees successive
+readings, not a merged snapshot or proof that they belong to one control.
 
 Stream changes pair PipeWire's `object.serial` with an opaque playback ID.
 For example, after `Removed` the opening is absent from the current
@@ -196,15 +285,17 @@ new epoch's profiles.
 
 ## Using the panel
 
-The first view shows favorites and active applications once each. Choose
-**All applications** to see other known entries, including inactive ones.
-**Protection choices** lists configured applications even during global
-suspension. These preferences cannot establish whether a rule is loaded.
-Unattributed playbacks have their own expandable row in the first two
-views. The panel looks for themed icons matching identity criteria and
-falls back to a generic application icon.
+**Home** shows favorites and active applications once each. Choose
+**All** to search known applications, including inactive ones, by name
+or identity criteria. Unattributed playbacks have their own card.
+The panel looks for themed icons matching identity criteria and
+falls back to initials. Use the clock on an application card to inspect
+its recent changes, then use the back arrow to return to the list.
+The filter uses the catalog application ID, not the display name.
+Imported records do not belong to this filtered view.
 
-Expand a row to see every playback and its channels in backend order.
+Each playback has its own gain, mixing ceiling and mute state. The gauge shows a gain
+setting, not signal strength. Expand a card to see channels in backend order.
 Playback numbers identify openings for the lifetime of the panel.
 Identity numbers are local to a row. Check the listed criteria to
 distinguish applications that share a display name. Each
@@ -213,7 +304,11 @@ that already closed. If a gain is missing, the current reading stays
 unknown even when a last reading exists. The panel follows the system
 theme and chooses English or French from the user's language preferences.
 
-**Saved profiles** shows the last complete visible scan. Use the refresh
+**Protection** lists configured applications even during global
+suspension. These are saved preferences. The panel neither activates
+protection nor changes audio.
+
+**Profiles** shows the last complete visible scan. Use the refresh
 button to read the file again. An incomplete read marks retained data
 as outdated. The panel shows the first blocking problem or, if there
 is none, the first warning. A line diagnostic gives the one-based line
@@ -221,7 +316,19 @@ number and issue. A file read error instead gives the failure category
 when available. Neither diagnostic includes file paths, keys or payloads.
 A successful clean refresh clears the diagnostic. An inactive row can show a labeled saved gain only when
 the catalog links the profile to one of its identities. Current file
-scans cannot prove that link. **History** shows imported records separately.
+scans cannot prove that link.
+
+**History** separates imported records from changes on attributed
+playbacks in this window. The panel retains the latest 200 gain changes
+and the latest 200 ceiling changes. A single reception changing both
+appears once. When one change expires, the other stays visible.
+Use the **Changes** menu to filter by setting. Select a row to inspect
+it. For example,
+`0.5 → 0.125` tells you which playback changed, not who changed it or
+which value is right. Closing the panel discards these changes. It
+does not update the imported file.
+
+### Live files and preferences
 
 The [worker](../panel/src/backend.rs) loads preferences and history once
 at startup, then scans profiles. It uses these paths.
@@ -251,9 +358,21 @@ worker. Connected scans use the session's asynchronous reader. Both update
 `Session::profile_diagnostic()` alongside the accepted scan. An expired
 reply after reconnection changes neither the data nor the diagnostic.
 
-All events reach the catalog in order. The worker publishes the latest
+All events reach the catalog in order. The worker tracks
+[changes](../panel/src/recent.rs) before updating GTK. It compares
+known gains and ceilings independently for the same opening and
+attributed identity in a complete inventory. A missing field breaks
+continuity for that field only. Lost attribution or disconnection
+breaks both comparisons. The first known value after a break establishes
+a new baseline, not a change.
+
+The worker publishes the latest
 [owned snapshot](../panel/src/model.rs) and typed diagnostics in one slot.
 GTK can skip intermediate frames. The [presentation](../panel/src/ui.rs)
-keeps expanders by application ID, sends favorite and refresh commands
+keeps cards by application ID, sends favorite and refresh commands
 and uses [localized text](../panel/src/i18n.rs). The session never owns
 widgets or translates messages.
+
+With [`--demo`](../panel/src/demo.rs), an in-memory source replaces
+the worker. The same GTK views receive synthetic snapshots and handle
+favorite and refresh actions without saving to disk.

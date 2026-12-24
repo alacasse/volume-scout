@@ -120,8 +120,10 @@ impl Catalog {
             return Ok(id);
         }
 
-        let mut criteria =
-            Criteria::suggest(observed, scope).ok_or(DiscoveryError::InsufficientProperties)?;
+        let mut criteria = self
+            .compatibility
+            .suggest(observed, scope)
+            .ok_or(DiscoveryError::InsufficientProperties)?;
         let required = criteria.properties();
         if required.app_id.is_none() && required.binary.is_none() {
             return Err(DiscoveryError::InsufficientProperties);
@@ -131,9 +133,9 @@ impl Catalog {
         // when the rules share a field. Independent fields can coexist
         // until a real opening supplies both and recognition is ambiguous.
         let overlaps = |new: &Criteria| {
-            self.criteria
-                .values()
-                .any(|old| old.shares_field(new.properties()) && old.overlaps(new))
+            self.criteria.values().any(|old| {
+                old.shares_field(new.properties()) && old.overlaps(self.compatibility, new)
+            })
         };
         if overlaps(&criteria) {
             criteria = Criteria::new(observed).expect("a suggestion requires nonempty properties");
@@ -156,35 +158,42 @@ impl Catalog {
         Ok(id)
     }
 
-    pub(super) fn resolve(
+    /// Resolve against existing criteria without changing the catalog.
+    /// Only `Ok(Some(id))` attributes the opening. `Ok(None)` means no
+    /// competing member was found. Discovery still needs enough evidence
+    /// to create non-overlapping criteria. Retry an error with more facts.
+    pub fn resolve(
         &self,
         observed: AudioProperties<'_>,
     ) -> Result<Option<IdentityId>, DiscoveryError> {
-        let matched = match self.recognize(observed) {
-            Recognition::Ambiguous => return Err(DiscoveryError::Ambiguous),
-            Recognition::NameOnly(_) => return Err(DiscoveryError::InsufficientProperties),
-            Recognition::Unique(id) => Some(id),
-            Recognition::NoMatch => None,
-        };
-        // A sibling may be excluded and require a different property entirely.
-        // Independent applications need actual common evidence to compete.
-        for app in self.known.values() {
-            let same_group = matched.is_some_and(|id| app.member(id).is_ok());
-            for member in &app.identities {
-                let Some(rule) = self.criteria(member.id) else {
-                    continue;
-                };
-                if Some(member.id) == matched {
-                    if rule.properties().is_codex_profile_only() {
-                        return Err(DiscoveryError::InsufficientProperties);
-                    }
-                } else if (same_group || rule.shares_field(observed)) && rule.could_match(observed)
-                {
-                    return Err(DiscoveryError::InsufficientProperties);
-                }
+        let observed = observed.nonempty();
+        match self.recognize(observed) {
+            Recognition::Unique(id) => Ok(Some(id)),
+            Recognition::Ambiguous => Err(DiscoveryError::Ambiguous),
+            Recognition::NoMatch if !self.has_competitor(None, observed) => Ok(None),
+            Recognition::NoMatch | Recognition::NameOnly(_) | Recognition::Unconfirmed(_) => {
+                Err(DiscoveryError::InsufficientProperties)
             }
         }
-        Ok(matched)
+    }
+
+    // An excluded sibling may require a different property entirely.
+    // Independent applications need actual common evidence to compete.
+    pub(crate) fn has_competitor(
+        &self,
+        matched: Option<IdentityId>,
+        observed: AudioProperties<'_>,
+    ) -> bool {
+        self.known.values().any(|app| {
+            let same_group = matched.is_some_and(|id| app.member(id).is_ok());
+            app.identities.iter().any(|member| {
+                Some(member.id) != matched
+                    && self.criteria(member.id).is_some_and(|rule| {
+                        (same_group || rule.shares_field(observed))
+                            && rule.could_match(self.compatibility, observed)
+                    })
+            })
+        })
     }
 
     fn unused_identity(&self) -> IdentityId {

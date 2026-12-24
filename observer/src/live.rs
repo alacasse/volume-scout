@@ -1,29 +1,39 @@
-//! Ordered playback events from a single audio owner. No backend or UI setup.
-use crate::{Epoch, Event, Identity, Levels, PlaybackIds, PlaybackObservation, StreamId};
-use volume_scout_core::{Catalog, Playback, PlaybackId};
+//! Project a single ordered audio source into the catalog.
+use crate::{Epoch, Event, Identity, Levels, PlaybackObservation, StreamId};
+use audio_engine::{Engine, Inventory, Opening, OpeningId, Transition};
+use std::collections::HashMap;
+use volume_scout_core::{Catalog, IdentityId, Playback, PlaybackId};
 
-const MAX_OPEN: usize = 256;
-
-#[derive(PartialEq, Eq)]
-enum Connection {
-    Discovering,
-    Ready,
-    Disconnected,
-}
-
-struct Opening {
-    stream: StreamId,
+/// Product evidence only. The engine owns membership of the inventory,
+/// current levels, and the order in which openings appear.
+#[derive(Default)]
+struct Attribution {
     source: Option<Identity>,
-    current: Playback,
-    // Retain the last measured gain if identification trails Props, even
-    // if an intervening read no longer supplies a current gain.
-    pending: Option<(u64, Playback)>,
+    member: Option<IdentityId>,
+    // Never transfer older measurements across contradictory evidence.
+    discard_through: u64,
+    // The last valid gain and ceiling can precede identification, and
+    // they can belong to different readings. Never combine their fields.
+    pending: Vec<(u64, Playback)>,
 }
 
-impl Opening {
-    fn identify(&mut self, catalog: &mut Catalog, source: &Identity) {
-        let observed = PlaybackObservation::new(self.current.id, Some(source), &Levels::default());
-        let props = observed.properties;
+impl Attribution {
+    fn reserved(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.reserved)
+    }
+
+    fn identify(&mut self, catalog: &mut Catalog, received: u64, source: &Identity) {
+        if self.reserved() {
+            return;
+        }
+        if source.reserved {
+            *self = Self {
+                source: Some(source.clone()),
+                ..Self::default()
+            };
+            return;
+        }
+        let props = source.properties();
         let label = props
             .name
             .or(props.binary)
@@ -33,13 +43,11 @@ impl Opening {
             .discover(label, props, PlaybackObservation::APP_ID_SCOPE)
             .ok();
 
-        // Additional evidence may resolve a pending opening. Never transfer
-        // readings from a different member or a contradictory source.
         let conflicts = |old: Option<&str>, new: Option<&str>| {
             old.filter(|v| !v.is_empty())
                 .is_some_and(|v| new != Some(v))
         };
-        if self.current.identity.is_some() && self.current.identity != member
+        if self.member.is_some() && self.member != member
             || self.source.as_ref().is_some_and(|old| {
                 let old = old.properties();
                 conflicts(old.app_id, props.app_id)
@@ -47,87 +55,106 @@ impl Opening {
                     || conflicts(old.binary, props.binary)
             })
         {
-            self.current = observed.playback;
-            self.pending = None;
-        } else {
-            self.current.scope = observed.playback.scope;
+            self.discard_through = received;
+            self.pending.clear();
         }
-        self.current.identity = member;
+        self.member = member;
         self.source = Some(source.clone());
-        if let Some(id) = member
-            && let Some((received, mut sample)) = self.pending.take()
-        {
-            sample.identity = Some(id);
-            sample.scope.clone_from(&self.current.scope);
-            catalog.record_live(received, &sample);
+        if let Some(id) = member {
+            for (received, mut sample) in self.pending.drain(..) {
+                sample.identity = Some(id);
+                sample.scope = source.scope();
+                catalog.record_live(received, &sample);
+            }
+        }
+        if let Some(key) = source.application_key() {
+            catalog.unmask_live_application(&key);
         }
     }
 
-    fn measure(&mut self, catalog: &mut Catalog, received: u64, levels: &Levels) {
-        let mut sample =
-            PlaybackObservation::new(self.current.id, self.source.as_ref(), levels).playback;
-        sample.identity = self.current.identity;
-        if sample.gain.is_some() {
-            if sample.identity.is_some() {
-                catalog.record_live(received, &sample);
-            } else {
-                self.pending = Some((received, sample.clone()));
-            }
+    fn playback(&self, id: OpeningId, levels: &Levels) -> Playback {
+        let mut sample = PlaybackObservation::from_validated(
+            PlaybackId(id.number()),
+            self.source.as_ref(),
+            levels,
+        )
+        .playback;
+        sample.identity = self.member;
+        sample
+    }
+
+    fn measure(&mut self, catalog: &mut Catalog, id: OpeningId, received: u64, levels: &Levels) {
+        if self.reserved() {
+            return;
         }
-        self.current = sample;
+        let sample = self.playback(id, levels);
+        if self.member.is_some() {
+            catalog.record_live(received, &sample);
+        } else {
+            // Keep at most two complete readings in reception order.
+            let earlier = self.pending.drain(..).rev().find(|(_, old)| {
+                (sample.gain.is_none() && old.gain.is_some())
+                    || (sample.ceiling.is_none() && old.ceiling.is_some())
+            });
+            self.pending.extend(earlier);
+            self.pending.push((received, sample));
+        }
+    }
+
+    fn project(&self, opening: &Opening) -> Option<Playback> {
+        if self.reserved() {
+            return None;
+        }
+        let levels = opening
+            .measurement
+            .as_ref()
+            .filter(|m| m.received > self.discard_through)
+            .map(|m| &m.levels);
+        Some(self.playback(opening.id, levels.unwrap_or(&Levels::default())))
     }
 }
 
 /// Keep one tracker for the lifetime of the catalog returned by load_catalog.
 /// Pass the same mutable catalog on each call, including after reconnects.
 pub struct LivePlaybacks {
-    epoch: Epoch,
-    connection: Connection,
-    ids: PlaybackIds,
-    open: Vec<Opening>,
-    received: u64,
+    engine: Engine,
+    attribution: HashMap<OpeningId, Attribution>,
 }
 
 impl LivePlaybacks {
-    /// Look up an opening even during discovery. Capture this before removal.
+    /// Read the raw inventory at the last accepted transition. Technical
+    /// players remain visible here even when excluded from the catalog.
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    /// Look up a product opening even during discovery. Capture this before removal.
     pub fn playback_id(&self, stream: StreamId) -> Option<PlaybackId> {
-        self.open
-            .iter()
-            .find(|s| s.stream == stream)
-            .map(|s| s.current.id)
+        let id = self.engine.opening(stream)?.id;
+        (!self.attribution.get(&id).is_some_and(Attribution::reserved))
+            .then_some(PlaybackId(id.number()))
     }
 
     /// A gap, loss or tracker limit requires a fresh connection before Ready.
     pub fn disconnected(&self) -> bool {
-        self.connection == Connection::Disconnected
+        self.engine.inventory() == Inventory::Lost
     }
 
     /// Begin discovery. No inventory is authoritative before Ready.
     pub fn new(catalog: &mut Catalog, epoch: Epoch) -> Self {
         Self::publish(catalog, None);
         Self {
-            epoch,
-            connection: Connection::Discovering,
-            ids: PlaybackIds::default(),
-            open: Vec::new(),
-            received: 0,
+            engine: Engine::new(epoch),
+            attribution: HashMap::new(),
         }
     }
 
     /// Only a fresh, higher epoch can restore visibility after a gap or loss.
     pub fn reconnect(&mut self, catalog: &mut Catalog, epoch: Epoch) {
-        if epoch.0 > self.epoch.0 {
-            self.invalidate(catalog);
-            self.epoch = epoch;
-            self.connection = Connection::Discovering;
+        if self.engine.reconnect(epoch) {
+            self.attribution.clear();
+            Self::publish(catalog, None);
         }
-    }
-
-    fn invalidate(&mut self, catalog: &mut Catalog) {
-        self.connection = Connection::Disconnected;
-        self.open.clear();
-        self.ids.clear();
-        Self::publish(catalog, None);
     }
 
     fn publish(catalog: &mut Catalog, snapshot: Option<Vec<Playback>>) {
@@ -141,63 +168,65 @@ impl LivePlaybacks {
     /// failures as audio gaps. Include reserved identity announcements so a
     /// pending technical player can be withdrawn before any attribution.
     pub fn audio_event(&mut self, catalog: &mut Catalog, epoch: Epoch, event: &Event) {
-        if epoch != self.epoch || self.connection == Connection::Disconnected {
-            return;
+        self.apply(catalog, epoch, event);
+    }
+
+    /// Apply once, then read both the catalog and [`Self::engine`] before the
+    /// next event. The returned facts include unassigned and technical players.
+    pub fn apply(
+        &mut self,
+        catalog: &mut Catalog,
+        epoch: Epoch,
+        event: &Event,
+    ) -> Option<Transition> {
+        let transition = self.engine.apply(epoch, &event.raw())?;
+        // State is observable in the engine but changes no catalog field.
+        if matches!(transition.event, audio_engine::Event::State(..)) {
+            return Some(transition);
         }
-        match event {
-            Event::Gap | Event::Lost => return self.invalidate(catalog),
-            Event::Ready => self.connection = Connection::Ready,
-            Event::Added(stream) => {
-                if stream.epoch != epoch {
-                    return;
+        if let Some(id) = transition.opening {
+            match (&transition.event, event) {
+                (audio_engine::Event::Identified(..), Event::Identified(_, source)) => {
+                    self.attribution.entry(id).or_default().identify(
+                        catalog,
+                        transition.received,
+                        source,
+                    );
                 }
-                if self.open.len() >= MAX_OPEN || self.open.iter().any(|s| s.stream == *stream) {
-                    return self.invalidate(catalog);
+                (audio_engine::Event::Props(_, levels), _)
+                    if levels.gain.is_some() || levels.ceiling.is_some() =>
+                {
+                    self.attribution.entry(id).or_default().measure(
+                        catalog,
+                        id,
+                        transition.received,
+                        levels,
+                    );
                 }
-                let Some(id) = self.ids.id_for(*stream) else {
-                    return self.invalidate(catalog);
-                };
-                self.open.push(Opening {
-                    stream: *stream,
-                    source: None,
-                    current: PlaybackObservation::new(id, None, &Levels::default()).playback,
-                    pending: None,
-                });
-            }
-            Event::Identified(stream, source) if !source.reserved => {
-                let Some(opening) = self.open.iter_mut().find(|s| s.stream == *stream) else {
-                    return;
-                };
-                opening.identify(catalog, source);
-                if let Some(key) = source.application_key() {
-                    catalog.unmask_live_application(&key);
+                (audio_engine::Event::Removed(_), _) => {
+                    self.attribution.remove(&id);
                 }
-            }
-            Event::Props(stream, levels) => {
-                let Some(opening) = self.open.iter_mut().find(|s| s.stream == *stream) else {
-                    return;
-                };
-                let Some(next) = self.received.checked_add(1) else {
-                    return self.invalidate(catalog);
-                };
-                self.received = next;
-                opening.measure(catalog, next, levels);
-            }
-            // A late reserved-player announcement withdraws the pending opening.
-            Event::Identified(stream, _) | Event::Removed(stream) => {
-                let Some(index) = self.open.iter().position(|s| s.stream == *stream) else {
-                    return;
-                };
-                self.open.remove(index);
-                self.ids.release(*stream);
+                _ => {}
             }
         }
-        if self.connection == Connection::Ready {
-            Self::publish(
-                catalog,
-                Some(self.open.iter().map(|s| s.current.clone()).collect()),
-            );
+        match self.engine.inventory() {
+            Inventory::Discovering => {}
+            Inventory::Lost => {
+                self.attribution.clear();
+                Self::publish(catalog, None);
+            }
+            Inventory::Ready => {
+                let unknown = Attribution::default();
+                let snapshot = self
+                    .engine
+                    .openings()
+                    .iter()
+                    .filter_map(|o| self.attribution.get(&o.id).unwrap_or(&unknown).project(o))
+                    .collect();
+                Self::publish(catalog, Some(snapshot));
+            }
         }
+        Some(transition)
     }
 }
 

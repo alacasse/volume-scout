@@ -108,6 +108,7 @@ fn pending_and_partial_observations_supply_no_defaults_or_exclusivity() {
             id: PlaybackId(9),
             identity: None,
             gain: None,
+            ceiling: None,
             mute: None,
             channels: None,
             scope: None,

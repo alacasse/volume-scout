@@ -534,6 +534,61 @@ fn live_display_key_wins_over_restoration_scope_and_name_only_needs_no_member() 
 }
 
 #[test]
+fn one_opening_can_lift_two_exact_masks_as_evidence_arrives() {
+    let epoch = Epoch(1);
+    let stream = StreamId {
+        epoch,
+        serial: Serial(1),
+    };
+    let identify = |binary| {
+        Event::Identified(
+            stream,
+            Identity::new(Some("browser"), Some("Chromium"), binary, None),
+        )
+    };
+    for binary in ["ChatGPT", "ChatGPT (deleted)"] {
+        let mut catalog = Catalog::new([]).unwrap();
+        let browser = ProfileKey::AppId("browser".into());
+        let historical = ProfileKey::AppId("local.codex.playback".into());
+        let name = ProfileKey::AppName("Chromium".into());
+        catalog.restrict_profiles(Some(vec![
+            browser.clone(),
+            historical.clone(),
+            name.clone(),
+        ]));
+        let mut live = LivePlaybacks::new(&mut catalog, epoch);
+        send(
+            &mut live,
+            &mut catalog,
+            epoch,
+            [Event::Ready, Event::Added(stream)],
+        );
+        let opening = live.playback_id(stream).unwrap();
+        assert!(catalog.profile_masks().unwrap().contains(&browser));
+
+        live.audio_event(&mut catalog, epoch, &identify(None));
+        assert_eq!(
+            catalog.profile_masks().unwrap(),
+            &[historical, name.clone()].into()
+        );
+        assert_eq!(live.playback_id(stream), Some(opening));
+
+        live.audio_event(&mut catalog, epoch, &identify(Some(binary)));
+        assert_eq!(catalog.profile_masks().unwrap(), &[name].into());
+        assert_eq!(live.playback_id(stream), Some(opening));
+        let raw = live
+            .engine()
+            .opening(stream)
+            .unwrap()
+            .identity
+            .as_ref()
+            .unwrap();
+        assert_eq!(raw.id.as_deref(), Some("browser"));
+        assert_eq!(raw.binary.as_deref(), Some(binary));
+    }
+}
+
+#[test]
 fn non_application_profiles_keep_typed_masks_and_never_identify_senders() {
     let files = Files::new();
     let contents = r#"Output/Audio:media.name:shared.game={"volume":0}

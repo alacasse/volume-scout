@@ -1,6 +1,7 @@
 use volume_scout_core::{
-    ApplicationPreference, AudioProperties, Catalog, Criteria, IdentityId, Inheritance,
-    MemberPreference, PreferenceError, Preferences, Protection, Recognition,
+    AppIdScope, ApplicationPreference, AudioProperties, Catalog, Criteria, DiscoveryError,
+    IdentityId, Inheritance, MemberPreference, PreferenceError, Preferences, Protection,
+    Recognition,
 };
 
 fn application(key: &str, properties: AudioProperties<'_>) -> ApplicationPreference {
@@ -108,7 +109,22 @@ fn duplicated_requirements_include_codex_aliases_but_preserve_distinct_constrain
     let catalog = Catalog::from_preferences(snapshot.clone()).unwrap();
     assert_eq!(catalog.export_preferences().unwrap(), snapshot);
     assert_eq!(catalog.recognize(with_id), Recognition::Ambiguous);
-    assert!(matches!(catalog.recognize(deleted), Recognition::Unique(_)));
+    // The excluded member's explicit ID is missing. There is exactly
+    // one direct match, but no safe attribution until the ID is known.
+    let first = catalog.applications().next().unwrap().identities[0].id;
+    assert!(catalog.matching_identities(deleted).eq([first]));
+    assert_eq!(catalog.recognize(deleted), Recognition::Unconfirmed(first));
+    assert_eq!(
+        catalog.resolve(deleted),
+        Err(DiscoveryError::InsufficientProperties)
+    );
+    assert_eq!(
+        catalog.resolve(AudioProperties {
+            app_id: Some("other"),
+            ..deleted
+        }),
+        Ok(Some(first))
+    );
 }
 
 #[test]
@@ -133,8 +149,14 @@ fn a_dedicated_profile_alone_cannot_enter_or_leave_as_preferences() {
     )])
     .unwrap();
     let id = c.applications().next().unwrap().id;
+    assert_eq!(c.preview_favorite(id, true), Err(error.clone()));
     c.set_favorite(id, true).unwrap();
     assert_eq!(c.export_preferences(), Err(error));
+    assert_eq!(
+        c.discover("Codex", profile, AppIdScope::Distinct),
+        Err(DiscoveryError::InsufficientProperties)
+    );
+    assert_eq!(c.recognize(profile).attributed_identity(), None);
 }
 
 #[test]

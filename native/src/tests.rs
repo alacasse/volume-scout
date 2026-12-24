@@ -1,8 +1,8 @@
 use super::*;
-use crate::connection::{Discovery, Target, Targets, classify};
+use audio_engine::{Identity, Inventory, Levels, StreamId};
 use std::time::Instant;
 use volume_scout_core::{Activity, ProfileKey, ProfileStatus};
-use volume_scout_observer::{Identity, Levels, ProfileEntry, Scan, StreamId};
+use volume_scout_observer::{ProfileEntry, Scan};
 
 fn session() -> Session {
     let (send, receive) = mpsc::channel();
@@ -18,6 +18,7 @@ fn session() -> Session {
 fn offline_start_and_discovery_timeout_keep_catalog_and_reject_late_events() {
     let mut session = Session::disconnected(Catalog::new([]).unwrap());
     assert!(session.catalog().unattributed().is_none());
+    assert!(session.transition().is_none());
     assert_eq!(
         session.state.reserve().err().unwrap().kind(),
         io::ErrorKind::NotConnected
@@ -32,6 +33,7 @@ fn offline_start_and_discovery_timeout_keep_catalog_and_reject_late_events() {
     let identity = app.identities[0].id;
     session.set_favorite(id, true).unwrap();
     session.disconnect();
+    assert_eq!(session.transition().unwrap().event, Event::Lost);
     assert_eq!(session.state.audio(a.epoch, Event::Ready), None);
     let app = session.catalog().applications().next().unwrap();
     assert!(app.favorite);
@@ -84,26 +86,13 @@ fn profile(gain: f64) -> io::Result<ProfileReport> {
 }
 
 #[test]
-fn two_correlated_barriers_include_unmeasured_openings_between_them() {
-    let mut phase = Discovery::Registry(15);
-    assert!(phase.done(15, || Ok(42)).is_none());
-    assert!(matches!(phase, Discovery::Bindings(42)));
-    // The two remaining barriers cover initial bindings and subscriptions.
+fn ready_includes_unmeasured_openings_before_removal() {
     let mut session = session();
     let s = stream(1, 55);
-    assert!(phase.done(7, || panic!()).is_none());
-    assert!(phase.done(42, || Ok(81)).is_none());
-    session
-        .send
-        .send(Input::Audio(s.epoch, Event::Added(s)))
-        .unwrap();
-    assert!(phase.done(42, || panic!()).is_none());
-    let ready = phase.done(81, || panic!()).unwrap();
-    session.send.send(Input::Audio(s.epoch, ready)).unwrap();
-    session
-        .send
-        .send(Input::Audio(s.epoch, Event::Removed(s)))
-        .unwrap();
+    let send = enqueue(session.send.clone());
+    for event in [Event::Added(s), Event::Ready, Event::Removed(s)] {
+        send(Message::Audio(s.epoch, event));
+    }
     let Some(Change::Added(serial, id)) = session.poll() else {
         panic!()
     };
@@ -117,17 +106,13 @@ fn two_correlated_barriers_include_unmeasured_openings_between_them() {
     assert_eq!((open.identity, open.gain), (None, None));
     assert_eq!(session.poll(), Some(Change::Removed(s.serial, id)));
     assert_eq!(session.catalog().unattributed(), Some([].as_slice()));
-    assert!(phase.done(81, || panic!()).is_none());
 }
 
 #[test]
-fn failed_sync_or_duplicate_opening_blocks_ready_until_reconnection() {
+fn gap_or_duplicate_opening_blocks_ready_until_reconnection() {
     let mut session = session();
     let s = stream(1, 9);
-    let gap = Discovery::Registry(55)
-        .done(55, || Err(pipewire::Error::CreationFailed))
-        .unwrap();
-    assert_eq!(session.state.audio(s.epoch, gap), Some(Change::Gap));
+    assert_eq!(session.state.audio(s.epoch, Event::Gap), Some(Change::Gap));
     assert_eq!(session.state.audio(s.epoch, Event::Ready), None);
     assert!(session.catalog().unattributed().is_none());
 
@@ -140,6 +125,8 @@ fn failed_sync_or_duplicate_opening_blocks_ready_until_reconnection() {
         session.state.audio(s.epoch, Event::Added(s)),
         Some(Change::Gap)
     );
+    assert_eq!(session.transition().unwrap().event, Event::Gap);
+    assert_eq!(session.engine().inventory(), Inventory::Lost);
     assert!(session.catalog().unattributed().is_none());
     assert_eq!(session.state.audio(s.epoch, Event::Ready), None);
 }
@@ -187,8 +174,8 @@ fn reconnect_during_read(reply: io::Result<ProfileReport>) {
     entered.recv_timeout(timeout).unwrap();
     let old = stream(1, 91);
     let new = stream(2, 91);
-    let send = session.send.clone();
-    let enqueue = |epoch, event| send.send(Input::Audio(epoch, event)).unwrap();
+    let send = enqueue(session.send.clone());
+    let enqueue = |epoch, event| send(Message::Audio(epoch, event));
     enqueue(old.epoch, Event::Added(old));
     enqueue(old.epoch, identify(old));
     enqueue(old.epoch, measure(old, 0.0));
@@ -210,7 +197,10 @@ fn reconnect_during_read(reply: io::Result<ProfileReport>) {
             .kind(),
         io::ErrorKind::WouldBlock
     );
+    assert_eq!(session.transition().unwrap().event, Event::Lost);
     session.state.reconnect(new.epoch);
+    assert!(session.transition().is_none());
+    assert_eq!(session.engine().inventory(), Inventory::Discovering);
     enqueue(old.epoch, Event::Ready);
     assert_eq!(session.poll(), None);
     assert!(session.catalog().unattributed().is_none());
@@ -237,6 +227,8 @@ fn reconnect_during_read(reply: io::Result<ProfileReport>) {
         assert!(Instant::now() < deadline);
         assert_eq!(session.poll(), None);
     }
+    assert!(session.transition().is_none());
+    assert_eq!(session.engine().inventory(), Inventory::Ready);
     assert_eq!(session.profile_diagnostic(), None);
     let catalog = session.catalog();
     let last = catalog.last_live(member).unwrap();
@@ -298,24 +290,13 @@ fn wrong_scan_number_is_ignored_and_current_failure_preserves_activity() {
     assert_eq!(state.catalog.unattributed().unwrap().len(), 1);
 }
 
-// Negative Linux errno values as delivered by the native core listener.
-const NO_ENTRY: i32 = -2;
-const STALE: i32 = -116;
-
 #[test]
 fn unavailable_props_preserve_opening_and_last_live() {
     let mut state = session().state;
     let s = stream(1, 43);
-    let mut targets = Targets::<()>::from([(
-        7,
-        Target::Measuring {
-            stream: s,
-            awaiting_reply: true,
-        },
-    )]);
     state.audio(s.epoch, Event::Added(s));
     state.audio(s.epoch, identify(s));
-    let mut error = || classify(&mut targets, 7, NO_ENTRY, "").unwrap();
+    let error = || Event::Props(s, Levels::default());
     state.audio(s.epoch, error());
     assert_eq!(state.audio(s.epoch, Event::Ready), Some(Change::Ready));
     let app = state.catalog.applications().next().unwrap();
@@ -340,34 +321,11 @@ fn unavailable_props_preserve_opening_and_last_live() {
 }
 
 #[test]
-fn late_bind_error_only_ignored_for_removed_proxy() {
-    for reason in [NO_ENTRY, STALE] {
-        let mut targets = Targets::from([(8, Target::Binding)]);
-        assert!(matches!(
-            classify(&mut targets, 8, reason, ""),
-            Some(Event::Gap)
-        ));
-        targets.get_mut(&8).unwrap().retire(23, ());
-        assert!(classify(&mut targets, 8, reason, "").is_none());
-        assert!(matches!(
-            classify(&mut targets, 8, -5, ""),
-            Some(Event::Gap)
-        ));
-        targets.clear();
-        assert!(matches!(
-            classify(&mut targets, 8, reason, ""),
-            Some(Event::Gap)
-        ));
-    }
-}
-
-#[test]
 fn registry_and_connection_errors_still_invalidate_inventory() {
-    for (id, expected) in [(7, Change::Gap), (pipewire::core::PW_ID_CORE, Change::Lost)] {
+    for (error, expected) in [(Event::Gap, Change::Gap), (Event::Lost, Change::Lost)] {
         let mut state = session().state;
         state.audio(Epoch(1), Event::Added(stream(1, 7)));
         state.audio(Epoch(1), Event::Ready);
-        let error = classify(&mut Targets::<()>::new(), id, NO_ENTRY, "").unwrap();
         assert_eq!(state.audio(Epoch(1), error), Some(expected));
         assert!(state.catalog.unattributed().is_none());
         assert_eq!(state.audio(Epoch(1), Event::Ready), None);
@@ -375,90 +333,18 @@ fn registry_and_connection_errors_still_invalidate_inventory() {
 }
 
 #[test]
-fn removed_pending_subscription_can_fail_once_without_losing_other_playbacks() {
+fn removing_a_pending_opening_preserves_other_playbacks() {
     let mut state = session().state;
     let open = stream(1, 90);
     let brief = stream(1, 91);
     state.audio(open.epoch, Event::Added(open));
     state.audio(open.epoch, Event::Ready);
     state.audio(brief.epoch, Event::Added(brief));
-    let mut targets = Targets::from([(
-        8,
-        Target::Measuring {
-            stream: brief,
-            awaiting_reply: true,
-        },
-    )]);
-    let core = pipewire::core::PW_ID_CORE;
-    let diagnostic = "unknown resource 8 op:1";
-    assert!(matches!(
-        classify(&mut targets, core, NO_ENTRY, diagnostic),
-        Some(Event::Lost)
-    ));
-
     state.audio(brief.epoch, Event::Removed(brief));
-    targets.get_mut(&8).unwrap().retire(23, ());
-    if let Some(event) = classify(&mut targets, core, NO_ENTRY, diagnostic) {
-        state.audio(brief.epoch, event);
-    }
     let [remaining] = state.catalog.unattributed().unwrap() else {
         panic!()
     };
     assert_eq!(Some(remaining.id), state.live.playback_id(open));
-    assert!(matches!(
-        classify(&mut targets, core, NO_ENTRY, diagnostic),
-        Some(Event::Lost)
-    ));
-}
-
-#[test]
-fn core_error_requires_exact_diagnostic_and_retired_unanswered_subscription() {
-    let core = pipewire::core::PW_ID_CORE;
-    let diagnostic = "unknown resource 8 op:1";
-    let mut targets = Targets::from([
-        (
-            8,
-            Target::Measuring {
-                stream: stream(1, 91),
-                awaiting_reply: true,
-            },
-        ),
-        (9, Target::Binding),
-        (
-            10,
-            Target::Measuring {
-                stream: stream(1, 92),
-                awaiting_reply: false,
-            },
-        ),
-    ]);
-    for target in targets.values_mut() {
-        target.retire(23, ());
-    }
-    for (result, message) in [
-        (STALE, diagnostic),
-        (NO_ENTRY, "unknown resource 9 op:1"),
-        (NO_ENTRY, "unknown resource 10 op:1"),
-        (NO_ENTRY, "unknown resource 91 op:1"),
-        (NO_ENTRY, "unknown resource 8 op:2"),
-        (NO_ENTRY, "unknown resource 8 op:1 extra"),
-        (NO_ENTRY, "unknown resource 08 op:1"),
-        (NO_ENTRY, "prefix unknown resource 8 op:1"),
-        (NO_ENTRY, ""),
-    ] {
-        assert!(
-            matches!(
-                classify(&mut targets, core, result, message),
-                Some(Event::Lost)
-            ),
-            "{message}"
-        );
-    }
-    targets.remove(&8);
-    assert!(matches!(
-        classify(&mut targets, core, NO_ENTRY, diagnostic),
-        Some(Event::Lost)
-    ));
 }
 
 #[test]
@@ -501,4 +387,144 @@ fn accepted_scan_prioritizes_errors_and_clears_diagnostics_on_recovery() {
     s.state.profiles(ticket, profile(0.));
     assert_eq!(s.profile_diagnostic(), None);
     assert_eq!(s.catalog().profile_status(), ProfileStatus::Current);
+}
+
+#[test]
+fn two_readers_see_the_same_short_opening_before_ready() {
+    let mut session = session();
+    let s = stream(1, 44);
+    let send = enqueue(session.send.clone());
+    for event in [
+        Event::Added(s),
+        measure(s, 0.25),
+        Event::Removed(s),
+        Event::Ready,
+    ] {
+        send(Message::Audio(s.epoch, event));
+    }
+    let Some(Change::Added(_, id)) = session.poll() else {
+        panic!()
+    };
+    let opening = session.transition().unwrap().opening.unwrap();
+    assert_eq!(session.poll(), Some(Change::Props(s.serial, id)));
+    let reading = |session: &Session| {
+        let change = session.transition().unwrap();
+        let current = session.engine().opening(s).unwrap();
+        let sample = current.measurement.as_ref().unwrap();
+        assert_eq!(change.opening, Some(current.id));
+        assert_eq!(change.event, measure(s, 0.25));
+        assert_eq!(change.received, sample.received);
+        (current.id, sample.received, sample.levels.gain)
+    };
+    assert_eq!(reading(&session), (opening, 2, Some(0.25)));
+    assert_eq!(session.engine().inventory(), Inventory::Discovering);
+    assert!(session.catalog().unattributed().is_none());
+    assert_eq!(reading(&session), (opening, 2, Some(0.25)));
+    assert_eq!(session.poll(), Some(Change::Removed(s.serial, id)));
+    assert_eq!(session.transition().unwrap().opening, Some(opening));
+    assert!(session.engine().opening(s).is_none());
+    assert_eq!(session.poll(), Some(Change::Ready));
+    assert_eq!(session.engine().inventory(), Inventory::Ready);
+    assert_eq!(session.catalog().unattributed(), Some([].as_slice()));
+    assert_eq!(session.poll(), None);
+    assert!(session.transition().is_none());
+}
+
+#[test]
+fn profile_reply_between_audio_callbacks_does_not_replay_a_transition() {
+    let mut session = session();
+    let s = stream(1, 56);
+    let send = enqueue(session.send.clone());
+    let ticket = session.state.reserve().unwrap();
+    send(Message::Audio(s.epoch, Event::Added(s)));
+    session
+        .send
+        .send(Input::Profiles(ticket, profile(0.5)))
+        .unwrap();
+    let identity = Identity::new(Some("game"), Some("Game"), Some("game"), Some("OtherRole"));
+    send(Message::Audio(
+        s.epoch,
+        Event::Identified(s, identity.clone()),
+    ));
+    let Some(Change::Added(_, id)) = session.poll() else {
+        panic!()
+    };
+    assert_eq!(session.catalog().profile_status(), ProfileStatus::Unknown);
+    assert_eq!(session.transition().unwrap().received, 1);
+    assert_eq!(
+        session.poll(),
+        Some(Change::Profiles {
+            number: ticket.number,
+            complete: true
+        })
+    );
+    assert!(session.transition().is_none());
+    assert_eq!(session.engine().received(), 1);
+    assert_eq!(session.catalog().profile_status(), ProfileStatus::Current);
+    assert_eq!(session.poll(), Some(Change::Identified(s.serial, id)));
+    assert_eq!(session.transition().unwrap().received, 2);
+    assert_eq!(
+        session.engine().opening(s).unwrap().identity.as_ref(),
+        Some(&identity)
+    );
+    assert_eq!(session.catalog().applications().count(), 1);
+}
+
+#[test]
+fn node_state_is_ordered_without_replacing_or_repeating_measurements() {
+    use audio_engine::NodeState;
+    let mut session = session();
+    let s = stream(1, 64);
+    let send = enqueue(session.send.clone());
+    let levels = Levels {
+        gain: Some(1.),
+        channels: Some(vec![1., 1.]),
+        ceiling: Some(0.5),
+        floor: Some(0.),
+        locked: Some(false),
+        soft_mute: Some(true),
+        soft_channels: Some(vec![0., 0.25]),
+        ..Default::default()
+    };
+    for event in [
+        Event::Added(s),
+        identify(s),
+        Event::State(s, NodeState::Suspended),
+        Event::Props(s, levels.clone()),
+        Event::Ready,
+        Event::State(s, NodeState::Running),
+        Event::State(s, NodeState::Error),
+        Event::Lost,
+        Event::State(s, NodeState::Idle),
+    ] {
+        send(Message::Audio(s.epoch, event));
+    }
+    let Some(Change::Added(_, id)) = session.poll() else {
+        panic!()
+    };
+    assert_eq!(session.poll(), Some(Change::Identified(s.serial, id)));
+    assert_eq!(session.poll(), Some(Change::State(s.serial, id)));
+    assert!(session.engine().opening(s).unwrap().measurement.is_none());
+    assert_eq!(session.poll(), Some(Change::Props(s.serial, id)));
+    assert_eq!(session.poll(), Some(Change::Ready));
+    let member = session.catalog().applications().next().unwrap().identities[0].id;
+    for state in [NodeState::Running, NodeState::Error] {
+        assert_eq!(session.poll(), Some(Change::State(s.serial, id)));
+        assert_eq!(session.transition().unwrap().event, Event::State(s, state));
+        let open = session.engine().opening(s).unwrap();
+        assert_eq!(open.state, Some(state));
+        let sample = open.measurement.as_ref().unwrap();
+        assert_eq!(sample.received, 4);
+        assert_eq!(sample.levels, levels);
+        assert_eq!(session.catalog().last_ceiling(member), Some((id, 0.5)));
+        assert_eq!(session.catalog().last_live(member).unwrap().gain, Some(1.));
+    }
+    assert_eq!(session.poll(), Some(Change::Lost));
+    let new = stream(2, 64);
+    session.state.reconnect(new.epoch);
+    send(Message::Audio(new.epoch, Event::Added(new)));
+    assert_eq!(session.poll(), None);
+    assert!(matches!(session.poll(),Some(Change::Added(_, new_id)) if new_id!=id));
+    let current = session.engine().opening(new).unwrap();
+    assert!(current.state.is_none() && current.measurement.is_none());
 }

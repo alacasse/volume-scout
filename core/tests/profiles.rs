@@ -160,3 +160,85 @@ fn typed_masks_survive_history_replacement_and_profile_refreshes() {
     assert_eq!(catalog.profiles().count(), 0);
     assert_eq!(catalog.profile_status(), ProfileStatus::Current);
 }
+
+#[test]
+fn application_keys_follow_each_event_and_never_identify_a_profile_owner() {
+    use volume_scout_core::{CatalogEntry, HistoryEntry, HistoryKey, application_key};
+
+    let browser = ProfileKey::AppId("browser".into());
+    let historical = ProfileKey::AppId("local.codex.playback".into());
+    let partial = AudioProperties {
+        app_id: Some("browser"),
+        name: Some("Chromium"),
+        binary: None,
+    };
+    let profile_only = AudioProperties {
+        app_id: Some("local.codex.playback"),
+        ..Default::default()
+    };
+    let history = HistoryEntry {
+        key: HistoryKey::AppId("local.codex.playback".into(), AppIdScope::Distinct),
+        title: "Previous".into(),
+        gain: Some(0.5),
+        mute: None,
+    };
+    let mut profile = saved(historical.clone());
+    profile.scope = Some(ProfileScope::Dedicated);
+    for binary in ["ChatGPT", "ChatGPT (deleted)"] {
+        let mut catalog = Catalog::with_criteria([(
+            IdentityId(1),
+            "Candidate".into(),
+            Criteria::new(profile_only).unwrap(),
+        )])
+        .unwrap();
+        catalog
+            .replace_history(std::slice::from_ref(&history))
+            .unwrap();
+        catalog.restrict_profiles(Some(vec![browser.clone(), historical.clone()]));
+        catalog.update_profiles(ProfileScan::Complete(vec![profile.clone()]));
+        let first = application_key(partial).unwrap();
+        assert_eq!(first, browser);
+        catalog.unmask_live_application(&first);
+        assert_eq!(catalog.profiles().count(), 0);
+        let complete = AudioProperties {
+            binary: Some(binary),
+            ..partial
+        };
+        let next = application_key(complete).unwrap();
+        assert_eq!(next, historical);
+        assert_eq!(catalog.resolve(complete), Ok(None));
+        catalog.unmask_live_application(&next);
+        assert!(catalog.profile_masks().unwrap().is_empty());
+        assert_eq!(catalog.profiles().next(), Some((&profile, None)));
+        assert_eq!(catalog.entries()[1], CatalogEntry::HistoryOnly(&history));
+    }
+}
+
+#[test]
+fn application_keys_ignore_empty_fields_and_require_an_exact_signature() {
+    use volume_scout_core::application_key;
+
+    let empty = AudioProperties {
+        app_id: Some(""),
+        name: Some(""),
+        binary: Some("ChatGPT"),
+    };
+    assert_eq!(application_key(empty), None);
+    let other = AudioProperties {
+        name: Some("chromium"),
+        ..empty
+    };
+    assert_eq!(
+        application_key(other),
+        Some(ProfileKey::AppName("chromium".into()))
+    );
+    let browser = AudioProperties {
+        app_id: Some("browser"),
+        name: Some("Chromium"),
+        binary: Some("ChatGPT (deleted) "),
+    };
+    assert_eq!(
+        application_key(browser),
+        Some(ProfileKey::AppId("browser".into()))
+    );
+}

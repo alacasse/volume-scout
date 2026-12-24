@@ -68,6 +68,7 @@ fn skyrim_preferences_round_trip_without_observations_or_old_launcher_choices() 
         id: PlaybackId(700),
         identity: Some(GAME),
         gain: Some(1.25),
+        ceiling: None,
         mute: Some(true),
         channels: Some(vec![0.2, 0.7]),
         scope: Some(RestorationScope::Dedicated("game-profile".into())),

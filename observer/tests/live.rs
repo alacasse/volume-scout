@@ -2,7 +2,7 @@ use volume_scout_core::{
     Activity, Application, Catalog, IdentityId, Inheritance, Playback, ProfileScan, ProfileStatus,
 };
 use volume_scout_observer::{
-    Epoch, Event, Identity, Levels, LivePlaybacks, Serial, StreamId, load_catalog,
+    Epoch, Event, Identity, Levels, LivePlaybacks, NodeState, Serial, StreamId, load_catalog,
 };
 
 const FIRST: Epoch = Epoch(1);
@@ -31,6 +31,17 @@ fn gain(id: StreamId, value: f64) -> Event {
             mute: Some(true),
             channels: Some(vec![0.3, 0.7]),
             ..Default::default()
+        },
+    )
+}
+
+fn mixing(stream: StreamId, gain: Option<f64>, ceiling: Option<f64>) -> Event {
+    Event::Props(
+        stream,
+        Levels {
+            gain,
+            ceiling,
+            ..Levels::default()
         },
     )
 }
@@ -358,4 +369,321 @@ fn inventory_loss_requires_a_new_epoch_and_rejects_stale_events() {
     live.audio_event(&mut catalog, Epoch(3), &Event::Ready);
     assert_eq!(game(&catalog).activity, Activity::Inactive);
     assert_eq!(last(&catalog, member), 0.5);
+}
+
+#[test]
+fn raw_transitions_keep_roles_and_positions_across_product_reattribution() {
+    use audio_engine::{Event as Raw, Identity as RawIdentity};
+    let mut catalog = skyrim();
+    let launcher = game(&catalog).identities[1].id;
+    let mut live = LivePlaybacks::new(&mut catalog, FIRST);
+    let s = stream(3);
+    let source = RawIdentity::new(Some("shared"), Some("Skyrim"), Some(GAME), Some("Movie"));
+    let role = Raw::Identified(s, source);
+    let levels = Raw::Props(
+        s,
+        Levels {
+            gain: Some(0.25),
+            ceiling: Some(10.0),
+            mute: Some(false),
+            map: Some(vec!["FR".into(), "FL".into()]),
+            channels: Some(vec![0.8, 0.2]),
+            invalid: false,
+            ..Levels::default()
+        },
+    );
+    for raw in [Raw::Added(s), role, Raw::Ready, levels] {
+        let converted = Event::from(raw.clone());
+        let change = live.apply(&mut catalog, FIRST, &converted).unwrap();
+        assert_eq!(change.event, raw);
+        assert_eq!(change.received, live.engine().received());
+        if let Event::Identified(_, source) = converted {
+            assert_eq!(source.role(), Some("Movie"));
+        }
+    }
+    let measured = live.engine().received();
+    assert_eq!(active(&catalog)[0].channels, Some(vec![0.8, 0.2]));
+    let change = live
+        .apply(&mut catalog, FIRST, &identify(s, Some(LAUNCHER)))
+        .unwrap();
+    let current = live.engine().opening(s).unwrap();
+    assert_eq!(change.opening, Some(current.id));
+    assert_eq!(active(&catalog)[0].id.0, current.id.number());
+    let reading = current.measurement.as_ref().unwrap();
+    assert_eq!(reading.received, measured);
+    assert_eq!(reading.levels.gain, Some(0.25));
+    assert_eq!(reading.levels.ceiling, Some(10.0));
+    assert_eq!(active(&catalog)[0].ceiling, None);
+    assert_eq!(catalog.last_ceiling(launcher), None);
+    assert_eq!(active(&catalog)[0].identity, Some(launcher));
+    assert_eq!(active(&catalog)[0].gain, None);
+    assert_eq!(active(&catalog)[0].channels, None);
+    assert_eq!(catalog.last_live(launcher), None);
+}
+
+#[test]
+fn reserved_is_sticky_only_in_the_product_and_only_for_one_opening() {
+    use volume_scout_core::ProfileKey;
+    let mut catalog = skyrim();
+    let history = catalog.history().to_vec();
+    let key = ProfileKey::AppId("shared".into());
+    catalog.restrict_profiles(Some(vec![key.clone()]));
+    let member = game(&catalog).identities[0].id;
+    let mut live = LivePlaybacks::new(&mut catalog, FIRST);
+    let s = stream(1);
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            Event::Ready,
+            Event::Added(s),
+            mixing(s, Some(0.25), Some(10.0)),
+        ],
+    );
+    let id = live.playback_id(s).unwrap();
+    let reserved = Identity::new(
+        Some("shared"),
+        Some("Skyrim"),
+        Some(GAME),
+        Some("Notification"),
+    )
+    .reserved_player();
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            Event::Identified(s, reserved),
+            identify(s, Some(GAME)),
+            mixing(s, Some(0.125), Some(0.0)),
+            Event::State(s, NodeState::Running),
+        ],
+    );
+    let opening = live.engine().opening(s).unwrap();
+    assert_eq!(opening.id.number(), id.0);
+    assert_eq!(
+        opening.measurement.as_ref().unwrap().levels.gain,
+        Some(0.125)
+    );
+    assert_eq!(opening.state, Some(NodeState::Running));
+    assert_eq!(
+        opening.measurement.as_ref().unwrap().levels.ceiling,
+        Some(0.0)
+    );
+    assert_eq!(live.playback_id(s), None);
+    assert_eq!(game(&catalog).activity, Activity::Inactive);
+    assert_eq!(catalog.unattributed(), Some([].as_slice()));
+    assert_eq!(catalog.last_live(member), None);
+    assert_eq!(catalog.last_ceiling(member), None);
+    assert!(catalog.profile_masks().unwrap().contains(&key));
+    assert_eq!(catalog.history(), history);
+    send(
+        &mut live,
+        &mut catalog,
+        [Event::Removed(s), Event::Added(s), identify(s, Some(GAME))],
+    );
+    assert_ne!(active(&catalog)[0].id, id);
+    assert_eq!(active(&catalog)[0].gain, None);
+    assert_eq!(catalog.last_live(member), None);
+    assert_eq!(catalog.last_ceiling(member), None);
+    assert!(!catalog.profile_masks().unwrap().contains(&key));
+}
+
+#[test]
+fn delayed_attribution_keeps_a_past_gain_separate_from_missing_current_levels() {
+    let mut catalog = skyrim();
+    let member = game(&catalog).identities[0].id;
+    let mut live = LivePlaybacks::new(&mut catalog, FIRST);
+    let s = stream(1);
+    let source = Identity::new(
+        Some("shared"),
+        Some("Skyrim"),
+        Some(GAME),
+        Some("Notification"),
+    );
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            Event::Added(s),
+            gain(s, 0.0),
+            Event::Props(s, Levels::default()),
+            Event::Identified(s, source),
+            Event::Ready,
+        ],
+    );
+    let previous = catalog.last_live(member).unwrap();
+    assert_eq!(previous.gain, Some(0.0));
+    assert_eq!(previous.mute, Some(true));
+    assert_eq!(previous.channels, Some(vec![0.3, 0.7]));
+    assert_eq!(
+        previous.scope,
+        Some(volume_scout_core::RestorationScope::Shared(
+            "Notification".into()
+        ))
+    );
+    assert_eq!(active(&catalog)[0].gain, None);
+    assert_eq!(active(&catalog)[0].mute, None);
+    assert_eq!(active(&catalog)[0].channels, None);
+}
+
+#[test]
+fn state_only_and_ceiling_only_do_not_refresh_the_last_gain() {
+    let mut catalog = skyrim();
+    let member = game(&catalog).identities[0].id;
+    let mut live = LivePlaybacks::new(&mut catalog, FIRST);
+    let s = stream(1);
+    send(
+        &mut live,
+        &mut catalog,
+        [Event::Ready, Event::Added(s), identify(s, Some(GAME))],
+    );
+    let id = live.playback_id(s).unwrap();
+    let raw = audio_engine::Event::State(s, NodeState::Running);
+    let update = live
+        .apply(&mut catalog, FIRST, &Event::from(raw.clone()))
+        .unwrap();
+    assert_eq!(update.event, raw);
+    assert_eq!(update.opening.unwrap().number(), id.0);
+    assert_eq!(live.engine().opening(s).unwrap().measurement, None);
+    assert_eq!(catalog.last_live(member), None);
+    assert_eq!(catalog.last_ceiling(member), None);
+
+    send(&mut live, &mut catalog, [mixing(s, None, Some(0.0))]);
+    assert_eq!(catalog.last_ceiling(member), Some((id, 0.0)));
+    assert_eq!(active(&catalog)[0].ceiling, Some(0.0));
+    assert_eq!(active(&catalog)[0].gain, None);
+    assert_eq!(catalog.last_live(member), None);
+
+    send(&mut live, &mut catalog, [mixing(s, Some(1.0), Some(10.0))]);
+    let last_gain = catalog.last_live(member).unwrap().clone();
+    assert_eq!(last_gain.ceiling, Some(10.0));
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            mixing(s, Some(f64::NAN), Some(0.5)),
+            Event::State(s, NodeState::Error),
+        ],
+    );
+    assert_eq!(active(&catalog)[0].gain, None);
+    assert_eq!(active(&catalog)[0].ceiling, Some(0.5));
+    assert_eq!(catalog.last_live(member), Some(&last_gain));
+    assert_eq!(catalog.last_ceiling(member), Some((id, 0.5)));
+    send(&mut live, &mut catalog, [mixing(s, None, Some(-1.0))]);
+    assert_eq!(active(&catalog)[0].ceiling, None);
+    assert_eq!(catalog.last_ceiling(member), Some((id, 0.5)));
+    send(&mut live, &mut catalog, [Event::Lost]);
+    assert_eq!(game(&catalog).activity, Activity::Unknown);
+    assert_eq!(catalog.last_live(member), Some(&last_gain));
+    assert_eq!(catalog.last_ceiling(member), Some((id, 0.5)));
+    let restored = Catalog::from_preferences(catalog.export_preferences().unwrap()).unwrap();
+    assert_eq!(
+        restored.last_ceiling(game(&restored).identities[0].id),
+        None
+    );
+}
+
+#[test]
+fn late_identity_records_gain_and_ceiling_from_their_own_openings_and_receptions() {
+    let mut catalog = skyrim();
+    let member = game(&catalog).identities[0].id;
+    let mut live = LivePlaybacks::new(&mut catalog, FIRST);
+    let (a, b) = (stream(1), stream(2));
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            Event::Added(a),
+            Event::Added(b),
+            Event::Ready,
+            mixing(a, Some(0.25), Some(10.0)),
+            identify(b, Some(GAME)),
+            mixing(b, Some(0.5), Some(2.0)),
+            mixing(a, None, Some(1.5)),
+            mixing(a, None, Some(1.0)),
+            Event::Props(a, Levels::default()),
+        ],
+    );
+    let a_id = live.playback_id(a).unwrap();
+    let b_id = live.playback_id(b).unwrap();
+    assert_eq!(catalog.last_ceiling(member), Some((b_id, 2.0)));
+    send(
+        &mut live,
+        &mut catalog,
+        [Event::Removed(b), identify(a, Some(GAME))],
+    );
+    assert_eq!(catalog.last_ceiling(member), Some((a_id, 1.0)));
+    let latest = catalog.last_live(member).unwrap();
+    assert_eq!(
+        (latest.id, latest.gain, latest.ceiling),
+        (b_id, Some(0.5), Some(2.0))
+    );
+    assert_eq!(active(&catalog)[0].gain, None);
+    assert_eq!(active(&catalog)[0].ceiling, None);
+
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            Event::Added(b),
+            mixing(b, Some(0.125), Some(0.5)),
+            mixing(a, None, Some(0.0)),
+            mixing(b, Some(0.75), None),
+            identify(b, Some(GAME)),
+        ],
+    );
+    let new_id = live.playback_id(b).unwrap();
+    assert_ne!(b_id, new_id);
+    assert_eq!(catalog.last_ceiling(member), Some((a_id, 0.0)));
+    let latest = catalog.last_live(member).unwrap();
+    assert_eq!(
+        (latest.id, latest.gain, latest.ceiling),
+        (new_id, Some(0.75), None)
+    );
+    send(&mut live, &mut catalog, [mixing(b, None, Some(0.5))]);
+    assert_eq!(catalog.last_ceiling(member), Some((new_id, 0.5)));
+}
+
+#[test]
+fn delayed_attribution_preserves_both_readings_without_combining_their_fields() {
+    let mut catalog = skyrim();
+    let member = game(&catalog).identities[0].id;
+    let mut live = LivePlaybacks::new(&mut catalog, FIRST);
+    let s = stream(1);
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            Event::Ready,
+            Event::Added(s),
+            mixing(s, Some(0.5), Some(10.0)),
+            mixing(s, None, Some(0.5)),
+            Event::State(s, NodeState::Idle),
+            identify(s, Some(GAME)),
+        ],
+    );
+    let current = &active(&catalog)[0];
+    assert_eq!((current.gain, current.ceiling), (None, Some(0.5)));
+    let reading = catalog.last_live(member).unwrap();
+    assert_eq!((reading.gain, reading.ceiling), (Some(0.5), Some(10.0)));
+    assert_eq!(catalog.last_ceiling(member), Some((current.id, 0.5)));
+
+    let other = stream(2);
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            Event::Added(other),
+            mixing(other, None, Some(2.0)),
+            gain(other, 0.0),
+            identify(other, Some(GAME)),
+        ],
+    );
+    let other_id = live.playback_id(other).unwrap();
+    assert_eq!(catalog.last_ceiling(member), Some((other_id, 2.0)));
+    let latest = catalog.last_live(member).unwrap();
+    assert_eq!(
+        (latest.id, latest.gain, latest.ceiling),
+        (other_id, Some(0.0), None)
+    );
 }

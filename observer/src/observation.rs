@@ -1,35 +1,28 @@
 //! Translate a single backend observation without changing the catalog.
 use crate::{Identity, Levels, StreamId};
-use std::collections::{HashMap, hash_map::Entry};
-use volume_scout_core::{AppIdScope, AudioProperties, Playback, PlaybackId, RestorationScope};
+use audio_engine::OpeningIds;
+use volume_scout_core::{AppIdScope, AudioProperties, Playback, PlaybackId};
 
 /// Use one allocator for the lifetime of a catalog, including reconnects.
 #[derive(Default)]
 pub struct PlaybackIds {
-    open: HashMap<StreamId, PlaybackId>,
-    last: u64,
+    ids: OpeningIds,
 }
 
 impl PlaybackIds {
     /// Returns None only for a new opening after the ID space is exhausted.
     pub fn id_for(&mut self, stream: StreamId) -> Option<PlaybackId> {
-        match self.open.entry(stream) {
-            Entry::Occupied(entry) => Some(*entry.get()),
-            Entry::Vacant(entry) => {
-                self.last = self.last.checked_add(1)?;
-                Some(*entry.insert(PlaybackId(self.last)))
-            }
-        }
+        self.ids.id_for(stream).map(|id| PlaybackId(id.number()))
     }
 
     /// End one opening, even if its backend identifiers might return.
     pub fn release(&mut self, stream: StreamId) {
-        self.open.remove(&stream);
+        self.ids.release(stream);
     }
 
     /// Forget all open streams on disconnect without recycling their IDs.
     pub fn clear(&mut self) {
-        self.open.clear();
+        self.ids.clear();
     }
 }
 
@@ -51,65 +44,29 @@ impl<'a> PlaybackObservation<'a> {
 
     /// Keep valid measurements independent even when another field is malformed.
     pub fn new(id: PlaybackId, identity: Option<&'a Identity>, levels: &Levels) -> Self {
-        let properties = identity.map_or_else(AudioProperties::default, Identity::properties);
-        let scope = identity
-            .filter(|source| source.notification)
-            .map(|_| RestorationScope::Shared("Notification".into()));
+        Self::from_validated(id, identity, &levels.validated())
+    }
 
-        let valid = |value: &f64| value.is_finite() && *value >= 0.0;
-        let gain = levels.gain.filter(valid);
-        let channel_count = 1..=64;
-        let map_len = levels.map.as_ref().map(Vec::len);
-        let channels = levels.channels.as_ref().filter(|values| {
-            channel_count.contains(&values.len())
-                && values.iter().all(valid)
-                && map_len.is_none_or(|count| count == values.len())
-        });
-        let invalid_levels = levels.invalid
-            || map_len.is_some_and(|count| !channel_count.contains(&count))
-            || levels.gain.is_some() != gain.is_some()
-            || levels.channels.is_some() != channels.is_some();
+    pub(crate) fn from_validated(
+        id: PlaybackId,
+        identity: Option<&'a Identity>,
+        levels: &Levels,
+    ) -> Self {
+        let properties = identity.map_or_else(AudioProperties::default, Identity::properties);
+        let scope = identity.and_then(Identity::scope);
 
         Self {
             properties,
             playback: Playback {
                 id,
                 identity: None,
-                gain,
+                gain: levels.gain,
+                ceiling: levels.ceiling,
                 mute: levels.mute,
-                channels: channels.cloned(),
+                channels: levels.channels.clone(),
                 scope,
             },
-            invalid_levels,
+            invalid_levels: levels.invalid,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Epoch, Serial};
-
-    #[test]
-    fn exhausted_ids_preserve_openings_and_never_wrap() {
-        let mut ids = PlaybackIds {
-            last: u64::MAX - 1,
-            ..Default::default()
-        };
-        let stream = StreamId {
-            epoch: Epoch(1),
-            serial: Serial(1),
-        };
-        assert_eq!(ids.id_for(stream), Some(PlaybackId(u64::MAX)));
-        assert_eq!(
-            ids.id_for(StreamId {
-                serial: Serial(2),
-                ..stream
-            }),
-            None
-        );
-        assert_eq!(ids.id_for(stream), Some(PlaybackId(u64::MAX)));
-        ids.clear();
-        assert_eq!(ids.id_for(stream), None);
     }
 }

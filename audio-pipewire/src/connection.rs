@@ -1,4 +1,5 @@
-use crate::{Input, props};
+use crate::{Message, props};
+use audio_engine::{Epoch, Event, Identity, NodeState, Serial, StreamId};
 use pipewire::{
     self as pw,
     context::ContextRc,
@@ -10,11 +11,20 @@ use pipewire::{
     spa::{param::ParamType, utils::dict::DictRef},
     types::ObjectType,
 };
-use std::{
-    cell::RefCell, collections::HashMap, os::unix::net::UnixStream, rc::Rc, sync::mpsc::Sender,
-    time::Duration,
-};
-use volume_scout_observer::{Epoch, Event, Identity, Serial, StreamId};
+use std::{cell::RefCell, collections::HashMap, os::unix::net::UnixStream, rc::Rc, time::Duration};
+
+// Read only the numeric state. NodeInfoRef::state also dereferences the
+// backend error string and panics for state codes unknown to the binding.
+pub(super) fn node_state(raw: pw::sys::pw_node_state) -> NodeState {
+    match raw {
+        pw::sys::pw_node_state_PW_NODE_STATE_CREATING => NodeState::Creating,
+        pw::sys::pw_node_state_PW_NODE_STATE_SUSPENDED => NodeState::Suspended,
+        pw::sys::pw_node_state_PW_NODE_STATE_IDLE => NodeState::Idle,
+        pw::sys::pw_node_state_PW_NODE_STATE_RUNNING => NodeState::Running,
+        pw::sys::pw_node_state_PW_NODE_STATE_ERROR => NodeState::Error,
+        _ => NodeState::Unknown,
+    }
+}
 
 // Listeners must be dropped before their respective proxies.
 struct Opening {
@@ -115,13 +125,13 @@ pub(super) fn classify<T>(
 #[derive(Clone)]
 struct Sink {
     epoch: Epoch,
-    send: Sender<Input>,
+    send: Rc<dyn Fn(Message)>,
     targets: Rc<RefCell<Targets<Rc<Node>>>>,
 }
 
 impl Sink {
     fn audio(&self, event: Event) {
-        let _ = self.send.send(Input::Audio(self.epoch, event));
+        (self.send)(Message::Audio(self.epoch, event));
     }
 
     fn subscribe(
@@ -154,6 +164,9 @@ impl Sink {
                     );
                     info.audio(Event::Identified(stream, identity));
                 }
+                if node.change_mask().contains(NodeChangeMask::STATE) {
+                    info.audio(Event::State(stream, node_state(node.as_raw().state)));
+                }
                 // Sending a request before a successful bind can turn an
                 // ordinary removal race into an unknown-resource core error.
                 let binding = matches!(info.targets.borrow().get(&proxy), Some(Target::Binding));
@@ -168,17 +181,16 @@ impl Sink {
                     node.subscribe_params(&[ParamType::Props]);
                 }
             })
-            .param(move |_, id, _, _, pod| {
+            .param(move |_, id, index, next, pod| {
                 if id == ParamType::Props {
                     if let Some(Target::Measuring { awaiting_reply, .. }) =
                         params.targets.borrow_mut().get_mut(&proxy)
                     {
                         *awaiting_reply = false;
                     }
-                    params.audio(Event::Props(
-                        stream,
-                        pod.map(props::measurement).unwrap_or_default(),
-                    ));
+                    if let Some(levels) = props::measurement(index, next, pod) {
+                        params.audio(Event::Props(stream, levels));
+                    }
                 }
             })
             .register();
@@ -246,31 +258,34 @@ impl Sink {
 // Sync the registry, initial binds and then subscriptions. Later openings are already
 // in reception order and count even if their own Props arrive after Ready.
 pub(super) enum Discovery {
-    Registry(i32),
-    Bindings(i32),
-    Subscriptions(i32),
+    Registry(Epoch, i32),
+    Bindings(Epoch, i32),
+    Subscriptions(Epoch, i32),
     Ready,
 }
 
 impl Discovery {
     pub(super) fn done(
         &mut self,
+        epoch: Epoch,
         seq: i32,
         sync: impl FnOnce() -> Result<i32, pw::Error>,
     ) -> Option<Event> {
         match *self {
-            Self::Registry(expected) | Self::Bindings(expected) if seq == expected => {
+            Self::Registry(owner, expected) | Self::Bindings(owner, expected)
+                if epoch == owner && seq == expected =>
+            {
                 let Ok(next) = sync() else {
                     return Some(Event::Gap);
                 };
-                *self = if matches!(self, Self::Registry(_)) {
-                    Self::Bindings(next)
+                *self = if matches!(self, Self::Registry(..)) {
+                    Self::Bindings(epoch, next)
                 } else {
-                    Self::Subscriptions(next)
+                    Self::Subscriptions(epoch, next)
                 };
                 None
             }
-            Self::Subscriptions(expected) if seq == expected => {
+            Self::Subscriptions(owner, expected) if epoch == owner && seq == expected => {
                 *self = Self::Ready;
                 Some(Event::Ready)
             }
@@ -279,7 +294,8 @@ impl Discovery {
     }
 }
 
-pub(super) struct Connection {
+/// Owns the listeners, proxies and event loop for one socket.
+pub struct Connection {
     _registry_listener: pw::registry::Listener,
     _registry: RegistryRc,
     _core_listener: pw::core::Listener,
@@ -290,7 +306,13 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    pub fn new(socket: UnixStream, epoch: Epoch, send: &Sender<Input>) -> Result<Self, pw::Error> {
+    /// Start discovery. The callback runs on the owner thread and should
+    /// only enqueue the message, without blocking or reentering PipeWire.
+    pub fn new(
+        socket: UnixStream,
+        epoch: Epoch,
+        send: impl Fn(Message) + 'static,
+    ) -> Result<Self, pw::Error> {
         socket
             .set_nonblocking(true)
             .map_err(|_| pw::Error::CreationFailed)?;
@@ -299,7 +321,7 @@ impl Connection {
         let core = context.connect_fd_rc(socket.into(), None)?;
         let sink = Sink {
             epoch,
-            send: send.clone(),
+            send: Rc::new(send),
             targets: Default::default(),
         };
         let done = sink.clone();
@@ -313,7 +335,7 @@ impl Connection {
                             target, Target::Retired { until, .. } if *until == seq.raw()
                         )
                     });
-                    let _ = done.send.send(Input::Done(epoch, seq.raw()));
+                    (done.send)(Message::Done(epoch, seq.raw()));
                 }
             })
             .error(move |id, _, result, message| {
@@ -325,7 +347,7 @@ impl Connection {
             .register();
         let registry = core.get_registry_rc()?;
         let registry_listener = sink.listen(&registry, &core);
-        let discovery = Discovery::Registry(core.sync(0)?.raw());
+        let discovery = Discovery::Registry(epoch, core.sync(0)?.raw());
         Ok(Self {
             _registry_listener: registry_listener,
             _registry: registry,
@@ -337,14 +359,17 @@ impl Connection {
         })
     }
 
+    /// Dispatch callbacks for one iteration, waiting up to `wait` when idle.
     pub fn iterate(&self, wait: Duration) {
         if self.main_loop.loop_().iterate(wait) < 0 {
             self.sink.audio(Event::Lost);
         }
     }
 
-    pub fn done(&mut self, seq: i32) -> Option<Event> {
+    /// Advance discovery on a matching reply. A stale reply cannot advance
+    /// a new connection even when its sequence number is reused.
+    pub fn done(&mut self, epoch: Epoch, seq: i32) -> Option<Event> {
         self.discovery
-            .done(seq, || self.core.sync(0).map(|s| s.raw()))
+            .done(epoch, seq, || self.core.sync(0).map(|s| s.raw()))
     }
 }

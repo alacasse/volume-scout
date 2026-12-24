@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "audio-engine"
+version = "0.1.0"
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -175,6 +179,7 @@ version = "0.1.0"
 name = "volume-scout-observer"
 version = "0.1.0"
 dependencies = [
+ "audio-engine",
  "serde",
  "serde_json",
  "volume-scout-config",

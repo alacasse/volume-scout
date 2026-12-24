@@ -1,30 +1,11 @@
 //! Evidence supplied by the caller in connection order.
-use volume_scout_core::{AudioProperties, ProfileKey};
-
-/// Monotonically increasing connection number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Epoch(pub u64);
-
-/// Backend object serial, scoped to one connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Serial(pub u64);
-
-/// A backend stream address. Each opening gets a separate playback ID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct StreamId {
-    /// Connection that owns the stream.
-    pub epoch: Epoch,
-    /// Object serial within that connection.
-    pub serial: Serial,
-}
+pub use audio_engine::{Epoch, Levels, NodeState, Serial, StreamId};
+use volume_scout_core::{AudioProperties, ProfileKey, RestorationScope};
 
 /// Unverified application evidence from a stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
-    id: Option<String>,
-    name: Option<String>,
-    binary: Option<String>,
-    pub(crate) notification: bool,
+    pub(crate) raw: audio_engine::Identity,
     pub(crate) reserved: bool,
 }
 
@@ -36,13 +17,7 @@ impl Identity {
         binary: Option<&str>,
         role: Option<&str>,
     ) -> Self {
-        Self {
-            id: id.map(str::to_owned),
-            name: name.filter(|s| !s.is_empty()).map(str::to_owned),
-            binary: binary.map(str::to_owned),
-            notification: role == Some("Notification"),
-            reserved: false,
-        }
+        audio_engine::Identity::new(id, name, binary, role).into()
     }
 
     /// Mark an internal player so the tracker withdraws its opening without
@@ -52,47 +27,38 @@ impl Identity {
         self
     }
 
+    /// Original media role, independent of the product's restoration scope.
+    pub fn role(&self) -> Option<&str> {
+        self.raw.role.as_deref()
+    }
+
+    pub(crate) fn scope(&self) -> Option<RestorationScope> {
+        self.role()
+            .filter(|role| *role == "Notification")
+            .map(|role| RestorationScope::Shared(role.to_owned()))
+    }
+
     pub(crate) fn properties(&self) -> AudioProperties<'_> {
         AudioProperties {
-            app_id: self.id.as_deref(),
-            name: self.name.as_deref(),
-            binary: self.binary.as_deref(),
+            app_id: self.raw.id.as_deref(),
+            name: self.raw.name.as_deref().filter(|s| !s.is_empty()),
+            binary: self.raw.binary.as_deref(),
         }
     }
 
     /// Exact application key for lifting a history mask, independent of role.
-    /// The historical Codex key never substitutes for raw recognition evidence.
     pub fn application_key(&self) -> Option<ProfileKey> {
-        if self.name.as_deref() == Some("Chromium")
-            && matches!(
-                self.binary.as_deref(),
-                Some("ChatGPT" | "ChatGPT (deleted)")
-            )
-        {
-            return Some(ProfileKey::AppId("local.codex.playback".into()));
-        }
-        self.id
-            .as_ref()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .map(ProfileKey::AppId)
-            .or_else(|| self.name.clone().map(ProfileKey::AppName))
+        volume_scout_core::application_key(self.properties())
     }
 }
 
-/// Independently optional measurements in backend channel order.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Levels {
-    /// Scalar playback gain, independent of mute and channel levels.
-    pub gain: Option<f64>,
-    /// Explicit mute state, if supplied.
-    pub mute: Option<bool>,
-    /// Channel labels in the same order as the channel levels.
-    pub map: Option<Vec<String>>,
-    /// Per-channel levels without gain or mute applied.
-    pub channels: Option<Vec<f64>>,
-    /// An input error can coexist with usable individual fields.
-    pub invalid: bool,
+impl From<audio_engine::Identity> for Identity {
+    fn from(raw: audio_engine::Identity) -> Self {
+        Self {
+            raw,
+            reserved: false,
+        }
+    }
 }
 
 /// Ordered input to [`crate::LivePlaybacks::audio_event`].
@@ -104,6 +70,8 @@ pub enum Event {
     Identified(StreamId, Identity),
     /// Replace the current measurements for an opening.
     Props(StreamId, Levels),
+    /// Report the node's processing state independently of any measurements.
+    State(StreamId, NodeState),
     /// Close one opening.
     Removed(StreamId),
     /// The initial inventory is complete, even if empty.
@@ -112,4 +80,36 @@ pub enum Event {
     Lost,
     /// The audio inventory may have missed events.
     Gap,
+}
+
+impl From<audio_engine::Event> for Event {
+    fn from(event: audio_engine::Event) -> Self {
+        use audio_engine::Event as Raw;
+        match event {
+            Raw::Added(s) => Self::Added(s),
+            Raw::Identified(s, source) => Self::Identified(s, source.into()),
+            Raw::Props(s, levels) => Self::Props(s, levels),
+            Raw::State(s, state) => Self::State(s, state),
+            Raw::Removed(s) => Self::Removed(s),
+            Raw::Ready => Self::Ready,
+            Raw::Lost => Self::Lost,
+            Raw::Gap => Self::Gap,
+        }
+    }
+}
+
+impl Event {
+    pub(crate) fn raw(&self) -> audio_engine::Event {
+        use audio_engine::Event as Raw;
+        match self {
+            Self::Added(s) => Raw::Added(*s),
+            Self::Identified(s, source) => Raw::Identified(*s, source.raw.clone()),
+            Self::Props(s, levels) => Raw::Props(*s, levels.clone()),
+            Self::State(s, state) => Raw::State(*s, *state),
+            Self::Removed(s) => Raw::Removed(*s),
+            Self::Ready => Raw::Ready,
+            Self::Lost => Raw::Lost,
+            Self::Gap => Raw::Gap,
+        }
+    }
 }

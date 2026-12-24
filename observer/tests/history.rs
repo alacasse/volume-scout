@@ -178,6 +178,7 @@ fn history_load_never_attests_a_unique_application_id_and_absent_means_empty() {
         id: PlaybackId(1),
         identity: Some(id),
         gain: Some(0.35),
+        ceiling: None,
         mute: Some(true),
         channels: Some(vec![0.5, 0.6]),
         scope: None,

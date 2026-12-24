@@ -54,6 +54,7 @@ fn playback(id: u64, identity: IdentityId) -> Playback {
         id: PlaybackId(id),
         identity: Some(identity),
         gain: Some(0.25),
+        ceiling: None,
         mute: Some(true),
         channels: Some(vec![0.5, 0.75]),
         scope: Some(RestorationScope::Shared("Notification".into())),

@@ -1,12 +1,12 @@
 //! Read-only PipeWire observation on a caller-supplied Unix connection.
 //!
 //! Keep one Session per startup catalog. Drive it on one thread with
-//! [Session::poll]. Read [Session::catalog] after each change, before polling
-//! again. Callbacks only enqueue evidence. Profile I/O runs on a worker.
-mod connection;
-mod props;
+//! [Session::poll]. Read [Session::transition], [Session::engine] and
+//! [Session::catalog] before polling again. Callbacks enqueue evidence.
+//! Profile I/O runs on a worker.
 
-use connection::Connection;
+use audio_engine::{Engine, Epoch, Event, Serial, Transition};
+use audio_pipewire::{Connection, Message};
 use std::{
     io,
     os::unix::net::UnixStream,
@@ -17,8 +17,7 @@ use std::{
 };
 use volume_scout_core::{ApplicationId, Catalog, CatalogError, PlaybackId};
 use volume_scout_observer::{
-    Epoch, Event, LivePlaybacks, ProfileProblem, ProfileReport, Serial, apply_profiles,
-    read_profiles,
+    LivePlaybacks, ProfileProblem, ProfileReport, apply_profiles, read_profiles,
 };
 
 /// A display-safe summary. Never include keys, paths, raw lines or OS messages.
@@ -34,6 +33,7 @@ pub enum Change {
     Added(Serial, PlaybackId),
     Identified(Serial, PlaybackId),
     Props(Serial, PlaybackId),
+    State(Serial, PlaybackId),
     Removed(Serial, PlaybackId),
     Ready,
     Gap,
@@ -48,15 +48,20 @@ struct Ticket {
 }
 
 enum Input {
-    Audio(Epoch, Event),
-    Done(Epoch, i32),
+    PipeWire(Message),
     Profiles(Ticket, io::Result<ProfileReport>),
+}
+
+fn enqueue(send: Sender<Input>) -> impl Fn(Message) {
+    move |message| {
+        let _ = send.send(Input::PipeWire(message));
+    }
 }
 
 struct State {
     catalog: Catalog,
     live: LivePlaybacks,
-    epoch: Epoch,
+    transition: Option<Transition>,
     issued: u64,
     in_flight: Option<Ticket>,
     profile_diagnostic: Option<ProfileDiagnostic>,
@@ -69,7 +74,7 @@ impl State {
         Self {
             catalog,
             live,
-            epoch,
+            transition: None,
             issued: 0,
             in_flight: None,
             profile_diagnostic: None,
@@ -78,39 +83,26 @@ impl State {
 
     fn reconnect(&mut self, epoch: Epoch) {
         self.live.reconnect(&mut self.catalog, epoch);
-        self.epoch = epoch;
+        self.transition = None;
         // Keep the worker slot occupied until the old read actually returns.
     }
 
     fn audio(&mut self, epoch: Epoch, event: Event) -> Option<Change> {
-        if epoch != self.epoch || self.live.disconnected() {
-            return None;
-        }
-        let stream = match &event {
-            Event::Added(s) | Event::Removed(s) | Event::Identified(s, _) | Event::Props(s, _) => {
-                Some(*s)
-            }
+        let removed = match &event {
+            Event::Removed(s) => self.live.playback_id(*s),
             _ => None,
         };
-        if stream.is_some_and(|s| s.epoch != epoch) {
-            return None;
-        }
-        let previous = stream.and_then(|s| self.live.playback_id(s));
-        self.live.audio_event(&mut self.catalog, epoch, &event);
-        if self.live.disconnected() {
-            return Some(if matches!(event, Event::Lost) {
-                Change::Lost
-            } else {
-                Change::Gap
-            });
-        }
-        Some(match event {
-            Event::Added(s) => Change::Added(s.serial, self.live.playback_id(s)?),
-            Event::Identified(s, _) => Change::Identified(s.serial, previous?),
-            Event::Props(s, _) => Change::Props(s.serial, previous?),
-            Event::Removed(s) => Change::Removed(s.serial, previous?),
+        self.transition = self.live.apply(&mut self.catalog, epoch, &event.into());
+        // Project the accepted transition: even an Added may produce a Gap.
+        Some(match &self.transition.as_ref()?.event {
+            Event::Added(s) => Change::Added(s.serial, self.live.playback_id(*s)?),
+            Event::Identified(s, _) => Change::Identified(s.serial, self.live.playback_id(*s)?),
+            Event::Props(s, _) => Change::Props(s.serial, self.live.playback_id(*s)?),
+            Event::State(s, _) => Change::State(s.serial, self.live.playback_id(*s)?),
+            Event::Removed(s) => Change::Removed(s.serial, removed?),
             Event::Ready => Change::Ready,
-            Event::Gap | Event::Lost => unreachable!(),
+            Event::Gap => Change::Gap,
+            Event::Lost => Change::Lost,
         })
     }
 
@@ -126,7 +118,7 @@ impl State {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("scan number exhausted"))?;
         let ticket = Ticket {
-            epoch: self.epoch,
+            epoch: self.live.engine().epoch(),
             number: self.issued,
         };
         self.in_flight = Some(ticket);
@@ -150,7 +142,7 @@ impl State {
         if self.in_flight != Some(ticket) {
             return None;
         }
-        let current = ticket.epoch == self.epoch && !self.live.disconnected();
+        let current = ticket.epoch == self.live.engine().epoch() && !self.live.disconnected();
         // The matching worker has returned. Even an expired ticket releases
         // its own slot, but cannot update profiles or invalidate freshness.
         self.in_flight = None;
@@ -185,6 +177,7 @@ impl Session {
             receive,
         };
         session.disconnect();
+        session.state.transition = None;
         session
     }
 
@@ -196,10 +189,14 @@ impl Session {
     }
 
     /// Start inventory discovery. No profiles are read until requested.
-    pub fn connect(catalog: Catalog, socket: UnixStream) -> Result<Self, pipewire::Error> {
+    pub fn connect(catalog: Catalog, socket: UnixStream) -> Result<Self, audio_pipewire::Error> {
         let state = State::new(catalog);
         let (send, receive) = mpsc::channel();
-        let connection = Some(Connection::new(socket, state.epoch, &send)?);
+        let connection = Some(Connection::new(
+            socket,
+            state.live.engine().epoch(),
+            enqueue(send.clone()),
+        )?);
         Ok(Self {
             state,
             connection,
@@ -238,7 +235,20 @@ impl Session {
     }
 
     pub fn epoch(&self) -> Epoch {
-        self.state.epoch
+        self.engine().epoch()
+    }
+
+    /// The ordered audio inventory, including openings during discovery.
+    /// Read alongside [Self::catalog] before polling again.
+    pub fn engine(&self) -> &Engine {
+        self.state.live.engine()
+    }
+
+    /// Facts for the latest audio poll or explicit disconnect. A profile
+    /// poll, ignored input, idle poll or successful reconnect clears this result.
+    /// Multiple readers may borrow it before the next poll.
+    pub fn transition(&self) -> Option<&Transition> {
+        self.state.transition.as_ref()
     }
 
     /// Only after Gap or Lost. A failed connection leaves the catalog intact.
@@ -252,8 +262,12 @@ impl Session {
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("epoch exhausted"))?,
         );
-        let connection = Connection::new(socket, next, &self.send).map_err(io::Error::other)?;
+        let connection =
+            Connection::new(socket, next, enqueue(self.send.clone())).map_err(io::Error::other)?;
         self.state.reconnect(next);
+        if self.epoch() != next {
+            return Err(io::Error::other("audio event number exhausted"));
+        }
         self.connection = Some(connection);
         Ok(())
     }
@@ -281,6 +295,7 @@ impl Session {
     /// Apply at most one change. When idle, wait up to 10 ms for input.
     /// Repeated calls drain callback batches in reception order.
     pub fn poll(&mut self) -> Option<Change> {
+        self.state.transition = None;
         let wait = Duration::from_millis(10);
         let input = if let Ok(input) = self.receive.try_recv() {
             input
@@ -292,12 +307,11 @@ impl Session {
         };
         let change = match input {
             Input::Profiles(ticket, result) => self.state.profiles(ticket, result),
-            Input::Audio(epoch, event) => self.state.audio(epoch, event),
-            Input::Done(epoch, seq) if epoch == self.epoch() => {
-                let event = self.connection.as_mut()?.done(seq)?;
+            Input::PipeWire(Message::Audio(epoch, event)) => self.state.audio(epoch, event),
+            Input::PipeWire(Message::Done(epoch, seq)) => {
+                let event = self.connection.as_mut()?.done(epoch, seq)?;
                 self.state.audio(epoch, event)
             }
-            Input::Done(..) => None,
         };
         if self.state.live.disconnected() {
             self.connection = None;

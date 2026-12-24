@@ -3,8 +3,12 @@
 //! No audio backend or persistent storage is involved.
 
 mod catalog;
+mod compatibility;
 mod protection;
 mod recognition;
+
+/// Pure simulation of hypothetical outcomes for synthetic incidents.
+pub mod simulation;
 
 pub use catalog::discovery::{
     CatalogEntry, DiscoveryError, HistoryEntry, HistoryError, HistoryKey,
@@ -17,6 +21,8 @@ pub use catalog::{
     Activity, Application, ApplicationId, Catalog, CatalogError, Identity, Membership,
 };
 
+use compatibility::Compatibility;
+pub use compatibility::application_key;
 pub use protection::{GroupPreview, Inheritance, Protection, SeparationChoice, SeparationPreview};
 pub use recognition::{AppIdScope, AudioProperties, Criteria, CriteriaError, Recognition};
 
@@ -44,6 +50,8 @@ pub struct Playback {
     pub id: PlaybackId,
     pub identity: Option<IdentityId>,
     pub gain: Option<f64>,
+    /// Upper mixing limit from this same reading, if reported.
+    pub ceiling: Option<f64>,
     pub mute: Option<bool>,
     pub channels: Option<Vec<f64>>,
     pub scope: Option<RestorationScope>,

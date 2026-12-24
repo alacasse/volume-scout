@@ -1,7 +1,7 @@
 //! Recognition uses raw application properties supplied for one playback.
 //! It neither authenticates the source nor authorizes an audio operation.
 
-use crate::{Catalog, IdentityId};
+use crate::{Catalog, Compatibility, IdentityId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AudioProperties<'a> {
@@ -18,23 +18,6 @@ impl AudioProperties<'_> {
             name: self.name.filter(|s| !s.is_empty()),
             binary: self.binary.filter(|s| !s.is_empty()),
         }
-    }
-
-    pub(crate) fn is_codex_profile_only(self) -> bool {
-        self.app_id == Some("local.codex.playback") && self.name.is_none() && self.binary.is_none()
-    }
-
-    // Compare requirements using exactly the same exception as recognition.
-    pub(crate) fn canonical(mut self) -> Self {
-        if self.is_codex() {
-            self.binary = Some("ChatGPT");
-        }
-        self
-    }
-
-    fn is_codex(self) -> bool {
-        self.name == Some("Chromium")
-            && matches!(self.binary, Some("ChatGPT" | "ChatGPT (deleted)"))
     }
 }
 
@@ -95,32 +78,10 @@ impl Criteria {
         }
     }
 
-    /// Ignore empty observations. Prefer the Codex signature, then a known
-    /// distinct ID, otherwise keep the available name and binary together.
-    /// A suggested name alone still requires more evidence for attribution.
+    /// Suggest criteria using Volume Scout compatibility. A suggested
+    /// name alone still requires more evidence for attribution.
     pub fn suggest(observed: AudioProperties<'_>, scope: AppIdScope) -> Option<Self> {
-        let observed = observed.nonempty();
-        let required = if observed.is_codex() {
-            AudioProperties {
-                app_id: None,
-                name: Some("Chromium"),
-                binary: Some("ChatGPT"),
-            }
-        } else if scope == AppIdScope::Distinct
-            && !matches!(observed.app_id, None | Some("local.codex.playback"))
-        {
-            AudioProperties {
-                app_id: observed.app_id,
-                ..AudioProperties::default()
-            }
-        } else {
-            AudioProperties {
-                app_id: None,
-                name: observed.name,
-                binary: observed.binary,
-            }
-        };
-        Self::new(required).ok()
+        Compatibility::product().suggest(observed, scope)
     }
 
     // A missing requirement could conceal a second match, e.g. the
@@ -132,18 +93,25 @@ impl Criteria {
             || (required.binary.is_some() && observed.binary.is_some())
     }
 
-    pub(crate) fn could_match(&self, observed: AudioProperties<'_>) -> bool {
+    pub(crate) fn could_match(
+        &self,
+        compatibility: Compatibility,
+        observed: AudioProperties<'_>,
+    ) -> bool {
         let required = self.properties();
-        self.matches(AudioProperties {
-            app_id: observed.app_id.or(required.app_id),
-            name: observed.name.or(required.name),
-            binary: observed.binary.or(required.binary),
-        })
+        self.matches(
+            compatibility,
+            AudioProperties {
+                app_id: observed.app_id.or(required.app_id),
+                name: observed.name.or(required.name),
+                binary: observed.binary.or(required.binary),
+            },
+        )
     }
 
     // Can one opening satisfy both conjunctions? Try both binary spellings
-    // through the regular matcher, including asymmetric Codex aliases.
-    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+    // through the regular matcher, including name-dependent aliases.
+    pub(crate) fn overlaps(&self, compatibility: Compatibility, other: &Self) -> bool {
         let a = self.properties();
         let b = other.properties();
         [a.binary, b.binary].into_iter().any(|binary| {
@@ -152,18 +120,18 @@ impl Criteria {
                 name: a.name.or(b.name),
                 binary,
             };
-            self.matches(opening) && other.matches(opening)
+            self.matches(compatibility, opening) && other.matches(compatibility, opening)
         })
     }
 
-    fn matches(&self, observed: AudioProperties<'_>) -> bool {
+    fn matches(&self, compatibility: Compatibility, observed: AudioProperties<'_>) -> bool {
         let required = self.properties();
         required.app_id.is_none_or(|id| observed.app_id == Some(id))
             && required.name.is_none_or(|name| observed.name == Some(name))
             && (required
                 .binary
                 .is_none_or(|binary| observed.binary == Some(binary))
-                || (required.is_codex() && observed.is_codex()))
+                || compatibility.aliases(required, observed))
     }
 }
 
@@ -172,11 +140,14 @@ pub enum Recognition {
     NoMatch,
     Unique(IdentityId),
     NameOnly(IdentityId),
+    /// One direct match, but its criterion is a profile key alone or
+    /// missing evidence could conceal a competing identity.
+    Unconfirmed(IdentityId),
     Ambiguous,
 }
 
 impl Recognition {
-    /// For Playback::identity. A lone name can identify a candidate only.
+    /// For Playback::identity. Only a confirmed match supplies an identity.
     pub fn attributed_identity(self) -> Option<IdentityId> {
         match self {
             Self::Unique(id) => Some(id),
@@ -190,18 +161,36 @@ impl Catalog {
         self.criteria.get(&id)
     }
 
-    /// Consider every identity with criteria, even excluded members of the
-    /// same application. A second match always makes attribution ambiguous.
-    /// Catalog::new starts with no criteria.
+    /// Direct matches for diagnostics, including excluded members. Even
+    /// one candidate may be insufficient. Use [Self::resolve] for attribution.
+    pub fn matching_identities(
+        &self,
+        observed: AudioProperties<'_>,
+    ) -> impl Iterator<Item = IdentityId> {
+        self.criteria.iter().filter_map(move |(&id, criteria)| {
+            criteria.matches(self.compatibility, observed).then_some(id)
+        })
+    }
+
+    /// Explain a direct match. NoMatch includes incomplete observations
+    /// with no direct match. [Self::resolve] also checks for partial matches
+    /// before reporting absence.
     pub fn recognize(&self, observed: AudioProperties<'_>) -> Recognition {
-        let mut matches = self.criteria.iter().filter(|(_, c)| c.matches(observed));
-        let Some((&id, criteria)) = matches.next() else {
+        let observed = observed.nonempty();
+        let mut matches = self.matching_identities(observed);
+        let Some(id) = matches.next() else {
             return Recognition::NoMatch;
         };
         if matches.next().is_some() {
-            Recognition::Ambiguous
-        } else if criteria.app_id.is_none() && criteria.binary.is_none() {
+            return Recognition::Ambiguous;
+        }
+        let required = self.criteria[&id].properties();
+        if required.app_id.is_none() && required.binary.is_none() {
             Recognition::NameOnly(id)
+        } else if self.compatibility.profile_only(required)
+            || self.has_competitor(Some(id), observed)
+        {
+            Recognition::Unconfirmed(id)
         } else {
             Recognition::Unique(id)
         }

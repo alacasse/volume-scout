@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use super::{ApplicationId, Catalog, Entry, Identity};
-use crate::{Criteria, IdentityId, Inheritance, Protection};
+use crate::{Compatibility, Criteria, IdentityId, Inheritance, Protection};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Preferences {
@@ -63,7 +63,12 @@ pub enum PreferenceError {
 impl Preferences {
     /// Validate the complete snapshot without constructing a catalog.
     pub fn validate(&self) -> Result<(), PreferenceError> {
-        self.validation_errors()
+        self.validate_with(Compatibility::product())
+    }
+
+    fn validate_with(&self, compatibility: Compatibility) -> Result<(), PreferenceError> {
+        compatibility
+            .validation_errors(self)
             .into_iter()
             .next()
             .map_or(Ok(()), Err)
@@ -72,10 +77,17 @@ impl Preferences {
     /// Report independent problems in snapshot order, with both locations
     /// for duplicates. A format adapter can map these positions to its input.
     pub fn validation_errors(&self) -> Vec<PreferenceError> {
+        Compatibility::product().validation_errors(self)
+    }
+}
+
+impl Compatibility {
+    /// Check a detached snapshot against this selection.
+    pub(crate) fn validation_errors(self, snapshot: &Preferences) -> Vec<PreferenceError> {
         let mut errors = Vec::new();
         let mut keys = BTreeMap::new();
         let mut identities = BTreeMap::new();
-        for (application, app) in self.applications.iter().enumerate() {
+        for (application, app) in snapshot.applications.iter().enumerate() {
             if app.key.trim().is_empty() {
                 errors.push(PreferenceError::EmptyKey { application });
             }
@@ -95,14 +107,16 @@ impl Preferences {
             }
             for (member, source) in app.members.iter().enumerate() {
                 let properties = source.criteria.properties();
-                if properties.is_codex_profile_only() {
+                if self.profile_only(properties) {
                     errors.push(PreferenceError::ProfileOnly {
                         application,
                         member,
                     });
                 }
                 let position = (application, member);
-                let first = *identities.entry(properties.canonical()).or_insert(position);
+                let first = *identities
+                    .entry(self.canonical(properties))
+                    .or_insert(position);
                 if first != position {
                     let (first_application, first_member) = first;
                     errors.push(PreferenceError::DuplicateCriteria {
@@ -208,13 +222,20 @@ impl Catalog {
             suspended: self.suspended,
             applications,
         };
-        snapshot.validate()?;
+        snapshot.validate_with(self.compatibility)?;
         Ok(snapshot)
     }
 
     /// Restore all choices together. Activity starts unknown, even for favorites.
     pub fn from_preferences(snapshot: Preferences) -> Result<Self, PreferenceError> {
-        snapshot.validate()?;
+        Compatibility::product().restore(snapshot)
+    }
+}
+
+impl Compatibility {
+    /// Validate and restore with one selection, retained through export.
+    pub(crate) fn restore(self, snapshot: Preferences) -> Result<Catalog, PreferenceError> {
+        snapshot.validate_with(self)?;
         let mut known = BTreeMap::new();
         let mut criteria = BTreeMap::new();
         for app in snapshot.applications {
@@ -241,7 +262,8 @@ impl Catalog {
                 },
             );
         }
-        Ok(Self {
+        Ok(Catalog {
+            compatibility: self,
             known,
             criteria,
             history: Vec::new(),
@@ -249,6 +271,7 @@ impl Catalog {
             suspended: snapshot.suspended,
             unattributed: None,
             last_live: BTreeMap::new(),
+            last_ceiling: BTreeMap::new(),
         })
     }
 }

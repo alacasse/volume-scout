@@ -60,6 +60,7 @@ fn playback(id: u64, identity: IdentityId, gain: f64) -> Playback {
         id: PlaybackId(id),
         identity: Some(identity),
         gain: Some(gain),
+        ceiling: None,
         mute: Some(false),
         channels: Some(vec![0.3, 0.5]),
         scope: Some(RestorationScope::Shared("Notification".into())),
@@ -512,7 +513,26 @@ fn missing_binary_cannot_bypass_an_excluded_sibling_with_independent_criteria() 
         c.discover("Launcher", LAUNCHER, SHARED),
         Err(DiscoveryError::Ambiguous)
     );
-    assert!(c.discover("Game", GAME, SHARED).is_ok());
+    let id = c.applications().next().unwrap().identities[0].id;
+    for observed in [
+        shared,
+        AudioProperties {
+            binary: Some(""),
+            ..shared
+        },
+    ] {
+        assert!(c.matching_identities(observed).eq([id]));
+        assert_eq!(c.recognize(observed), Recognition::Unconfirmed(id));
+        assert_eq!(c.recognize(observed).attributed_identity(), None);
+        assert_eq!(
+            c.resolve(observed),
+            Err(DiscoveryError::InsufficientProperties)
+        );
+    }
+    assert_eq!(c.resolve(LAUNCHER), Err(DiscoveryError::Ambiguous));
+    assert_eq!(c.resolve(RADIO), Ok(None));
+    assert_eq!(c.resolve(GAME), Ok(Some(id)));
+    assert_eq!(c.discover("Game", GAME, SHARED), Ok(id));
     assert_eq!(c.export_preferences().unwrap(), prefs);
 }
 

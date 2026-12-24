@@ -12,7 +12,7 @@ mod profiles;
 mod startup;
 mod storage;
 
-pub use input::{Epoch, Event, Identity, Levels, Serial, StreamId};
+pub use input::{Epoch, Event, Identity, Levels, NodeState, Serial, StreamId};
 pub use live::LivePlaybacks;
 pub use observation::{PlaybackIds, PlaybackObservation};
 pub use profiles::{

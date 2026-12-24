@@ -26,6 +26,17 @@ tools/check
 
 # A path dependency needs only the manifest and library sources.
 LIBRARIES = {
+    "audio-engine": """
+        Cargo.toml
+        src/lib.rs
+    """.split(),
+    "audio-pipewire": """
+        Cargo.toml
+        src/connection.rs
+        src/lib.rs
+        src/props.rs
+        src/tests.rs
+    """.split(),
     "core": """
         Cargo.toml
         src/catalog.rs
@@ -33,9 +44,13 @@ LIBRARIES = {
         src/catalog/live.rs
         src/catalog/preferences.rs
         src/catalog/profiles.rs
+        src/compatibility.rs
+        src/compatibility/codex.rs
+        src/compatibility/tests.rs
         src/lib.rs
         src/protection.rs
         src/recognition.rs
+        src/simulation.rs
     """.split(),
     "config": """
         Cargo.toml
@@ -57,42 +72,51 @@ LIBRARIES = {
     "panel": """
         Cargo.toml
         src/backend.rs
+        src/demo.rs
         src/favorites.rs
         src/i18n.rs
         src/i18n/diagnostics.rs
         src/i18n/readings.rs
         src/main.rs
         src/model.rs
+        src/recent.rs
         src/tests.rs
         src/ui.rs
+        src/ui/cards.rs
+        src/ui/history.rs
+        src/ui/profiles.rs
     """.split(),
     "native": """
         Cargo.toml
-        src/connection.rs
         src/lib.rs
-        src/props.rs
         src/tests.rs
     """.split(),
 }
 
-DEFAULT_PACKAGES = ("core", "config", "observer")
+DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
 BENCH = {"bench/relay.py", "bench/run.py", "bench/scenario.py", "bench/trace.py"}
 LOCAL = {
+    "audio-engine": (),
+    "audio-pipewire": ("audio-engine",),
     "core": (),
     "config": ("core",),
-    "observer": ("core", "config"),
-    "native": ("core", "observer"),
+    "observer": ("audio-engine", "core", "config"),
+    "native": ("audio-engine", "audio-pipewire", "core", "observer"),
     "panel": ("core", "config", "observer", "native"),
 }
 EXTERNAL = {
+    "audio-engine": (),
+    "audio-pipewire": ("pipewire",),
     "core": (),
     "config": ("toml_edit", "toml_parser"),
     "observer": ("serde", "serde_json"),
-    "native": ("pipewire", "serde_json"),
+    "native": ("serde_json",),
     "panel": ("gtk4", "libadwaita", "rustix", "tempfile"),
 }
 EXAMPLE = "docs/config.example.toml"
 FIXTURES = {
+    "audio-engine": (),
+    "audio-pipewire": ("audio-pipewire/examples/minimal.rs",),
     "core": (),
     "config": (EXAMPLE, "config/tests/common/mod.rs"),
     "observer": (EXAMPLE,),
@@ -102,6 +126,20 @@ FIXTURES = {
 
 # Each integration suite also names its source file under tests/.
 TESTS = {
+    "audio-engine": {
+        "engine": """
+ordered_facts_survive_a_brief_opening_during_discovery
+identification_preserves_measurement_order_and_repetitions_advance_it
+two_consumers_read_the_same_openings_and_transition_without_draining
+invalid_fields_are_independent_and_unknowns_replace_prior_values
+losses_require_new_epochs_and_retire_even_reused_addresses
+exceeding_capacity_invalidates_the_inventory
+two_consumers_see_mixing_limits_with_constant_gain_and_no_invented_defaults
+malformed_mixing_fields_do_not_discard_independent_controls
+processing_state_has_its_own_transitions_without_replacing_props
+""".split(),
+    },
+    "audio-pipewire": {},
     "core": {
         "catalog": """
 closing_one_playback_preserves_the_other
@@ -139,6 +177,7 @@ returning_the_same_identity_does_not_revive_a_previous_selection
         "live": """
 last_live_uses_original_reception_per_identity_across_inventory_changes
 last_live_requires_a_known_member_and_a_measured_gain
+last_ceiling_and_gain_follow_separate_reception_orders
 """.split(),
         "preferences": """
 previewing_a_favorite_does_not_reserve_a_key_or_mutate_choices
@@ -147,6 +186,8 @@ persistent_keys_are_unique_and_survive_rename_group_split_and_restore
 disabled_explicit_default_and_absent_gain_survive_without_resolving_overlap
 """.split(),
         "profiles": """
+application_keys_follow_each_event_and_never_identify_a_profile_owner
+application_keys_ignore_empty_fields_and_require_an_exact_signature
 dedicated_scope_and_unique_resolution_are_both_required_and_rechecked
 dedicated_profile_cannot_bypass_missing_or_competing_requirements
 invalid_and_partial_scans_never_merge_into_complete_profiles
@@ -164,6 +205,7 @@ membership_round_trips_invalidate_previews_and_preference_edits
 separation_and_moving_out_recheck_the_source_before_changing_either_group
 """.split(),
         "recognition": """
+a_profile_only_match_is_a_candidate_even_with_more_observed_fields
 criteria_require_at_least_one_property_and_reject_empty_fields
 every_required_property_must_match_exactly
 suggestions_prefer_a_known_distinct_id_and_ignore_empty_observations
@@ -221,6 +263,12 @@ launcher_and_namesake_never_inherit_the_game_measurement_or_request
 partial_and_ambiguous_evidence_cannot_bypass_an_excluded_sibling
 missing_levels_and_incomplete_profiles_leave_the_inventory_visible
 inventory_loss_requires_a_new_epoch_and_rejects_stale_events
+raw_transitions_keep_roles_and_positions_across_product_reattribution
+reserved_is_sticky_only_in_the_product_and_only_for_one_opening
+delayed_attribution_keeps_a_past_gain_separate_from_missing_current_levels
+delayed_attribution_preserves_both_readings_without_combining_their_fields
+late_identity_records_gain_and_ceiling_from_their_own_openings_and_receptions
+state_only_and_ceiling_only_do_not_refresh_the_last_gain
 """.split(),
         "observation": """
 codex_display_key_never_replaces_raw_properties
@@ -242,7 +290,15 @@ missing_and_empty_history_allow_ordered_profiles_with_optional_levels
 partial_diagnostics_keep_decoded_duplicates_without_promoting_any_line
 read_errors_and_limits_keep_last_complete_until_empty_or_missing_file
 only_an_open_current_stream_unmasks_its_exact_application_key
+one_opening_can_lift_two_exact_masks_as_evidence_arrives
 live_display_key_wins_over_restoration_scope_and_name_only_needs_no_member
+""".split(),
+        "simulation": """
+confirmed_end_would_restore_only_the_live_reference_once
+identical_trace_requires_independent_evidence_and_opt_in
+shared_profile_unknown_fields_or_other_changes_prevent_restoration
+intervening_events_revoke_the_trial_even_if_the_value_returns
+mixing_changes_and_locked_volumes_prevent_a_gain_only_trial
 """.split(),
         "startup": """
 startup_restores_choices_and_keeps_ambiguous_history_separate
@@ -257,24 +313,56 @@ startup_defaults_missing_files_independently_without_creating_them
 }
 
 UNIT_TESTS = {
+    "audio-engine": """
+tests::exhausted_ids_preserve_openings_and_never_wrap
+tests::counter_exhaustion_reports_loss_without_reusing_numbers
+""".split(),
+    "core": """
+compatibility::tests::removing_aliases_would_bypass_an_exclusion_even_with_a_missing_name
+compatibility::tests::independent_additions_compose_in_either_order_and_leave_other_apps_alone
+compatibility::tests::the_same_selection_checks_duplicates_on_restore_preview_and_export
+compatibility::tests::an_alias_can_block_both_discovery_suggestions_without_a_direct_match
+compatibility::tests::missing_duplicate_and_conflicting_registrations_never_select_a_subset
+""".split(),
     "panel": """
 backend::tests::resolve_relative_xdg_values_against_defaults_only
 backend::tests::profile_warnings_errors_and_recovery_are_localized_without_private_values
 backend::tests::offline_refresh_masks_forgotten_keys_and_preserves_the_last_complete_read
 backend::tests::absent_socket_keeps_favorites_editable_and_shutdown_drains_saves
+cli::only_an_empty_command_line_starts_live_observation
+demo::tests::stable_frame_keeps_openings_last_reading_and_stored_values_separate
+demo::tests::favorite_and_profile_refresh_are_independent_and_session_local
+demo::tests::gain_history_stays_bounded_and_never_bridges_unknown_or_reconnected_openings
+demo::tests::ceiling_round_trip_preserves_gain_history_between_frames
 favorites::tests::invalid_preferences_report_the_file_property_and_position_in_both_languages
 favorites::tests::external_edit_preserves_both_the_file_and_unkeyed_discovery
 favorites::tests::first_save_and_removal_keep_the_same_application_on_disk
 i18n::tests::language_priority_plurals_and_levels
+recent::tests::captures_interleaved_openings_before_one_frame_even_if_closed
+recent::tests::unknown_gain_uncertain_identity_and_interruptions_break_continuity
+recent::tests::retains_only_the_newest_two_hundred_changes
+recent::tests::fast_round_trip_survives_one_frame_without_a_gain_or_another_opening
+recent::tests::missing_fields_break_only_their_own_continuity_and_state_does_not_sample
+recent::tests::retention_expires_half_a_pair_without_losing_or_duplicating_the_other_half
 tests::two_playbacks_removal_loss_and_reconnection
 tests::same_label_retains_distinguishing_criteria
 tests::inactive_gain_requires_a_visible_dedicated_link
 tests::filters_are_independent_and_history_never_creates_apps
+tests::independent_ceiling_survives_missing_gain_without_replacing_it
+tests::ceiling_details_retain_precision_on_both_sides_of_unity
+ui::cards::tests::distinct_search_results_and_unknown_inventory
+ui::cards::tests::reading_origin_is_independent_of_activity_and_preferences
+ui::cards::tests::gain_meter_distinguishes_unity_overflow_zero_and_missing
+ui::cards::tests::separate_last_gain_and_ceiling_keep_their_own_sources
+ui::history::tests::inspector_distinguishes_tiny_changes_and_never_infers_mute_or_cause
+ui::history::tests::imported_rows_keep_typed_keys_separate_from_their_titles
+ui::history::tests::scoped_history_uses_application_ids_even_for_identical_labels
+ui::history::tests::one_reception_can_match_either_filter_then_only_the_surviving_field
+ui::profiles::tests::typed_keys_preserve_scope_and_do_not_infer_ownership
 ui::tests::close_waits_for_save_and_stays_open_on_failure
 """.split(),
     "observer": """
 live::tests::reserved_player_with_early_props_never_becomes_a_catalog_member
-observation::tests::exhausted_ids_preserve_openings_and_never_wrap
 profiles::tests::profiles_preserve_occurrences_and_flag_decoded_duplicates
 profiles::tests::shared_notification_does_not_invent_sender
 profiles::tests::ambiguous_json_is_rejected_and_valid_lines_survive
@@ -282,23 +370,41 @@ profiles::tests::malformed_levels_remain_unknown_and_limits_are_explicit
 storage::tests::history_preserves_order_nullable_mute_and_forgotten
 storage::tests::history_rejects_lossy_metadata_before_replacement
 """.split(),
-    "native": """
-tests::accepted_scan_prioritizes_errors_and_clears_diagnostics_on_recovery
-tests::offline_start_and_discovery_timeout_keep_catalog_and_reject_late_events
+    "audio-pipewire": """
 props::tests::invalid_channel_map_discards_only_channel_levels
 props::tests::mono_zero_gain_and_mute_are_independent_of_channel_level
 props::tests::stereo_without_gain_preserves_order_even_without_positions
-tests::two_correlated_barriers_include_unmeasured_openings_between_them
-tests::failed_sync_or_duplicate_opening_blocks_ready_until_reconnection
+props::tests::filter_and_mixer_in_either_order_only_publish_the_mixer
+props::tests::soft_controls_and_mixing_limits_are_independent_of_gain_and_mute
+props::tests::malformed_or_ambiguous_fields_do_not_erase_other_controls
+props::tests::oversized_or_repeated_params_cannot_supply_a_partial_limit
+props::tests::unclassifiable_params_break_the_current_ceiling_between_valid_readings
+props::tests::a_hidden_suffix_cannot_disguise_a_limit_or_its_duplicate
+props::tests::auxiliary_properties_alone_are_not_an_empty_mixing_reading
+tests::state_codes_include_error_and_unknown_without_reading_error_text
+tests::discovery_waits_for_registry_bindings_and_subscriptions_in_order
+tests::failed_sync_invalidates_discovery
+tests::unavailable_props_clear_measurements_without_closing_the_node
+tests::late_bind_error_only_ignored_for_removed_proxy
+tests::registry_and_connection_errors_report_gap_and_loss
+tests::removed_pending_subscription_can_fail_once_without_losing_other_playbacks
+tests::core_error_requires_exact_diagnostic_and_retired_unanswered_subscription
+""".split(),
+    "native": """
+tests::offline_start_and_discovery_timeout_keep_catalog_and_reject_late_events
+tests::ready_includes_unmeasured_openings_before_removal
+tests::node_state_is_ordered_without_replacing_or_repeating_measurements
+tests::gap_or_duplicate_opening_blocks_ready_until_reconnection
 tests::closing_two_playbacks_preserves_last_sample_and_mapping_in_reception_order
 tests::successful_scan_returning_after_reconnect_cannot_replace_profiles
 tests::failed_scan_returning_after_reconnect_cannot_invalidate_freshness
 tests::wrong_scan_number_is_ignored_and_current_failure_preserves_activity
 tests::unavailable_props_preserve_opening_and_last_live
-tests::late_bind_error_only_ignored_for_removed_proxy
 tests::registry_and_connection_errors_still_invalidate_inventory
-tests::removed_pending_subscription_can_fail_once_without_losing_other_playbacks
-tests::core_error_requires_exact_diagnostic_and_retired_unanswered_subscription
+tests::removing_a_pending_opening_preserves_other_playbacks
+tests::accepted_scan_prioritizes_errors_and_clears_diagnostics_on_recovery
+tests::profile_reply_between_audio_callbacks_does_not_replay_a_transition
+tests::two_readers_see_the_same_short_opening_before_ready
 """.split(),
 }
 
@@ -324,9 +430,10 @@ def inventory(mode):
     if mode in LIBRARIES:
         paths = inputs(mode) | {"tools/check"}
     else:
-        paths = set(PUBLIC).union(*(inputs(package) for package in DEFAULT_PACKAGES))
+        packages = LIBRARIES if mode == "list" else DEFAULT_PACKAGES
+        paths = set(PUBLIC).union(*(inputs(package) for package in packages))
         if mode == "list":
-            paths.update(inputs("native"), inputs("panel"), BENCH)
+            paths.update(BENCH)
     for name in sorted(paths):
         path = Path(name)
         for part in (*reversed(path.parents), path):
@@ -352,14 +459,18 @@ def cargo(package, command, *args, capture=False):
     return result.stdout
 
 
+def crate_name(package):
+    return package if package in ("audio-engine", "audio-pipewire") else f"volume-scout-{package}"
+
+
 def check_manifest(package):
     # Include optional, build, dev and target-specific dependencies before fetching.
     metadata = cargo(package, "metadata", "--frozen", "--no-deps", "--format-version", "1",
                      capture=True)
     packages = json.loads(metadata)["packages"]
-    if len(packages) != 1 or packages[0]["name"] != f"volume-scout-{package}":
-        raise ValueError(f"expected standalone volume-scout-{package}")
-    expected = {f"volume-scout-{name}": str(Path(name).resolve()) for name in LOCAL[package]}
+    if len(packages) != 1 or packages[0]["name"] != crate_name(package):
+        raise ValueError(f"expected standalone {crate_name(package)}")
+    expected = {crate_name(name): str(Path(name).resolve()) for name in LOCAL[package]}
     expected.update(dict.fromkeys(EXTERNAL[package]))
     actual = [(dep["name"], dep.get("path")) for dep in packages[0]["dependencies"]]
     if len(actual) != len(expected) or dict(actual) != expected:
@@ -375,16 +486,55 @@ def test(package, required, *target):
         raise ValueError("missing or skipped tests: " + ", ".join(sorted(missing)))
 
 
+def check_client():
+    # Compile the example again as a separate consumer with only the two
+    # public libraries in scope. It cannot import the adapter's dependencies.
+    client = Path("playback-client")
+    (client / "src").mkdir(parents=True)
+    shutil.copy("audio-pipewire/examples/minimal.rs", client / "src/main.rs")
+    (client / "Cargo.toml").write_text("""[package]
+name = "playback-client"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+audio-engine = { path = "../audio-engine" }
+audio-pipewire = { path = "../audio-pipewire" }
+""")
+    # Keep all locked versions, adding only the disposable root package.
+    lock = Path("audio-pipewire/Cargo.lock").read_text()
+    (client / "Cargo.lock").write_text(lock + """
+
+[[package]]
+name = "playback-client"
+version = "0.1.0"
+dependencies = ["audio-engine", "audio-pipewire"]
+""")
+    metadata = cargo(client, "metadata", "--frozen", "--format-version", "1", capture=True)
+    local = {client, Path("audio-engine"), Path("audio-pipewire")}
+    manifests = {str(path.resolve() / "Cargo.toml") for path in local}
+    for dep in json.loads(metadata)["packages"]:
+        if dep["source"] is None and dep["manifest_path"] not in manifests:
+            raise ValueError(f"unexpected local client dependency: {dep['name']}")
+        if dep["name"].startswith("volume-scout-") or dep["name"] in ("gtk4", "libadwaita"):
+            raise ValueError(f"unexpected product or desktop dependency: {dep['name']}")
+    cargo(client, "tree", "--frozen", "-e", "normal")
+    cargo(client, "build", "--frozen")
+
+
 def check(package):
-    if package != "core":
+    if package not in ("audio-engine", "core"):
         cargo(package, "fetch", "--locked")
-    if package in ("observer", "native", "panel"):
+    if package in ("audio-pipewire", "observer", "native", "panel"):
         # Keep the feature and duplicate-version diagnostics for the full dependency graph.
         cargo(package, "tree", "--frozen", "-e", "features")
         cargo(package, "tree", "--frozen", "-d")
         cargo(package, "metadata", "--frozen", "--format-version", "1", capture=True)
     cargo(package, "fmt", "--all", "--", "--check")
     cargo(package, "build", "--frozen")
+    if package == "audio-pipewire":
+        cargo(package, "build", "--frozen", "--example", "minimal")
+        check_client()
     if package == "native":
         cargo(package, "build", "--frozen", "--example", "scout-bench")
     target = ("--bin", "volume-scout-panel") if package == "panel" else ("--lib",)
@@ -400,7 +550,9 @@ def check(package):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("list", *LIBRARIES, "all"),
-                        help="all checks core, config and observer. Native and panel need the PipeWire SDK. Panel also needs GTK and libadwaita.")
+                        help="all checks audio-engine, core, config and observer. "
+                             "audio-pipewire, native and panel need the PipeWire SDK. "
+                             "Panel also needs GTK and libadwaita.")
     mode = parser.parse_args().mode
     paths = inventory(mode)
     if mode == "list":
