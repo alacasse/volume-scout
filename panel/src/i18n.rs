@@ -88,6 +88,14 @@ impl Lang {
             (self.tr("Before", "Avant"), before),
             (self.tr("After", "Après"), after),
         ];
+        (caption, self.describe_links(views))
+    }
+
+    pub fn history_resumed(self, view: &Connections) -> String {
+        self.describe_links([(self.tr("Observed", "Observé"), view)])
+    }
+
+    fn describe_links<const N: usize>(self, views: [(&str, &Connections); N]) -> String {
         let mut lines = Vec::new();
         for (when, view) in views {
             lines.push(format!("{when} · {}", self.connections(Some(view))));
@@ -121,7 +129,7 @@ impl Lang {
                 }
             }
         }
-        (caption, lines.join("\n"))
+        lines.join("\n")
     }
 
     pub fn saving(self) -> &'static str {

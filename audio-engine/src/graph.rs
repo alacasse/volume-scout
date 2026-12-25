@@ -78,10 +78,16 @@ pub enum GraphEvent {
     Link(Link),
     State(GraphId, LinkState),
     Removed(GraphId),
-    /// The adapter cannot currently resolve all visible objects.
+    /// There is uncertainty that cannot be scoped to one playback source.
     Partial,
-    /// Initial enumeration or an adapter-side uncertainty has ended.
+    /// Enumeration is complete and no unscoped uncertainty remains.
+    /// Does not clear any source-specific uncertainty.
     Ready,
+    /// This playback node incarnation has at least one unresolved observation.
+    SourcePartial(GraphId),
+    /// All adapter-side uncertainties for this playback node have cleared.
+    /// Does not override discovery, global uncertainty or missing endpoints.
+    SourceReady(GraphId),
     /// The graph requires a new epoch. Playback observation can continue.
     Gap,
 }
@@ -127,6 +133,14 @@ struct NodeRecord {
     node: Node,
     // Bound exactly once at announcement, never re-resolved by stream address.
     opening: Option<OpeningId>,
+    partial: bool,
+}
+
+struct Incarnation {
+    generation: u64,
+    // Closing an opening revokes its node immediately. The explicit
+    // removal of that same node can still be reported once.
+    awaiting_removal: bool,
 }
 
 #[derive(Default)]
@@ -134,7 +148,7 @@ pub(crate) struct Graph {
     coverage: Coverage,
     // Keep the generation even after removal. An absent object at the
     // latest generation is retired, not waiting for another announcement.
-    latest: HashMap<Serial, u64>,
+    latest: HashMap<Serial, Incarnation>,
     // A pending node may only attach to an opening already alive when
     // the incarnation was first mentioned, even if its ports arrive first.
     pending_nodes: HashMap<GraphId, u64>,
@@ -161,23 +175,32 @@ impl Graph {
     }
 
     fn retired(&self, id: GraphId) -> bool {
-        self.latest
-            .get(&id.serial)
-            .is_some_and(|&last| last > id.generation || (last == id.generation && !self.has(id)))
+        self.latest.get(&id.serial).is_some_and(|last| {
+            last.generation > id.generation || (last.generation == id.generation && !self.has(id))
+        })
     }
 
     fn advance(&mut self, id: GraphId) -> bool {
         // Keep dependent announcements until their own removals. The last
         // generation distinguishes a retired endpoint from an unseen one.
-        if let Some(&generation) = self.latest.get(&id.serial) {
-            let previous = GraphId { generation, ..id };
+        if let Some(last) = self.latest.get(&id.serial) {
+            let previous = GraphId {
+                generation: last.generation,
+                ..id
+            };
             self.nodes.remove(&previous);
             self.ports.remove(&previous);
             self.links.remove(&previous);
         } else if self.latest.len() >= MAX_SERIALS {
             return false;
         }
-        self.latest.insert(id.serial, id.generation);
+        self.latest.insert(
+            id.serial,
+            Incarnation {
+                generation: id.generation,
+                awaiting_removal: false,
+            },
+        );
         self.pending_nodes.remove(&id);
         true
     }
@@ -196,8 +219,15 @@ impl Graph {
     }
 
     pub(crate) fn close(&mut self, opening: OpeningId) {
-        self.nodes
-            .retain(|_, record| record.opening != Some(opening));
+        self.nodes.retain(|id, record| {
+            if record.opening != Some(opening) {
+                return true;
+            }
+            if let Some(last) = self.latest.get_mut(&id.serial) {
+                last.awaiting_removal = true;
+            }
+            false
+        });
     }
 
     pub(crate) fn apply(
@@ -219,6 +249,12 @@ impl Graph {
                 };
                 return Some(event.clone());
             }
+            GraphEvent::SourcePartial(id) | GraphEvent::SourceReady(id) => {
+                let source = self.nodes.get_mut(id)?;
+                source.opening?;
+                source.partial = matches!(event, GraphEvent::SourcePartial(_));
+                return Some(event.clone());
+            }
             GraphEvent::State(id, state) => {
                 let (link, _) = self.links.get(id)?;
                 if self.stale_endpoint(link.output) || self.stale_endpoint(link.input) {
@@ -230,7 +266,17 @@ impl Graph {
             GraphEvent::Node(node) => node.id,
             GraphEvent::Port(port) => port.id,
             GraphEvent::Link(link) => link.id,
-            GraphEvent::Removed(id) => *id,
+            GraphEvent::Removed(id) => {
+                if id.epoch == epoch
+                    && let Some(last) = self.latest.get_mut(&id.serial)
+                    && last.generation == id.generation
+                    && last.awaiting_removal
+                {
+                    last.awaiting_removal = false;
+                    return Some(event.clone());
+                }
+                *id
+            }
         };
         if id.epoch != epoch || self.retired(id) {
             return None;
@@ -322,6 +368,7 @@ impl Graph {
                     NodeRecord {
                         node: node.clone(),
                         opening,
+                        partial: false,
                     },
                 );
             }
@@ -357,6 +404,9 @@ impl Graph {
             }
             return result;
         };
+        if source.partial && result.coverage == Coverage::Ready {
+            result.coverage = Coverage::Partial;
+        }
         let mut destinations = BTreeMap::new();
         for (link, state) in self.links.values() {
             // A known endpoint removal definitively withdraws the relation.

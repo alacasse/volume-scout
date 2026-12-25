@@ -1,4 +1,6 @@
 mod backend;
+#[cfg(test)]
+mod bench;
 mod demo;
 mod favorites;
 mod i18n;
@@ -54,10 +56,13 @@ impl Source {
 fn main() -> glib::ExitCode {
     glib::set_application_name("Volume Scout");
     let lang = Lang::current();
+    #[cfg(not(test))]
     let mode = Mode::parse(std::env::args_os().skip(1));
+    #[cfg(test)]
+    let mode = Some(Mode::Live); // The test harness consumes its own arguments.
     let usage = lang.tr(
-        "Usage: volume-scout-panel [--demo]\n  --demo  Use fictional data and keep favorites in memory.\n          Ctrl+G changes the gain. Ctrl+P toggles the mixing ceiling between 10× and 0.5×.\n          Ctrl+L changes the first Chromium playback’s links.\n          Speakers → headphones → no visible links → speakers.\n          Ctrl+O disconnects or reconnects.",
-        "Utilisation : volume-scout-panel [--demo]\n  --demo  Utiliser des données fictives et garder les favoris en mémoire.\n          Ctrl+G change le gain. Ctrl+P fait alterner le plafond de mixage entre 10× et 0,5×.\n          Ctrl+L change les liaisons de la première lecture de Chromium.\n          Haut-parleurs → casque → aucune liaison visible → haut-parleurs.\n          Ctrl+O coupe ou rétablit la connexion.",
+        "Usage: volume-scout-panel [--demo]\n  --demo  Use fictional data and keep favorites in memory.\n          Ctrl+G changes the gain. Ctrl+P toggles the mixing ceiling between 10× and 0.5×.\n          Ctrl+L changes the first Chromium playback’s links.\n          Speakers → headphones → no visible links → speakers.\n          Ctrl+I switches the first Chromium playback between partial and complete link observation.\n          Ctrl+O disconnects or reconnects.",
+        "Utilisation : volume-scout-panel [--demo]\n  --demo  Utiliser des données fictives et garder les favoris en mémoire.\n          Ctrl+G change le gain. Ctrl+P fait alterner le plafond de mixage entre 10× et 0,5×.\n          Ctrl+L change les liaisons de la première lecture de Chromium.\n          Haut-parleurs → casque → aucune liaison visible → haut-parleurs.\n          Ctrl+I alterne entre observation partielle et complète des liaisons de la première lecture de Chromium.\n          Ctrl+O coupe ou rétablit la connexion.",
     );
     let Some(mode) = mode else {
         eprintln!("{usage}");
@@ -120,7 +125,14 @@ fn main() -> glib::ExitCode {
             Some(glib::timeout_add_local(
                 Duration::from_millis(40),
                 move || {
-                    panel.tick(worker.take());
+                    #[cfg(test)]
+                    if !bench::before_tick(&window) {
+                        return glib::ControlFlow::Continue;
+                    }
+                    let update = worker.take();
+                    #[cfg(test)]
+                    bench::consume(update.as_ref());
+                    panel.tick(update);
                     if panel.save.should_close() {
                         window.close();
                     }

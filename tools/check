@@ -74,6 +74,7 @@ LIBRARIES = {
     "panel": """
         Cargo.toml
         src/backend.rs
+        src/bench.rs
         src/demo.rs
         src/favorites.rs
         src/i18n.rs
@@ -96,7 +97,10 @@ LIBRARIES = {
 }
 
 DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
-BENCH = {"bench/links.py", "bench/relay.py", "bench/run.py", "bench/scenario.py", "bench/trace.py"}
+BENCH = {
+    "bench/links.py", "bench/panel.py", "bench/relay.py", "bench/run.py",
+    "bench/scenario.py", "bench/trace.py",
+}
 LOCAL = {
     "audio-engine": (),
     "audio-pipewire": ("audio-engine",),
@@ -150,6 +154,8 @@ shared_endpoint_removal_is_visible_once_for_each_opening_before_link_removals
 contradictory_source_port_never_confirms_an_empty_inventory
 a_late_source_node_cannot_claim_preexisting_links_for_a_reopened_stream
 node_announced_between_openings_stays_stale_when_replayed
+source_coverage_is_bound_to_a_playback_incarnation_and_never_overrides_global_loss
+late_node_removal_is_reported_once_without_extending_a_closed_opening
 """.split(),
     },
     "audio-pipewire": {},
@@ -349,6 +355,7 @@ demo::tests::stable_frame_keeps_openings_last_reading_and_stored_values_separate
 demo::tests::favorite_and_profile_refresh_are_independent_and_session_local
 demo::tests::gain_history_stays_bounded_and_never_bridges_unknown_or_reconnected_openings
 demo::tests::ceiling_round_trip_preserves_gain_history_between_frames
+demo::tests::partial_first_opening_keeps_second_opening_changes_and_resumes_without_a_delta
 demo::tests::one_opening_moves_in_both_orders_without_touching_mixer_readings
 demo::tests::direct_links_distinguish_coverage_states_channels_and_namesakes
 demo::tests::compact_link_state_precedes_long_names_in_both_languages
@@ -366,8 +373,12 @@ recent::tests::retention_expires_half_a_pair_without_losing_or_duplicating_the_o
 recent::tests::names_order_and_negotiation_are_not_new_paths_but_port_incarnations_are
 recent::tests::incomplete_graph_and_missing_settings_break_only_their_own_comparisons
 recent::tests::never_compare_across_lost_attribution_replacement_or_removal
-recent::tests::each_quota_survives_turnover_of_the_other_two
+recent::tests::initial_discovery_is_quiet_and_identical_recovery_is_reported_once
+recent::tests::pending_interruption_does_not_resume_under_another_identity
 recent::tests::late_reservation_hides_the_destination_without_redacting_the_previous_opening
+recent::tests::late_reservation_redacts_resumed_destinations_before_and_after_marker_eviction
+recent::tests::late_reservation_repairs_older_changes_after_another_gap_and_marker_eviction
+recent::tests::marker_and_measurement_quotas_expire_independently
 tests::two_playbacks_removal_loss_and_reconnection
 tests::same_label_retains_distinguishing_criteria
 tests::inactive_gain_requires_a_visible_dedicated_link
@@ -375,6 +386,9 @@ tests::filters_are_independent_and_history_never_creates_apps
 tests::independent_ceiling_survives_missing_gain_without_replacing_it
 tests::ceiling_details_retain_precision_on_both_sides_of_unity
 tests::history_retains_stereo_link_steps_between_identical_frames
+tests::closing_before_graph_removal_preserves_only_actual_interruptions
+tests::stereo_round_trip_records_split_and_duplicated_channels_between_frames
+tests::history_stops_at_the_direct_intermediate_even_with_a_downstream_sink
 ui::cards::tests::distinct_search_results_and_unknown_inventory
 ui::cards::tests::reading_origin_is_independent_of_activity_and_preferences
 ui::cards::tests::gain_meter_distinguishes_unity_overflow_zero_and_missing
@@ -384,6 +398,7 @@ ui::history::tests::imported_rows_keep_typed_keys_separate_from_their_titles
 ui::history::tests::scoped_history_uses_application_ids_even_for_identical_labels
 ui::history::tests::one_reception_can_match_either_filter_then_only_the_surviving_field
 ui::history::tests::simultaneous_path_rows_have_distinct_cache_and_selection_keys
+ui::history::tests::links_keep_the_receipt_and_break_when_search_hides_both_markers
 ui::profiles::tests::typed_keys_preserve_scope_and_do_not_infer_ownership
 ui::tests::close_waits_for_save_and_stays_open_on_failure
 """.split(),
@@ -401,6 +416,11 @@ graph::tests::pending_link_resolves_by_global_port_and_survives_unknown_state
 graph::tests::unplug_before_link_removal_never_retargets_old_or_pending_links
 graph::tests::controls_capture_and_non_audio_are_not_unresolved_playback_links
 graph::tests::hidden_audio_input_keeps_visible_links_and_prevents_a_false_empty_result
+graph::tests::hidden_input_does_not_interrupt_another_opening_of_the_same_app
+graph::tests::a_single_removal_closes_the_opening_before_retiring_its_node
+graph::tests::incomplete_input_keeps_the_proven_source_even_when_its_port_arrives_first
+graph::tests::global_and_source_uncertainty_switch_without_ready_windows
+graph::tests::simultaneous_failures_clear_per_source_and_late_callbacks_cannot_follow_reuse
 graph::tests::a_non_playback_source_cannot_hide_a_contradictory_playback_port
 graph::tests::link_error_then_resource_error_preserves_the_observation_and_recovers
 graph::tests::graph_overflow_is_terminal_and_state_decoding_does_not_read_error_text
@@ -512,8 +532,17 @@ def check_manifest(package):
 
 
 def test(package, required, *target):
-    output = cargo(package, "test", "--frozen", "--all-features", *target,
-                   "--", "--format", "pretty", capture=True)
+    args = ("--frozen", "--all-features", *target, "--")
+    if package == "panel":
+        # Only the private launcher may run this test. Check its registration
+        # without running it, then explicitly exclude it from the ordinary run.
+        bench = "bench::integrated"
+        ignored = cargo(package, "test", *args, "--list", "--ignored", "--exact", bench,
+                        capture=True)
+        if f"{bench}: test" not in ignored.splitlines():
+            raise ValueError(f"missing or not ignored: {bench}")
+        args += ("--skip", bench)
+    output = cargo(package, "test", *args, "--format", "pretty", capture=True)
     passed = re.findall(r"^test ([\w:]+) \.\.\. ok$", output, re.MULTILINE)
     missing = set(required) - set(passed)
     if missing:

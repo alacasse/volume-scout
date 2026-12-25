@@ -339,13 +339,14 @@ impl Sink {
                 }
             })
             .global_remove(move |id| {
-                removed
-                    .graph
-                    .borrow_mut()
-                    .remove(id, |event| removed.graph(event));
+                let opening = closing.borrow_mut().remove(&id);
+                removed.graph.borrow_mut().remove_global(
+                    id,
+                    opening.as_ref().map(|o| o.stream),
+                    |event| removed.audio(event),
+                );
                 removed.unwatch(id, || core.upgrade()?.sync(0).ok().map(|seq| seq.raw()));
-                if let Some(opening) = closing.borrow_mut().remove(&id) {
-                    removed.audio(Event::Removed(opening.stream));
+                if let Some(opening) = opening {
                     let Some(sync) = core.upgrade().and_then(|c| c.sync(0).ok()) else {
                         return removed.audio(Event::Gap);
                     };

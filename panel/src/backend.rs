@@ -284,6 +284,8 @@ impl Worker {
             _ => {}
         }
         let change = self.session.poll();
+        #[cfg(test)]
+        crate::bench::received(&self.session, change.as_ref());
         // Node state alone does not change a card or establish a new reading.
         if matches!(change, Some(Change::State(..))) {
             return false;
@@ -342,6 +344,8 @@ impl Worker {
             if dirty && Instant::now() >= publish_at {
                 let frame = self.update();
                 output.lock().unwrap().replace(frame);
+                #[cfg(test)]
+                crate::bench::published(self.session.engine().received());
                 publish_at = Instant::now() + Duration::from_millis(33);
                 dirty = false;
             }

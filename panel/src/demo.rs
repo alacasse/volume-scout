@@ -28,8 +28,8 @@ const GAINS: [Option<f64>; 4] = [Some(0.5), Some(0.125), Some(0.), None];
 
 pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<RefCell<Demo>>) {
     let banner = adw::Banner::new(lang.tr(
-        "Demo · Fictional data   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Ceiling   Ctrl+L\u{a0}Links   Ctrl+O\u{a0}Connection",
-        "Démo · Données fictives   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Plafond   Ctrl+L\u{a0}Liaisons   Ctrl+O\u{a0}Connexion",
+        "Demo · Fictional data   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Ceiling   Ctrl+L\u{a0}Links   Ctrl+O\u{a0}Connection   Ctrl+I\u{a0}Link\u{a0}tracking",
+        "Démo · Données fictives   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Plafond   Ctrl+L\u{a0}Liaisons   Ctrl+O\u{a0}Connexion   Ctrl+I\u{a0}Suivi\u{a0}des\u{a0}liaisons",
     ));
     banner.set_revealed(true);
     panel.root.add_top_bar(&banner);
@@ -44,6 +44,7 @@ pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<Ref
             gdk::Key::g => state.borrow_mut().cycle_gain(),
             gdk::Key::p => state.borrow_mut().toggle_ceiling(),
             gdk::Key::l => state.borrow_mut().cycle_links(),
+            gdk::Key::i => state.borrow_mut().toggle_link_tracking(),
             gdk::Key::o => state.borrow_mut().toggle_connection(),
             _ => return glib::Propagation::Proceed,
         }
@@ -332,6 +333,19 @@ impl Demo {
         }
     }
 
+    fn toggle_link_tracking(&mut self) {
+        if let Some(id) = self.live.playback_id(self.stream(1))
+            && let Some(view) = self.live.connections(id)
+        {
+            let event = if view.coverage == volume_scout_observer::Coverage::Ready {
+                GraphEvent::SourcePartial(self.object(1))
+            } else {
+                GraphEvent::SourceReady(self.object(1))
+            };
+            self.event(Event::Graph(event));
+        }
+    }
+
     fn toggle_connection(&mut self) {
         if self.live.disconnected() {
             let next = Epoch(self.live.engine().epoch().0 + 1);
@@ -543,6 +557,52 @@ mod tests {
             .iter()
             .find(|a| a.label == "Chromium")
             .unwrap()
+    }
+
+    #[test]
+    fn partial_first_opening_keeps_second_opening_changes_and_resumes_without_a_delta() {
+        use crate::recent::Marker;
+        let mut demo = Demo::new(Lang::En);
+        let initial = demo.take().unwrap();
+        let open = chromium(&initial).open.as_ref().unwrap();
+        let (a, b) = (open[0].id, open[1].id);
+        demo.toggle_link_tracking();
+        demo.cycle_links(); // Change A during the gap.
+        demo.unlink(SECOND_SPEAKERS); // B remains fully observable.
+        let during = demo.take().unwrap();
+        assert_eq!(during.snapshot.connections[&a].coverage, Coverage::Partial);
+        assert_eq!(during.snapshot.connections[&b].coverage, Coverage::Ready);
+        assert!(during.snapshot.connections[&b].destinations.is_empty());
+        demo.toggle_link_tracking();
+        let after = demo.take().unwrap();
+        assert_eq!(after.snapshot.apps, initial.snapshot.apps);
+        let resumed = &after.snapshot.connections[&a];
+        assert_eq!(
+            resumed.destinations[0].node.name.as_deref(),
+            Some("Headphones")
+        );
+        assert_eq!(after.recent.len(), initial.recent.len() + 4);
+        let facts = &after.recent[..4];
+        assert_eq!(facts[3].opening, a);
+        assert_eq!(facts[3].marker, Some(Marker::Interrupted));
+        assert_eq!(facts[0].opening, a);
+        assert_eq!(facts[0].marker, Some(Marker::Resumed(resumed.clone())));
+        assert_eq!(facts[0].interrupted_at, Some(facts[3].received));
+        assert!(facts[0].path.is_none() && facts[3].path.is_none());
+        for entry in &facts[1..3] {
+            assert_eq!(entry.opening, b);
+            assert!(entry.path.is_some() && entry.interrupted_at.is_none());
+        }
+        assert!(
+            facts
+                .windows(2)
+                .all(|pair| pair[0].received > pair[1].received)
+        );
+        assert!(
+            facts
+                .iter()
+                .all(|entry| entry.gain.is_none() && entry.ceiling.is_none())
+        );
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! leave this module. The engine owns the connections and their current state.
 
 use audio_engine::{
-    Direction, Endpoint, Epoch, GraphEvent, GraphId, Link, LinkState, Node, NodeKind, Port, Serial,
-    StreamId,
+    Direction, Endpoint, Epoch, Event, GraphEvent, GraphId, Link, LinkState, Node, NodeKind, Port,
+    Serial, StreamId,
 };
 use pipewire::{
     self as pw, link::LinkInfoRef, registry::GlobalObject, spa::utils::dict::DictRef,
@@ -60,8 +60,10 @@ fn kind(dict: &DictRef) -> Option<NodeKind> {
 struct Ends {
     source: u32,
     output: u32,
-    destination: u32,
-    input: u32,
+    // An incomplete destination still leaves the source available for
+    // coverage. Both input addresses are required before binding a link.
+    destination: Option<u32>,
+    input: Option<u32>,
 }
 
 impl Ends {
@@ -69,13 +71,16 @@ impl Ends {
         Some(Self {
             source: address(dict, "link.output.node")?,
             output: address(dict, "link.output.port")?,
-            destination: address(dict, "link.input.node")?,
-            input: address(dict, "link.input.port")?,
+            destination: address(dict, "link.input.node"),
+            input: address(dict, "link.input.port"),
         })
     }
 
     fn uses(self, global: u32) -> bool {
-        [self.source, self.output, self.destination, self.input].contains(&global)
+        self.source == global
+            || self.output == global
+            || self.destination == Some(global)
+            || self.input == Some(global)
     }
 }
 
@@ -94,8 +99,8 @@ impl Bind {
         let ends = Ends {
             source: info.output_node_id(),
             output: info.output_port_id(),
-            destination: info.input_node_id(),
-            input: info.input_port_id(),
+            destination: Some(info.input_node_id()),
+            input: Some(info.input_port_id()),
         };
         (self.global.id == info.id() && self.ends == ends).then(|| link_state(info.as_raw().state))
     }
@@ -118,7 +123,7 @@ fn link_state(raw: pw::sys::pw_link_state) -> LinkState {
 enum Object {
     Node(NodeKind),
     Port(GraphId, Direction),
-    Link { reported_error: bool },
+    Link { reported_error: bool, resolved: u64 },
     OtherOutput,
     NonAudioPort,
     // Remember only that an address is outside the playback graph.
@@ -126,7 +131,7 @@ enum Object {
 }
 
 enum Pending {
-    Port(u32, Direction, Option<String>),
+    Port(Option<u32>, Direction, Option<String>),
     Link(Bind),
     Invalid,
 }
@@ -134,7 +139,7 @@ enum Pending {
 impl Pending {
     fn uses(&self, global: u32) -> bool {
         match self {
-            Self::Port(node, ..) => *node == global,
+            Self::Port(node, ..) => *node == Some(global),
             Self::Link(bind) => bind.uses(global),
             Self::Invalid => false,
         }
@@ -147,10 +152,11 @@ pub(super) struct Registry {
     objects: BTreeMap<u32, (GraphId, Object)>,
     pending: BTreeMap<u32, (GraphId, Pending)>,
     serials: BTreeSet<Serial>,
-    failed: BTreeMap<u32, Ends>,
+    failed: BTreeMap<u32, (GraphId, Ends)>,
     barrier: Option<i32>,
     discovered: bool,
     partial: bool,
+    partial_sources: BTreeSet<GraphId>,
     lost: bool,
 }
 
@@ -177,25 +183,72 @@ impl Registry {
     }
 
     fn coverage(&mut self, emit: impl Fn(GraphEvent)) {
-        let partial = !self.pending.is_empty() || !self.failed.is_empty();
-        if self.partial != partial {
-            self.partial = partial;
-            if partial {
-                emit(GraphEvent::Partial);
-            } else if self.discovered {
-                emit(GraphEvent::Ready);
+        let mut sources: BTreeSet<_> = self.failed.values().map(|(source, _)| *source).collect();
+        let mut global = false;
+        for (_, pending) in self.pending.values() {
+            // Input ports do not originate playback connections. Any
+            // uncertainty about their owner is counted at each incoming link.
+            if matches!(pending, Pending::Port(_, Direction::Input, _)) {
+                continue;
+            }
+            if let Pending::Link(bind) = pending
+                && let Some(output) =
+                    self.endpoint(bind.ends.source, bind.ends.output, Direction::Output)
+            {
+                sources.insert(output.node);
+            } else {
+                global = true;
             }
         }
+
+        // Install every new restriction before releasing old ones. Each
+        // individual event may be observed in the caller's queue.
+        if global && !self.partial {
+            emit(GraphEvent::Partial);
+        }
+        for &id in sources.difference(&self.partial_sources) {
+            emit(GraphEvent::SourcePartial(id));
+        }
+        for &id in self.partial_sources.difference(&sources) {
+            emit(GraphEvent::SourceReady(id));
+        }
+        if !global && self.partial && self.discovered {
+            emit(GraphEvent::Ready);
+        }
+        self.partial = global;
+        self.partial_sources = sources;
+    }
+
+    // A delayed callback must not follow a recycled registry address.
+    // The generation counter increases on every global announcement.
+    fn bound_source(&self, bind: &Bind) -> Option<GraphId> {
+        let (id, Object::Link { resolved, .. }) = self.objects.get(&bind.global.id)? else {
+            return None;
+        };
+        let ends = bind.ends;
+        if self.lost
+            || *id != bind.id
+            || [ends.source, ends.output, ends.destination?, ends.input?]
+                .iter()
+                .any(|key| {
+                    self.objects
+                        .get(key)
+                        .is_none_or(|(id, _)| id.generation > *resolved)
+                })
+        {
+            return None;
+        }
+        Some(self.objects[&ends.source].0)
     }
 
     pub fn info(&mut self, bind: &Bind, state: Option<LinkState>, emit: impl Fn(GraphEvent)) {
-        let Some((id, Object::Link { reported_error })) = self.objects.get_mut(&bind.global.id)
+        if self.bound_source(bind).is_none() {
+            return;
+        }
+        let Some((_, Object::Link { reported_error, .. })) = self.objects.get_mut(&bind.global.id)
         else {
             return;
         };
-        if self.lost || *id != bind.id {
-            return;
-        }
         let Some(state) = state else {
             return self.gap(emit);
         };
@@ -209,15 +262,18 @@ impl Registry {
     pub fn failed(&mut self, bind: &Bind, emit: impl Fn(GraphEvent)) {
         // PipeWire also reports a resource error for Link.info(Error).
         // This is an observed state, not a failure to observe the link.
-        if let Some((
-            id,
-            Object::Link {
-                reported_error: false,
-            },
-        )) = self.objects.get(&bind.global.id)
-            && !self.lost
-            && *id == bind.id
-            && self.failed.insert(bind.global.id, bind.ends).is_none()
+        if let Some(source) = self.bound_source(bind)
+            && matches!(
+                self.objects[&bind.global.id].1,
+                Object::Link {
+                    reported_error: false,
+                    ..
+                }
+            )
+            && self
+                .failed
+                .insert(bind.global.id, (source, bind.ends))
+                .is_none()
         {
             self.coverage(&emit);
             emit(GraphEvent::State(bind.id, LinkState::Unknown));
@@ -305,9 +361,9 @@ impl Registry {
                 self.objects.insert(key, (id, Object::Excluded));
             }
             ObjectType::Port => {
-                let pending = match (address(dict, "node.id"), dict.get("port.direction")) {
-                    (Some(node), Some(direction @ ("out" | "in"))) => Pending::Port(
-                        node,
+                let pending = match dict.get("port.direction") {
+                    Some(direction @ ("out" | "in")) => Pending::Port(
+                        address(dict, "node.id"),
                         if direction == "out" {
                             Direction::Output
                         } else {
@@ -359,7 +415,7 @@ impl Registry {
     fn resolve(&mut self, emit: impl Fn(GraphEvent)) -> Vec<Bind> {
         // Resolve ports first, even when the link was advertised before both nodes.
         self.pending.retain(|&key, (id, pending)| {
-            let Pending::Port(parent, direction, channel) = pending else {
+            let Pending::Port(Some(parent), direction, channel) = pending else {
                 return true;
             };
             let Some(&(node, ref object)) = self.objects.get(parent) else {
@@ -394,7 +450,7 @@ impl Registry {
             let object = match self.objects.get(&ends.source) {
                 // Only a positively non-audio port rules out an audio link.
                 // A playback connected to a hidden input stays unresolved.
-                _ if [ends.output, ends.input].iter().any(|key| {
+                _ if [Some(ends.output), ends.input].iter().flatten().any(|key| {
                     matches!(self.objects.get(key), Some((_, Object::NonAudioPort)))
                 }) =>
                 {
@@ -405,8 +461,10 @@ impl Registry {
                     else {
                         continue;
                     };
-                    let Some(input) = self.endpoint(ends.destination, ends.input, Direction::Input)
-                    else {
+                    let (Some(destination), Some(port)) = (ends.destination, ends.input) else {
+                        continue;
+                    };
+                    let Some(input) = self.endpoint(destination, port, Direction::Input) else {
                         continue;
                     };
                     emit(GraphEvent::Link(Link {
@@ -416,6 +474,7 @@ impl Registry {
                     }));
                     Object::Link {
                         reported_error: false,
+                        resolved: self.generation,
                     }
                 }
                 // A playback output port contradicts a non-playback source.
@@ -440,7 +499,16 @@ impl Registry {
         binds
     }
 
-    pub fn remove(&mut self, key: u32, emit: impl Fn(GraphEvent)) {
+    pub fn remove_global(&mut self, key: u32, stream: Option<StreamId>, emit: impl Fn(Event)) {
+        // One registry callback closes the opening and removes its node.
+        // Never expose the closing playback with a missing graph source.
+        if let Some(stream) = stream {
+            emit(Event::Removed(stream));
+        }
+        self.remove(key, |event| emit(Event::Graph(event)));
+    }
+
+    fn remove(&mut self, key: u32, emit: impl Fn(GraphEvent)) {
         if self.lost {
             return;
         }
@@ -455,10 +523,11 @@ impl Registry {
         });
         if let Some((id, object)) = self.objects.remove(&key) {
             self.serials.remove(&id.serial);
+            self.partial_sources.remove(&id);
             // A revoked relation cannot keep unrelated playbacks partial
             // while we wait for the link's own removal.
             self.failed
-                .retain(|&link, ends| link != key && !ends.uses(key));
+                .retain(|&link, (_, ends)| link != key && !ends.uses(key));
             if !matches!(
                 object,
                 Object::Excluded | Object::OtherOutput | Object::NonAudioPort
@@ -475,7 +544,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use audio_engine::{Coverage, Engine, Event};
+    use audio_engine::{Coverage, Engine};
     use pipewire::{permissions::PermissionFlags, properties::PropertiesBox};
     use std::cell::RefCell;
 
@@ -540,14 +609,25 @@ mod tests {
         }
 
         fn link(&mut self) -> Vec<Bind> {
+            self.direct(5, "1", "3", "2", "4")
+        }
+
+        fn direct(
+            &mut self,
+            id: u32,
+            source: &str,
+            out: &str,
+            destination: &str,
+            input: &str,
+        ) -> Vec<Bind> {
             self.add(
-                5,
+                id,
                 ObjectType::Link,
                 &[
-                    ("link.output.node", "1"),
-                    ("link.output.port", "3"),
-                    ("link.input.node", "2"),
-                    ("link.input.port", "4"),
+                    ("link.output.node", source),
+                    ("link.output.port", out),
+                    ("link.input.node", destination),
+                    ("link.input.port", input),
                 ],
             )
         }
@@ -568,6 +648,224 @@ mod tests {
                 .connections(engine.opening(STREAM).unwrap().id)
                 .unwrap()
         }
+    }
+
+    const OTHER: StreamId = StreamId {
+        epoch: EPOCH,
+        serial: Serial(110),
+    };
+
+    fn pair() -> (Fixture, Engine) {
+        let mut f = Fixture::default();
+        let mut engine = Engine::new(EPOCH);
+        for stream in [STREAM, OTHER] {
+            let identity = audio_engine::Identity::new(Some("same"), Some("Player"), None, None);
+            let levels = audio_engine::Levels {
+                gain: Some(0.5),
+                ceiling: Some(10.0),
+                ..Default::default()
+            };
+            for event in [
+                Event::Added(stream),
+                Event::Identified(stream, identity),
+                Event::Props(stream, levels),
+            ] {
+                engine.apply(EPOCH, &event).unwrap();
+            }
+        }
+        engine.apply(EPOCH, &Event::Ready).unwrap();
+        f.nodes();
+        f.add(
+            10,
+            ObjectType::Node,
+            &[("media.class", "Stream/Output/Audio")],
+        );
+        f.port(3, "1", "out");
+        f.port(4, "2", "in");
+        f.port(11, "10", "out");
+        f.apply(&mut engine);
+        (f, engine)
+    }
+
+    fn other(engine: &Engine) -> audio_engine::Connections {
+        engine
+            .connections(engine.opening(OTHER).unwrap().id)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_single_removal_closes_the_opening_before_retiring_its_node() {
+        for interrupted in [false, true] {
+            let (mut f, mut engine) = pair();
+            f.link();
+            f.direct(12, "10", "11", "2", "4");
+            f.discover();
+            assert_eq!(f.apply(&mut engine).coverage, Coverage::Ready);
+            let original = other(&engine);
+            let opening = engine.opening(STREAM).unwrap().id;
+            let node = f.registry.objects[&1].0;
+            if interrupted {
+                f.direct(13, "1", "3", "22", "23");
+                assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+                assert_eq!(other(&engine), original);
+            }
+            let events = RefCell::new(Vec::new());
+            f.registry
+                .remove_global(1, Some(STREAM), |event| events.borrow_mut().push(event));
+            let events = events.into_inner();
+            assert_eq!(
+                events,
+                [
+                    Event::Removed(STREAM),
+                    Event::Graph(GraphEvent::Removed(node))
+                ]
+            );
+            let before = engine.received();
+            for (index, event) in events.iter().enumerate() {
+                let transition = engine.apply(EPOCH, event).unwrap();
+                assert_eq!(transition.received, before + index as u64 + 1);
+                assert_eq!(transition.opening, (index == 0).then_some(opening));
+                assert!(engine.connections(opening).is_none());
+                assert_eq!(other(&engine), original);
+            }
+            assert!(engine.apply(EPOCH, &events[1]).is_none());
+        }
+    }
+
+    #[test]
+    fn hidden_input_does_not_interrupt_another_opening_of_the_same_app() {
+        let (mut f, mut engine) = pair();
+        let original = engine.openings().to_vec();
+        f.discover();
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Ready);
+        f.add(
+            6,
+            ObjectType::Node,
+            &[("media.class", "Stream/Input/Audio")],
+        );
+        f.port(7, "6", "in");
+        assert!(f.direct(8, "1", "3", "6", "7").is_empty());
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        assert_eq!(other(&engine).coverage, Coverage::Ready);
+        let b = f.direct(12, "10", "11", "2", "4");
+        f.registry.info(&b[0], Some(LinkState::Active), |event| {
+            f.events.borrow_mut().push(event)
+        });
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        let view = other(&engine);
+        assert_eq!(view.coverage, Coverage::Ready);
+        assert_eq!(view.destinations[0].links[0].state, LinkState::Active);
+        f.remove(8);
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Ready);
+        assert_eq!(other(&engine), view);
+        assert_eq!(engine.openings(), original);
+        assert_eq!(engine.inventory(), audio_engine::Inventory::Ready);
+    }
+
+    #[test]
+    fn incomplete_input_keeps_the_proven_source_even_when_its_port_arrives_first() {
+        let (mut f, mut engine) = pair();
+        f.discover();
+        f.apply(&mut engine);
+        assert!(f.direct(20, "1", "3", "22", "23").is_empty());
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        assert_eq!(other(&engine).coverage, Coverage::Ready);
+        f.port(23, "22", "in");
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        assert_eq!(other(&engine).coverage, Coverage::Ready);
+        f.remove(20);
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Ready);
+        f.remove(23);
+        f.add(23, ObjectType::Port, &[("port.direction", "in")]);
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Ready);
+        for input in [("link.input.node", "22"), ("link.input.port", "23")] {
+            let binds = f.add(
+                20,
+                ObjectType::Link,
+                &[("link.output.node", "1"), ("link.output.port", "3"), input],
+            );
+            assert!(binds.is_empty());
+            assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+            assert_eq!(other(&engine).coverage, Coverage::Ready);
+            f.remove(20);
+            assert_eq!(f.apply(&mut engine).coverage, Coverage::Ready);
+        }
+    }
+
+    #[test]
+    fn global_and_source_uncertainty_switch_without_ready_windows() {
+        let (mut f, mut engine) = pair();
+        f.discover();
+        f.apply(&mut engine);
+        // The output port itself has not arrived yet, so either playback
+        // could be involved. Only a matching owner and direction prove A.
+        assert!(f.direct(20, "1", "21", "22", "23").is_empty());
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        assert_eq!(other(&engine).coverage, Coverage::Partial);
+        f.port(21, "1", "out");
+        let a = f.registry.objects[&1].0;
+        let events = f.events.take();
+        assert!(
+            matches!(events.as_slice(), [GraphEvent::Port(_), GraphEvent::SourcePartial(id), GraphEvent::Ready] if *id == a)
+        );
+        for event in events {
+            engine.apply(EPOCH, &Event::Graph(event)).unwrap();
+            assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        }
+        assert_eq!(other(&engine).coverage, Coverage::Ready);
+        // A different link claims A as source but names B's port.
+        assert!(f.direct(24, "1", "11", "2", "4").is_empty());
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        assert_eq!(other(&engine).coverage, Coverage::Partial);
+        f.remove(20);
+        assert_eq!(f.events.borrow().as_slice(), [GraphEvent::SourceReady(a)]);
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        assert_eq!(other(&engine).coverage, Coverage::Partial);
+        f.remove(24);
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Ready);
+        assert_eq!(other(&engine).coverage, Coverage::Ready);
+    }
+
+    #[test]
+    fn simultaneous_failures_clear_per_source_and_late_callbacks_cannot_follow_reuse() {
+        let (mut f, mut engine) = pair();
+        let first = f.link();
+        let second = f.direct(15, "1", "3", "2", "4");
+        let b = f.direct(16, "10", "11", "2", "4");
+        let emit = |event| f.events.borrow_mut().push(event);
+        f.registry.failed(&first[0], emit);
+        f.registry.failed(&second[0], emit);
+        f.registry.info(&b[0], Some(LinkState::Error), emit);
+        f.registry.failed(&b[0], emit);
+        f.apply(&mut engine);
+        assert_eq!(other(&engine).coverage, Coverage::Discovering);
+        f.discover();
+        let partial = f.apply(&mut engine);
+        assert_eq!(partial.coverage, Coverage::Partial);
+        assert_eq!(partial.destinations[0].links.len(), 2);
+        assert_eq!(other(&engine).coverage, Coverage::Ready);
+        assert_eq!(
+            other(&engine).destinations[0].links[0].state,
+            LinkState::Error
+        );
+        f.registry.info(&first[0], Some(LinkState::Active), |e| {
+            f.events.borrow_mut().push(e)
+        });
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        f.remove(15);
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Ready);
+        f.registry
+            .failed(&first[0], |e| f.events.borrow_mut().push(e));
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Partial);
+        f.remove(3);
+        assert_eq!(f.apply(&mut engine).coverage, Coverage::Ready);
+        f.port(3, "10", "out");
+        f.apply(&mut engine);
+        f.registry.failed(&first[0], |_| panic!("retired bind"));
+        f.registry.info(&first[0], Some(LinkState::Paused), |_| {
+            panic!("retired info")
+        });
+        assert_eq!(other(&engine).coverage, Coverage::Ready);
     }
 
     #[test]
@@ -702,7 +1000,11 @@ mod tests {
         f.port(3, "1", "out");
         f.port(4, "2", "out");
         assert!(f.link().is_empty());
-        assert!(f.events.take().contains(&GraphEvent::Partial));
+        assert!(
+            f.events
+                .take()
+                .contains(&GraphEvent::SourcePartial(f.registry.objects[&1].0))
+        );
     }
 
     #[test]
@@ -744,7 +1046,10 @@ mod tests {
                 )
             };
             assert!(hidden(&mut f).is_empty());
-            assert_eq!(*f.events.borrow(), [GraphEvent::Partial]);
+            assert_eq!(
+                *f.events.borrow(),
+                [GraphEvent::SourcePartial(f.registry.objects[&1].0)]
+            );
             let partial = f.apply(&mut engine);
             assert_eq!(partial.coverage, Coverage::Partial);
             assert_eq!(partial.destinations, before.destinations);
@@ -810,6 +1115,7 @@ mod tests {
         f.port(4, "2", "in");
         let binds = f.link();
         let bind = &binds[0];
+        let source = f.registry.objects[&1].0;
         f.discover();
         f.events.take();
         let emit = |event| f.events.borrow_mut().push(event);
@@ -828,10 +1134,10 @@ mod tests {
         assert_eq!(
             f.events.take(),
             [
-                GraphEvent::Partial,
+                GraphEvent::SourcePartial(source),
                 GraphEvent::State(bind.id, LinkState::Unknown),
                 GraphEvent::State(bind.id, LinkState::Active),
-                GraphEvent::Ready,
+                GraphEvent::SourceReady(source),
             ]
         );
         f.registry.failed(bind, emit);
@@ -839,7 +1145,7 @@ mod tests {
         f.remove(2);
         assert!(matches!(
             f.events.take().as_slice(),
-            [GraphEvent::Removed(_), GraphEvent::Ready]
+            [GraphEvent::Removed(_), GraphEvent::SourceReady(id)] if *id == source
         ));
     }
 

@@ -531,3 +531,98 @@ fn node_announced_between_openings_stays_stale_when_replayed() {
     assert_eq!(view.coverage, Coverage::Partial);
     assert!(view.destinations.is_empty());
 }
+
+#[test]
+fn source_coverage_is_bound_to_a_playback_incarnation_and_never_overrides_global_loss() {
+    let mut engine = Engine::new(EPOCH);
+    let a = open(&mut engine, 1);
+    let b = open(&mut engine, 2);
+    engine.apply(EPOCH, &Event::Ready).unwrap();
+    let original = engine.openings().to_vec();
+    graph(&mut engine, [G::SourcePartial(id(1))]);
+    assert_eq!(
+        engine.connections(b).unwrap().coverage,
+        Coverage::Discovering
+    );
+    graph(&mut engine, [G::Ready]);
+    assert_eq!(engine.connections(a).unwrap().coverage, Coverage::Partial);
+    assert_eq!(engine.connections(b).unwrap().coverage, Coverage::Ready);
+    graph(&mut engine, [G::Partial, G::SourceReady(id(1))]);
+    assert_eq!(engine.connections(a).unwrap().coverage, Coverage::Partial);
+    assert_eq!(engine.connections(b).unwrap().coverage, Coverage::Partial);
+    graph(&mut engine, [G::SourcePartial(id(1)), G::Ready]);
+    assert_eq!(engine.connections(a).unwrap().coverage, Coverage::Partial);
+    graph(
+        &mut engine,
+        [G::Removed(id(1)), node(next(id(1)), NodeKind::Playback)],
+    );
+    assert_eq!(engine.connections(a).unwrap().coverage, Coverage::Ready);
+    let stale = G::SourcePartial(id(1));
+    assert!(engine.apply(EPOCH, &Event::Graph(stale)).is_none());
+    graph(&mut engine, [G::SourcePartial(next(id(1)))]);
+    assert!(
+        engine
+            .apply(EPOCH, &Event::Graph(G::SourceReady(id(1))))
+            .is_none()
+    );
+    assert_eq!(engine.connections(a).unwrap().coverage, Coverage::Partial);
+    graph(&mut engine, [G::Gap]);
+    assert!(
+        engine
+            .apply(EPOCH, &Event::Graph(G::SourceReady(next(id(1)))))
+            .is_none()
+    );
+    assert_eq!(engine.connections(b).unwrap().coverage, Coverage::Lost);
+    assert_eq!(engine.openings(), original);
+    assert_eq!(engine.inventory(), Inventory::Ready);
+}
+
+#[test]
+fn late_node_removal_is_reported_once_without_extending_a_closed_opening() {
+    let mut engine = Engine::new(EPOCH);
+    let first = open(&mut engine, 1);
+    let other = open(&mut engine, 2);
+    let edge = link(100, 2, 20, 1, 11);
+    graph(
+        &mut engine,
+        [
+            port(id(20), id(2), Direction::Output, None),
+            port(id(11), id(1), Direction::Input, None),
+            G::Link(edge),
+            G::Ready,
+        ],
+    );
+    assert_eq!(targets(&engine.connections(other).unwrap()), [id(1)]);
+    engine.apply(EPOCH, &Event::Removed(stream(1))).unwrap();
+    assert!(engine.connections(first).is_none());
+    // An opening can itself be a destination. Its closure invalidates
+    // the relation immediately, even before the explicit node removal.
+    let after = engine.connections(other).unwrap();
+    assert!(after.destinations.is_empty());
+    assert_eq!(after.coverage, Coverage::Ready);
+    assert!(
+        engine
+            .apply(EPOCH, &Event::Graph(G::State(edge.id, LinkState::Active)))
+            .is_none()
+    );
+    graph(&mut engine, [G::Removed(id(1))]);
+    assert_eq!(engine.connections(other).unwrap(), after);
+    assert!(
+        engine
+            .apply(EPOCH, &Event::Graph(G::Removed(id(1))))
+            .is_none()
+    );
+
+    // A distinct graph removal before closure remains observable.
+    graph(&mut engine, [G::Removed(id(2))]);
+    assert_eq!(
+        engine.connections(other).unwrap().coverage,
+        Coverage::Partial
+    );
+    engine.apply(EPOCH, &Event::Removed(stream(2))).unwrap();
+    assert!(
+        engine
+            .apply(EPOCH, &Event::Graph(G::Removed(id(2))))
+            .is_none()
+    );
+}

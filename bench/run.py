@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import select
 import stat
 import subprocess
 import sys
@@ -13,6 +14,10 @@ SERVER = "/run/server"
 RELAY = "/run/relay"
 REMOTE = "scout-test"
 LINK_CASES = ("disconnect-first", "connect-first")
+PANEL = "/panel-test"
+X11 = Path("/tmp/.X11-unix")
+GTK_DATA = ("/usr/share/fonts", "/usr/share/icons/Adwaita", "/usr/share/icons/hicolor",
+            "/usr/share/glib-2.0/schemas")
 
 
 def readonly(source, target=None):
@@ -39,15 +44,23 @@ def namespaces():
             for kind in ("user", "mnt", "net", "pid", "ipc", "uts")]
 
 
-def check_inside(runtime, outside):
+def check_inside(runtime, outside, panel=False):
     if (len(outside) != len(namespaces()) or any(a == b for a, b in zip(namespaces(), outside))
             or os.uname().nodename != "bench" or Path("/dev/snd").exists()
             or os.environ.get("PIPEWIRE_RUNTIME_DIR") != runtime
             or os.environ.get("PIPEWIRE_REMOTE") != REMOTE
             or os.listdir("/run") != [Path(runtime).name]
-            or any(name in os.environ for name in ("DISPLAY", "WAYLAND_DISPLAY",
+            or os.environ.get("DISPLAY") != (":0" if panel else None)
+            or any(name in os.environ for name in ("XAUTHORITY", "WAYLAND_DISPLAY",
                                                    "DBUS_SESSION_BUS_ADDRESS"))):
         raise RuntimeError("private namespaces and runtime required, enter through run.py")
+    if panel:
+        import ctypes
+
+        if (runtime != RELAY or os.listdir(X11) != ["X0"] or not (X11 / "X0").is_socket()
+                or os.environ.get("GDK_BACKEND") != "x11"
+                or not ctypes.CDLL("libgtk-4.so.1").gtk_init_check()):
+            raise RuntimeError("private GTK display required")
 
 
 def sandbox(runtime):
@@ -67,21 +80,53 @@ def sandbox(runtime):
     return args
 
 
-def client_command(program):
-    return [
-        *sandbox(RELAY), *readonly(RELAY), *readonly("/inputs"),
-        *readonly(program), "--", program,
-    ]
+def client_command(program, *, probe_display=False):
+    args = [*sandbox(RELAY), *readonly(RELAY), *readonly("/inputs"), *readonly(program)]
+    if program == PANEL or probe_display:
+        args.extend(readonly(X11))
+        args.extend(readonly("/tmp/fonts.conf"))
+        for path in GTK_DATA:
+            args.extend(readonly(path))
+        for name, value in {
+            "DISPLAY": ":0", "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
+            "GTK_IM_MODULE": "gtk-im-context-simple", "GTK_A11Y": "none", "GSETTINGS_BACKEND": "memory",
+            "FONTCONFIG_FILE": "/tmp/fonts.conf", "XDG_CONFIG_HOME": "/inputs/config",
+            "XDG_STATE_HOME": "/inputs/state",
+        }.items():
+            args.extend(["--setenv", name, value])
+    return [*args, "--", program]
 
 
-def check_client():
+def check_client(*, panel=False):
     # Check the observer sandbox with a Python probe before starting audio.
-    cmd = client_command(PYTHON)
+    cmd = client_command(PYTHON, probe_display=panel)
     cmd[-2:-2] = readonly("/bench/run.py")
     subprocess.run([*cmd, "-IS", "-c",
                     "import runpy,sys; runpy.run_path('/bench/run.py')"
-                    "['check_inside']('/run/relay', sys.argv[1:])", *namespaces()],
+                    f"['check_inside']('/run/relay', sys.argv[1:], panel={panel})", *namespaces()],
                    check=True, timeout=5)
+
+
+def start_display(stack):
+    # The outer sandbox owns a fresh /tmp and network namespace. The nested
+    # client can reach only this filesystem socket, never an abstract host one.
+    if X11.exists():
+        raise RuntimeError("expected an empty private display namespace")
+    X11.mkdir(mode=0o700)
+    X11.chmod(0o1777)
+    Path("/tmp/fonts.conf").write_text(
+        "<fontconfig><dir>/usr/share/fonts</dir><cachedir>/tmp/cache</cachedir></fontconfig>"
+    )
+    display = stack.enter_context(subprocess.Popen(
+        ["Xvfb", "-displayfd", "1", "-nolisten", "tcp", "-noreset",
+         "-screen", "0", "1280x900x24"], stdout=subprocess.PIPE,
+    ))
+    stack.callback(display.terminate)
+    ready, _, _ = select.select([display.stdout], [], [], 5)
+    if not ready or os.read(display.stdout.fileno(), 32) != b"0\n":
+        raise RuntimeError("private Xvfb failed to initialize on :0")
+    check_client(panel=True)
+    print("Private Xvfb and nested GTK display verified.", flush=True)
 
 
 def main():
@@ -90,9 +135,13 @@ def main():
     mode.add_argument("binary", type=Path, nargs="?")
     mode.add_argument("--self-test", action="store_true", help="exercise the driver alone")
     mode.add_argument("--wireplumber", action="store_true", help="check private persistence alone")
+    mode.add_argument("--panel", type=Path, help="run the GTK test executable on private Xvfb")
+    parser.add_argument("--xvfb", type=Path, help="override /usr/bin/Xvfb for --panel")
     parser.add_argument("--case", choices=("C1", "B0", "R1", *LINK_CASES),
                         help="run one subscription or direct-link check")
     options = parser.parse_args()
+    if options.xvfb and not options.panel:
+        parser.error("--xvfb requires --panel")
     if options.case and not options.binary and not (options.self_test and options.case in LINK_CASES):
         parser.error("--case requires a client executable")
     system_tree("/usr/lib64")
@@ -101,6 +150,20 @@ def main():
         cmd.extend(readonly("/usr/bin/" + name))
     for name in ["run.py", "scenario.py", "relay.py", "trace.py", "links.py"]:
         cmd.extend(readonly(HERE / name, "/bench/" + name))
+    if options.panel:
+        cmd.extend(readonly(HERE / "panel.py", "/bench/panel.py"))
+        for path in (*GTK_DATA, "/usr/share/X11/xkb"):
+            system_tree(path)
+            cmd.extend(readonly(path))
+        cmd.extend(["--dir", "/var/lib/xkb"])
+        cmd.extend(readonly("/usr/bin/xkbcomp"))
+        cmd.extend(readonly("/usr/bin/pw-metadata"))
+        cmd.extend(readonly("/usr/bin/sh", "/bin/sh"))
+        for source, target in [(options.xvfb or Path("/usr/bin/Xvfb"), "/usr/bin/Xvfb"),
+                               (options.panel, PANEL)]:
+            if not source.is_file() or not os.access(source, os.X_OK):
+                parser.error(f"expected an executable file: {source}")
+            cmd.extend(readonly(source.resolve(), target))
     if options.wireplumber:
         system_tree("/usr/share/wireplumber/scripts")
         for path in ["/usr/bin/wireplumber", "/usr/share/wireplumber/wireplumber.conf",
@@ -112,6 +175,8 @@ def main():
             parser.error("expected an executable scout-bench file")
         cmd.extend(readonly(binary, "/scout-bench"))
     cmd.extend(["--", PYTHON, "-ESB", "/bench/scenario.py", *namespaces()])
+    if options.panel:
+        cmd.append("--panel")
     if options.self_test:
         cmd.append("--self-test")
     if options.wireplumber:

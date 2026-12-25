@@ -13,6 +13,13 @@ use volume_scout_observer::{Connections, Coverage, GraphId, StreamId};
 
 const LIMIT: usize = 200;
 
+/// Coverage changes describe observation only, never a change in audio.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Marker {
+    Interrupted,
+    Resumed(Connections),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Entry {
     pub received: u64,
@@ -24,6 +31,14 @@ pub(crate) struct Entry {
     pub gain: Option<(f64, f64)>,
     pub ceiling: Option<(f64, f64)>,
     pub path: Option<(Connections, Connections)>,
+    pub marker: Option<Marker>,
+    /// Keep the latest observation break on every subsequent path change.
+    /// The markers themselves may be filtered out or already expired.
+    pub interrupted_at: Option<u64>,
+    pub resumed_at: Option<u64>,
+    // Share only the recovery's player addresses among retained path changes.
+    // Neither the marker nor the active baseline has to outlive a change.
+    resumed_players: Arc<[StreamId]>,
     pub mute: Option<bool>,
 }
 
@@ -35,6 +50,10 @@ struct Baseline {
     gain: Option<f64>,
     ceiling: Option<f64>,
     path: Option<Connections>,
+    interrupted_at: Option<u64>,
+    resumed_at: Option<u64>,
+    // A recovery can be withdrawn even after the marker quota turns over.
+    resumed_players: Arc<[StreamId]>,
 }
 
 // Count parallel links separately. Keep the endpoint incarnations, ignoring
@@ -50,6 +69,13 @@ fn topology(value: &Connections) -> Vec<(GraphId, GraphId, GraphId, GraphId)> {
     links
 }
 
+fn players(view: &Connections) -> Arc<[StreamId]> {
+    view.destinations
+        .iter()
+        .filter_map(|d| d.node.stream)
+        .collect()
+}
+
 fn difference(previous: Option<f64>, current: Option<f64>) -> Option<(f64, f64)> {
     previous.zip(current).filter(|(a, b)| a != b)
 }
@@ -61,6 +87,7 @@ struct Retention {
     gains: usize,
     ceilings: usize,
     paths: usize,
+    markers: usize,
 }
 
 impl Retention {
@@ -82,6 +109,10 @@ impl Retention {
             if self.paths > LIMIT {
                 entry.path = None;
             }
+        }
+        if entry.marker.is_some() {
+            self.markers += 1;
+            return self.markers <= LIMIT;
         }
         entry.gain.is_some() || entry.ceiling.is_some() || entry.path.is_some()
     }
@@ -136,18 +167,60 @@ impl Recent {
                 .iter()
                 .any(|d| d.node.stream == Some(stream))
         };
-        for baseline in self.previous.values_mut() {
+        // Retraction can happen after a safe view was already observed.
+        // Keep that exact reception as the recovery, never its unsafe delta.
+        let mut replacements = BTreeMap::new();
+        for entry in self.changes.iter_mut().rev() {
+            let Some(at) = entry.resumed_at else { continue };
+            if at < since || !entry.resumed_players.contains(&stream) {
+                continue;
+            }
+            let key = (entry.opening, at);
+            if let Some((before, after)) = &entry.path
+                && mentions(before)
+                && !mentions(after)
+                && let std::collections::btree_map::Entry::Vacant(slot) = replacements.entry(key)
+            {
+                slot.insert((entry.received, players(after)));
+                entry.marker = Some(Marker::Resumed(after.clone()));
+                entry.path = None;
+            }
+            let replacement = replacements.get(&key);
+            entry.resumed_at = replacement.map(|(at, _)| *at);
+            entry.resumed_players = replacement.map(|(_, ids)| ids.clone()).unwrap_or_default();
+        }
+        for (&opening, baseline) in &mut self.previous {
             if baseline.path.as_ref().is_some_and(mentions) {
                 baseline.path = None;
             }
+            if let Some(at) = baseline.resumed_at
+                && at >= since
+                && baseline.resumed_players.contains(&stream)
+            {
+                let replacement = replacements.remove(&(opening, at));
+                baseline.resumed_at = replacement.as_ref().map(|(at, _)| *at);
+                baseline.resumed_players =
+                    replacement.map(|(_, players)| players).unwrap_or_default();
+            }
         }
-        self.changes.retain(|entry| {
-            entry.opening != id
-                && (entry.received < since
-                    || !entry
-                        .path
-                        .as_ref()
-                        .is_some_and(|(a, b)| mentions(a) || mentions(b)))
+        let mut retention = Retention::default();
+        self.changes.retain_mut(|entry| {
+            if entry.opening == id {
+                return false;
+            }
+            if entry.received >= since {
+                if matches!(&entry.marker, Some(Marker::Resumed(view)) if mentions(view)) {
+                    return false;
+                }
+                if entry
+                    .path
+                    .as_ref()
+                    .is_some_and(|(a, b)| mentions(a) || mentions(b))
+                {
+                    return false;
+                }
+            }
+            retention.keep(entry)
         });
     }
 
@@ -232,35 +305,49 @@ impl Recent {
         // Only a complete view establishes a comparison point. Keep the
         // latest labels and link states even when the topology is unchanged.
         let connections = || get(id).filter(|v| v.coverage == Coverage::Ready);
-        let (gain, ceiling, path) = match change {
-            Change::Ready | Change::Identified(..) => {
-                previous.gain = playback.gain;
-                previous.ceiling = playback.ceiling;
-                previous.path = connections();
-                return;
-            }
-            Change::Graph | Change::Removed(..) => {
-                let before = std::mem::replace(&mut previous.path, connections());
-                let (Some(before), Some(after)) = (before, &previous.path) else {
-                    return;
-                };
-                if topology(&before) == topology(after) {
-                    return;
+        let mut path = None;
+        let mut marker = None;
+        let mut gain = None;
+        let mut ceiling = None;
+        match change {
+            Change::Ready | Change::Identified(..) | Change::Graph | Change::Removed(..) => {
+                if matches!(change, Change::Ready | Change::Identified(..)) {
+                    previous.gain = playback.gain;
+                    previous.ceiling = playback.ceiling;
                 }
-                (None, None, Some((before, after.clone())))
+                let before = std::mem::replace(&mut previous.path, connections());
+                match (before, &previous.path) {
+                    (Some(before), Some(after)) if topology(&before) != topology(after) => {
+                        path = Some((before, after.clone()));
+                    }
+                    (Some(_), None) => {
+                        previous.interrupted_at = Some(received);
+                        previous.resumed_at = None;
+                        previous.resumed_players = Arc::default();
+                        marker = Some(Marker::Interrupted);
+                    }
+                    (None, Some(after))
+                        if previous.interrupted_at.is_some() && previous.resumed_at.is_none() =>
+                    {
+                        previous.resumed_at = Some(received);
+                        previous.resumed_players = players(after);
+                        marker = Some(Marker::Resumed(after.clone()));
+                    }
+                    _ => return,
+                }
             }
             Change::Props(..) => {
-                let gain = difference(previous.gain, playback.gain);
-                let ceiling = difference(previous.ceiling, playback.ceiling);
+                gain = difference(previous.gain, playback.gain);
+                ceiling = difference(previous.ceiling, playback.ceiling);
                 previous.gain = playback.gain;
                 previous.ceiling = playback.ceiling;
                 if gain.is_none() && ceiling.is_none() {
                     return;
                 }
-                (gain, ceiling, None)
             }
             _ => return,
-        };
+        }
+        let links = path.is_some() || marker.is_some();
         self.changes.push_front(Entry {
             received,
             at: SystemTime::now(),
@@ -269,7 +356,15 @@ impl Recent {
             label: app.label.into(),
             gain,
             ceiling,
-            mute: if path.is_none() { playback.mute } else { None },
+            marker,
+            interrupted_at: if links { previous.interrupted_at } else { None },
+            resumed_at: if links { previous.resumed_at } else { None },
+            resumed_players: if path.is_some() {
+                previous.resumed_players.clone()
+            } else {
+                Arc::default()
+            },
+            mute: if links { None } else { playback.mute },
             path,
         });
         if self.changes.len() > LIMIT {
@@ -297,6 +392,10 @@ pub(crate) fn demo_entries() -> Vec<Entry> {
             gain: Some((before, after)),
             ceiling: None,
             path: None,
+            marker: None,
+            interrupted_at: None,
+            resumed_at: None,
+            resumed_players: Arc::default(),
             mute: [Some(false), None, Some(true)][i % 3],
         });
     }
@@ -633,17 +732,89 @@ mod tests {
         }
         recent.observe_with_connections(&Change::Graph, &catalog, 9, |_| None);
         recent.observe_with_connections(&Change::Graph, &catalog, 10, |_| Some(graph(21)));
-        assert!(recent.entries().is_empty());
+        let markers = recent.entries();
+        assert_eq!(markers.len(), 8);
+        for pair in markers.as_chunks::<2>().0 {
+            assert_eq!(pair[1].marker, Some(Marker::Interrupted));
+            assert!(matches!(pair[0].marker, Some(Marker::Resumed(_))));
+            assert_eq!(pair[0].interrupted_at, Some(pair[1].received));
+            assert!(pair.iter().all(|entry| entry.path.is_none()));
+        }
         props(&mut recent, &mut catalog, 11, Some(0.), Some(0.5));
         props(&mut recent, &mut catalog, 12, None, None);
         recent.observe_with_connections(&Change::Graph, &catalog, 13, |_| Some(graph(22)));
         let entries = recent.entries();
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 10);
+        assert_eq!(entries[0].interrupted_at, Some(9));
+        assert_eq!(entries[0].resumed_at, Some(10));
+        assert_eq!(entries[1].interrupted_at, None);
         assert_eq!(entries[0].path, Some((graph(21), graph(22))));
         assert_eq!(entries[0].gain, None);
         assert_eq!(entries[1].gain, Some((1., 0.)));
         assert_eq!(entries[1].ceiling, Some((10., 0.5)));
         assert_eq!(entries[1].path, None);
+    }
+
+    #[test]
+    fn initial_discovery_is_quiet_and_identical_recovery_is_reported_once() {
+        let mut catalog = catalog();
+        let mut recent = Recent::default();
+        props(&mut recent, &mut catalog, 1, Some(1.), None);
+        let empty = Connections {
+            coverage: Coverage::Ready,
+            destinations: vec![],
+        };
+        for (i, coverage) in [
+            Coverage::Discovering,
+            Coverage::Partial,
+            Coverage::Ready,
+            Coverage::Ready,
+            Coverage::Partial,
+            Coverage::Partial,
+            Coverage::Ready,
+            Coverage::Ready,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            recent.observe_with_connections(&Change::Graph, &catalog, i as u64 + 2, |_| {
+                Some(Connections {
+                    coverage,
+                    destinations: vec![],
+                })
+            });
+        }
+        let rows = recent.entries();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[1].received, rows[0].received), (6, 8));
+        assert_eq!(rows[1].marker, Some(Marker::Interrupted));
+        assert_eq!(rows[0].marker, Some(Marker::Resumed(empty)));
+        assert_eq!(rows[0].interrupted_at, Some(6));
+        assert!(rows.iter().all(|e| e.path.is_none()));
+    }
+
+    #[test]
+    fn pending_interruption_does_not_resume_under_another_identity() {
+        let mut catalog = catalog();
+        let mut recent = Recent::default();
+        props(&mut recent, &mut catalog, 1, Some(1.), None);
+        recent.observe_with_connections(&Change::Graph, &catalog, 2, |_| Some(graph(21)));
+        recent.observe_with_connections(&Change::Graph, &catalog, 3, |_| None);
+        let mut new = sample(1, Some(1.));
+        new.identity = Some(IdentityId(2));
+        catalog.replace_playbacks(Some(vec![new])).unwrap();
+        recent.observe_with_connections(
+            &Change::Identified(Serial(1), PlaybackId(1)),
+            &catalog,
+            4,
+            |_| Some(graph(22)),
+        );
+        recent.observe_with_connections(&Change::Graph, &catalog, 5, |_| Some(graph(23)));
+        let rows = recent.entries();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].marker, Some(Marker::Interrupted));
+        assert_eq!(rows[0].interrupted_at, None);
+        assert_eq!(rows[0].path, Some((graph(22), graph(23))));
     }
 
     #[test]
@@ -728,16 +899,142 @@ mod tests {
     }
 
     #[test]
-    fn each_quota_survives_turnover_of_the_other_two() {
+    fn late_reservation_redacts_resumed_destinations_before_and_after_marker_eviction() {
+        use volume_scout_observer::{Epoch, NodeKind};
+        for (evict, early) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut catalog = catalog();
+            let mut recent = Recent::default();
+            props(&mut recent, &mut catalog, 1, Some(1.), None);
+            let stream = StreamId {
+                epoch: Epoch(1),
+                serial: Serial(7),
+            };
+            let hidden = PlaybackId(2);
+            recent.observe(&Change::Added(stream.serial, hidden), &catalog, 2);
+            recent.observe_with_connections(&Change::Graph, &catalog, 3, |_| Some(graph(21)));
+            recent.observe_with_connections(&Change::Graph, &catalog, 4, |_| None);
+            let mut player = graph(22);
+            let node = &mut player.destinations[0].node;
+            node.kind = NodeKind::Playback;
+            node.stream = Some(stream);
+            node.name = Some("Private player".into());
+            recent.observe_with_connections(&Change::Graph, &catalog, 5, |_| Some(player.clone()));
+            assert_eq!(
+                recent.entries()[0].marker,
+                Some(Marker::Resumed(player.clone()))
+            );
+            let mut next = 6;
+            if evict {
+                catalog
+                    .replace_playbacks(Some(vec![sample(1, Some(1.)), sample(3, None)]))
+                    .unwrap();
+                for i in 0..=LIMIT {
+                    recent.observe_with_connections(&Change::Graph, &catalog, next, |id| {
+                        if id == PlaybackId(1) {
+                            Some(player.clone())
+                        } else {
+                            i.is_multiple_of(2).then(|| graph(30))
+                        }
+                    });
+                    next += 1;
+                }
+                assert!(recent.entries().iter().all(|e| e.opening == PlaybackId(3)));
+                catalog
+                    .replace_playbacks(Some(vec![sample(1, Some(1.))]))
+                    .unwrap();
+            }
+            if early {
+                recent
+                    .observe_with_connections(&Change::Graph, &catalog, next, |_| Some(graph(23)));
+            }
+            recent.withdraw(hidden, Some(stream));
+            if !early {
+                recent
+                    .observe_with_connections(&Change::Graph, &catalog, next, |_| Some(graph(23)));
+            }
+            let retained = recent.entries();
+            if !evict {
+                assert_eq!(retained.len(), 2);
+                assert_eq!(retained[1].marker, Some(Marker::Interrupted));
+            }
+            assert_eq!(retained[0].marker, Some(Marker::Resumed(graph(23))));
+            assert_eq!(retained[0].received, next);
+            assert_eq!(retained[0].interrupted_at, Some(4));
+            assert!(retained[0].path.is_none());
+            assert!(!format!("{retained:?}").contains("Private player"));
+            recent
+                .observe_with_connections(&Change::Graph, &catalog, next + 1, |_| Some(graph(24)));
+            let changes = recent.entries();
+            assert_eq!(changes[0].path, Some((graph(23), graph(24))));
+            assert_eq!(
+                (changes[0].interrupted_at, changes[0].resumed_at),
+                (Some(4), Some(next))
+            );
+        }
+    }
+
+    #[test]
+    fn late_reservation_repairs_older_changes_after_another_gap_and_marker_eviction() {
+        use volume_scout_observer::{Epoch, NodeKind};
+        let mut catalog = catalog();
+        let mut recent = Recent::default();
+        props(&mut recent, &mut catalog, 1, Some(1.), None);
+        let stream = StreamId {
+            epoch: Epoch(1),
+            serial: Serial(7),
+        };
+        let hidden = PlaybackId(2);
+        recent.observe(&Change::Added(stream.serial, hidden), &catalog, 2);
+        recent.observe_with_connections(&Change::Graph, &catalog, 3, |_| Some(graph(21)));
+        recent.observe_with_connections(&Change::Graph, &catalog, 4, |_| None);
+        let mut player = graph(22);
+        let node = &mut player.destinations[0].node;
+        node.kind = NodeKind::Playback;
+        node.stream = Some(stream);
+        node.name = Some("Private player".into());
+        recent.observe_with_connections(&Change::Graph, &catalog, 5, |_| Some(player.clone()));
+        recent.observe_with_connections(&Change::Graph, &catalog, 6, |_| Some(graph(23)));
+        recent.observe_with_connections(&Change::Graph, &catalog, 7, |_| Some(graph(24)));
+        for i in 0..=LIMIT {
+            recent.observe_with_connections(&Change::Graph, &catalog, 8 + i as u64, |_| {
+                (i % 2 == 1).then(|| graph(24))
+            });
+        }
+        let before = recent.entries();
+        assert!(!before.iter().any(|e| e.received == 5));
+        assert_eq!(
+            before.iter().find(|e| e.received == 7).unwrap().resumed_at,
+            Some(5)
+        );
+        recent.withdraw(hidden, Some(stream));
+        let rows = recent.entries();
+        let change = rows.iter().find(|e| e.received == 7).unwrap();
+        assert_eq!(change.resumed_at, Some(6));
+        assert_eq!(change.interrupted_at, Some(4));
+        assert_eq!(change.path, Some((graph(23), graph(24))));
+        assert_eq!(rows.iter().filter(|e| e.marker.is_some()).count(), LIMIT);
+        assert!(!format!("{rows:?}").contains("Private player"));
+        assert!(rows.iter().all(|e| !e.resumed_players.contains(&stream)));
+        // A newer interruption on the same opening still has its own recovery.
+        recent.observe_with_connections(&Change::Graph, &catalog, 9 + LIMIT as u64, |_| {
+            Some(graph(25))
+        });
+        assert_eq!(recent.entries()[0].interrupted_at, Some(8 + LIMIT as u64));
+    }
+
+    #[test]
+    fn marker_and_measurement_quotas_expire_independently() {
         let mut catalog = catalog();
         let mut recent = Recent::default();
         props(&mut recent, &mut catalog, 1, Some(0.), Some(0.));
         recent.observe_with_connections(&Change::Graph, &catalog, 2, |_| Some(graph(21)));
+        recent.observe_with_connections(&Change::Graph, &catalog, 3, |_| None);
+        recent.observe_with_connections(&Change::Graph, &catalog, 4, |_| Some(graph(21)));
         for n in 1..=201 {
-            props(&mut recent, &mut catalog, 2 + n, Some(n as f64), Some(0.));
+            props(&mut recent, &mut catalog, 4 + n, Some(n as f64), Some(0.));
         }
         for n in 1..=201 {
-            recent.observe_with_connections(&Change::Graph, &catalog, 203 + n, |_| {
+            recent.observe_with_connections(&Change::Graph, &catalog, 205 + n, |_| {
                 Some(graph(21 + n % 2))
             });
         }
@@ -745,13 +1042,26 @@ mod tests {
             props(
                 &mut recent,
                 &mut catalog,
-                404 + n,
+                406 + n,
                 Some(201.),
                 Some(n as f64),
             );
         }
+        for n in 0..101 {
+            recent.observe_with_connections(&Change::Graph, &catalog, 608 + 2 * n, |_| None);
+            recent.observe_with_connections(&Change::Graph, &catalog, 609 + 2 * n, |_| {
+                Some(graph(22))
+            });
+        }
         let rows = recent.entries();
-        assert_eq!(rows.len(), 600);
+        assert_eq!(rows.len(), 800);
+        assert_eq!(rows.iter().filter(|e| e.marker.is_some()).count(), 200);
+        assert!(
+            rows.iter()
+                .filter(|e| e.path.is_some())
+                .all(|e| e.interrupted_at == Some(3) && e.resumed_at == Some(4))
+        );
+        assert!(rows.iter().all(|e| e.received > 4));
         assert_eq!(rows.iter().filter(|e| e.path.is_some()).count(), 200);
         assert_eq!(rows.iter().filter(|e| e.ceiling.is_some()).count(), 200);
         assert_eq!(rows.iter().filter(|e| e.gain.is_some()).count(), 200);

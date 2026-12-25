@@ -33,9 +33,10 @@ class Snapshot:
     """Resolve every link through the nodes and ports in the same pw-dump."""
 
     def confirm(self, app):
-        require(vars(Snapshot(app)) == vars(self), "graph changed while observing the barrier")
+        require(vars(Snapshot(app, self.extra)) == vars(self), "graph changed while observing the barrier")
 
-    def __init__(self, app):
+    def __init__(self, app, extra=None):
+        self.extra = extra or {}
         self.nodes, self.ports, self.links = {}, {}, {}
         self.edges, self.levels, self.ceilings = {}, {}, {}
         objects = json.loads(subprocess.check_output(["pw-dump"], timeout=3))
@@ -63,6 +64,8 @@ class Snapshot:
                         self.levels[name] = (levels["volume"], levels["mute"], levels["channelVolumes"])
                         params = levels["params"]
                         self.ceilings[name] = params[params.index("channelmix.max-volume") + 1]
+                    elif name in self.extra:
+                        require(props["media.class"] == self.extra[name], "wrong test node class")
                     else:
                         require(name in ("speakers", "headphones")
                                 and props["media.class"] == "Audio/Sink", "unexpected sink")
@@ -90,21 +93,24 @@ class Snapshot:
                         input_port=self.ports[target, channel].serial, input_channel=channels[sink])
 
 
-def witness(app, expected, previous=None, unplug=False, setup=False):
+def witness(app, expected, previous=None, unplug=False, setup=False, fast=False, extra=None):
     names = {"A", "B", "speakers"}
+    if extra is None and previous:
+        extra = previous.extra
+    names.update(extra or {})
     if not unplug:
         names.add("headphones")
     deadline = time.monotonic() + 5
     prior = None
     while time.monotonic() < deadline:
-        graph = Snapshot(app)
+        graph = Snapshot(app, extra)
         if previous and previous.levels == LEVELS:
             require(graph.levels == LEVELS and graph.ceilings == previous.ceilings,
                     "changed playback controls")
         if (graph.nodes.keys() == names and len(graph.ports) == 2 * len(names)
                 and graph.links.keys() == expected
                 and all(edge["state"] == "active" for edge in graph.edges.values())
-                and (setup or graph.levels == LEVELS) and vars(graph) == prior):
+                and (setup or graph.levels == LEVELS) and (fast or vars(graph) == prior)):
             if previous:
                 for current, old in [(graph.nodes, previous.nodes), (graph.ports, previous.ports),
                                      (graph.links, previous.links)]:
@@ -126,11 +132,15 @@ def link(graph, source, target, channel):
         index, "{ object.linger = true }")
 
 
-def move(app, case):
+def null_node(name, media_class):
+    cli("create-node", "adapter", "{ factory.name = support.null-audio-sink "
+        f'node.name = {name} media.class = {media_class} audio.position = "FL,FR" '
+        "object.linger = true adapter.auto-port-config = { mode = dsp position = preserve } }")
+
+
+def setup(app):
     for name in ("speakers", "headphones"):
-        cli("create-node", "adapter", "{ factory.name = support.null-audio-sink "
-            f'node.name = {name} media.class = Audio/Sink audio.position = "FL,FR" '
-            "object.linger = true adapter.auto-port-config = { mode = dsp position = preserve } }")
+        null_node(name, "Audio/Sink")
     graph = witness(app, set(), setup=True)
     expected = set()
     for source in LEVELS:
@@ -142,7 +152,12 @@ def move(app, case):
     for name, (gain, mute, channels) in LEVELS.items():
         cli("set-param", graph.nodes[name].global_id, "Props",
             f"{{ volume: {gain} mute: {str(mute).lower()} channelVolumes: {channels} }}")
-    graph = witness(app, expected, graph)
+    return witness(app, expected, graph)
+
+
+def move(app, case):
+    graph = setup(app)
+    expected = set(graph.links)
     yield graph
     order = ["speakers", "headphones"]
     if case == "connect-first":

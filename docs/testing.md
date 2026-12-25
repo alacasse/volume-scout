@@ -66,7 +66,10 @@ With the panel prerequisites, run `tools/check panel`. It builds the
 standalone executable and tests the worker, file handling, projections,
 localized text, demo data and recent history without initializing GTK.
 The worker tests use an absent socket in a disposable runtime directory.
-Check the [rendered panel](#inspect-the-demo) separately.
+The check lists the ignored `bench::integrated` test to verify its
+registration, then explicitly skips it. Use the [demo](#inspect-the-demo)
+for a visual check and the [integrated GTK panel](#integrated-gtk-panel)
+for the path from a private PipeWire server to the widgets.
 
 Each package uses its own manifest and lockfile. The checks verify direct
 dependencies for the package and all its local dependencies before fetching
@@ -105,6 +108,21 @@ limit. The native and panel tests cover diagnostic priority, stale replies,
 localized warnings without private values and recovery after a failed read.
 A valid unsupported type must leave recognized profiles available. A
 malformed entry must preserve the previous complete snapshot.
+
+The [recent history tests](../panel/src/recent.rs) also cover late
+identification of a reserved technical player. They check withdrawal
+before and after the resumption marker expires, with the next safe
+view arriving on either side of the withdrawal. The hidden destination
+must disappear from history. The safe view becomes the new baseline
+at its original reception, without a fabricated link change. Even after
+another interruption and marker expiry, retained changes must refer to
+the corrected resumption.
+
+The [adapter](../audio-pipewire/src/graph.rs), [engine](../audio-engine/tests/graph.rs)
+and [panel](../panel/src/tests.rs) also test the two transitions from a
+single registry removal. Playback closure comes first, followed by the
+node removal. Normal closure must leave link history unchanged and
+preserve any earlier interruption.
 
 These checks exercise the supplied events and files. They cannot verify
 what a running audio server emits or what a desktop session restores.
@@ -145,6 +163,13 @@ and dark system themes, and a narrow window as well as the default size.
   the inspector for intermediate steps on #4. The first move briefly
   shows two destinations. The second briefly shows no visible links.
   Return to **Home** and verify both playbacks again.
+- In a fresh demo, press **Ctrl+I**. Only #4 should show partial link
+  coverage. Press **Ctrl+L** to move it to the headphones, then **Ctrl+I**
+  to resume tracking. The **Links** filter should show an interruption
+  and a resumption for #4. The inspector should show the headphones on
+  resumption without inventing a change from the speakers. Playback #5
+  keeps its complete view. Press **Ctrl+L** again and check that the next
+  link change still identifies both marker receptions.
 - Select **All**, search for an inactive application and mark it as a
   favorite. Return to the default filter and check that it appears there.
   Restart the demo to verify that the change was temporary.
@@ -284,6 +309,60 @@ gain, mute state, channel levels and mixing ceiling. Check that B's links
 survive the move and the removal of A's new sink. A partial graph cannot
 establish that a playback has no links. A visible link alone cannot
 establish that audio is audible.
+
+### Integrated GTK panel
+
+Use the [isolated bench](#isolated-pipewire-bench) prerequisites, the
+[direct link modules](#direct-playback-links), GTK with X11 support,
+`Xvfb`, `xkbcomp` and `pw-metadata`. The launcher also mounts system fonts,
+Adwaita and hicolor icons, GLib schemas and XKB data read-only.
+It checks the private display from the nested sandbox before starting
+the server. Stop if the display or isolation checks fail.
+
+Build the panel **test executable** without running it. The launcher alone
+selects the ignored [integration test](../panel/src/bench.rs). Its hooks
+are compiled only for tests. If Xvfb is outside `/usr/bin`, pass
+`--xvfb /absolute/path/to/Xvfb` alongside `--panel`.
+
+```bash
+(
+  set -eu
+  out=$(mktemp -d)
+  trap 'rm -rf -- "$out"' EXIT
+  cargo test --locked --manifest-path panel/Cargo.toml --bin volume-scout-panel \
+    --no-run --target-dir "$out" --message-format=json > "$out/artifacts"
+  panel_test=$(python3 -I -c '
+import json, sys
+binary, = (m["executable"] for m in map(json.loads, sys.stdin)
+           if m["reason"] == "compiler-artifact" and m["profile"]["test"]
+           and m["target"]["name"] == "volume-scout-panel" and m["executable"])
+print(binary)
+' < "$out/artifacts")
+  python3 -I bench/run.py --self-test
+  python3 -I bench/run.py --panel "$panel_test"
+)
+```
+
+The [driver](../bench/panel.py) compares the private graph with worker
+receptions, snapshots consumed by GTK and the displayed cards and history.
+Two playbacks of the same application must keep distinct IDs and stable
+gain, mute, channel levels and mixing ceilings throughout the run.
+
+| Action in the private graph | Required evidence |
+| --- | --- |
+| Change only `default.audio.sink` with `pw-metadata`. | `pw-dump` confirms the new default. Neither playback changes links. |
+| Split A's stereo channels across two sinks, then restore them. | The card shows the direct destinations and the inspector identifies each channel pair. |
+| Add a direct link to an `Audio/Filter` node. | The panel identifies an intermediate without inferring a final destination. |
+| Link A to an excluded node and change B twice. Change A while its view is partial, then restore coverage. | Only A shows an interruption and a resumption. Both B changes remain visible. A resumes with a new baseline and subsequent rows retain the interruption context. |
+| Move A to headphones and back in both connection orders. | With GTK consuming each channel step, the card follows the graph. With only GTK consumption held, the worker records eight changes between two GTK snapshots with identical endpoints. |
+| Move A to headphones again and remove that sink. | A's two channels may disappear together or separately. Each step removes links until none remain. B keeps its links. |
+| Keep the inspector open and stop A after it has lost its links. | The worker and GTK keep the same link history, including the earlier interruption. Of the two playbacks, only B remains in `pw-dump` and on the card. |
+
+The extra nodes are synthetic null sinks with different media classes.
+The excluded node declares `Audio/Source/Virtual`. No capture device is
+involved. The driver checks the **Links** rows and inspector against the
+playback IDs, reception numbers and observed links, then verifies that
+the comparison rejects altered histories. This run does not measure sound.
 
 ### Private WirePlumber persistence
 

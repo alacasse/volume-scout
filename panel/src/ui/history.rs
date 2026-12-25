@@ -1,6 +1,10 @@
 //! Two independent sources. A title or key in the import is never evidence
 //! about an application, an opening or the origin of a change.
-use crate::{backend::Update, i18n::Lang, recent::Entry};
+use crate::{
+    backend::Update,
+    i18n::Lang,
+    recent::{Entry, Marker},
+};
 use gtk4::{
     Box, Button, DropDown, Label, ListBox, ListBoxRow, Orientation, PolicyType, ScrolledWindow,
     SearchEntry, SelectionMode, glib, pango, prelude::*,
@@ -36,6 +40,9 @@ struct Fields {
     gain: bool,
     ceiling: bool,
     path: bool,
+    // A late technical identification can retract a recovery, turn a
+    // delta into a safe observation, and update the following rows.
+    resumed_at: Option<u64>,
 }
 
 impl Fields {
@@ -43,7 +50,8 @@ impl Fields {
         Self {
             gain: entry.gain.is_some(),
             ceiling: entry.ceiling.is_some(),
-            path: entry.path.is_some(),
+            path: entry.path.is_some() || entry.marker.is_some(),
+            resumed_at: entry.resumed_at,
         }
     }
 
@@ -106,9 +114,11 @@ impl Record {
         let title = e.label.replace('\0', "�");
         let mut changes = Vec::new();
         let mut details = format!(
-            "{}  ·  {} {id}  ·  {}",
+            "{}  ·  {} {id}  ·  {} {}  ·  {}",
             title,
             lang.tr("Playback", "Lecture"),
+            lang.tr("Reception", "Réception"),
+            e.received,
             format("%Y-%m-%d  %H:%M:%S"),
         );
         for (name, caption, delta) in [
@@ -133,9 +143,63 @@ impl Record {
         }
         if let Some((before, after)) = &e.path {
             let (caption, description) = lang.history_links(before, after);
-            changes.push(caption);
+            if let Some(start) = e.interrupted_at {
+                changes.push(format!(
+                    "{caption}\n{}",
+                    lang.tr("After resumption", "Après reprise")
+                ));
+                details.push_str(&format!(
+                    "\n{} {start}",
+                    lang.tr(
+                        "Observation interrupted at",
+                        "Observation interrompue à la réception"
+                    )
+                ));
+                if let Some(end) = e.resumed_at {
+                    details.push_str(&format!(
+                        " · {} {end}",
+                        lang.tr("Resumed at", "Reprise à la réception")
+                    ));
+                }
+            } else {
+                changes.push(caption);
+            }
             details.push('\n');
             details.push_str(&description);
+        } else if let Some(marker) = &e.marker {
+            match marker {
+                Marker::Interrupted => {
+                    changes.push(
+                        lang.tr(
+                            "Link tracking\ninterrupted",
+                            "Suivi des liaisons\ninterrompu",
+                        )
+                        .into(),
+                    );
+                    details.push_str(lang.tr(
+                        "\nLink observation interrupted. The complete set of links is unknown.",
+                        "\nObservation des liaisons interrompue. La liste complète est inconnue.",
+                    ));
+                }
+                Marker::Resumed(view) => {
+                    changes.push(
+                        lang.tr("Link tracking\nresumed", "Suivi des liaisons\nrepris")
+                            .into(),
+                    );
+                    details.push_str(lang.tr(
+                        "\nLink observation resumed",
+                        "\nObservation des liaisons reprise",
+                    ));
+                    if let Some(start) = e.interrupted_at {
+                        details.push_str(&format!(
+                            " · {} {start}",
+                            lang.tr("Interrupted at reception", "Interrompue à la réception")
+                        ));
+                    }
+                    details.push('\n');
+                    details.push_str(&lang.history_resumed(view));
+                }
+            }
         } else {
             details.push_str(&format!(
                 "\n{}  ·  {}",
@@ -790,6 +854,59 @@ mod tests {
         assert_eq!(ceiling.cells[3], "Ceiling\n10× → 0.5×");
         assert!(!ceiling.search.contains("gain"));
         assert!(ceiling.details.contains("Mixing ceiling"));
+    }
+
+    #[test]
+    fn links_keep_the_receipt_and_break_when_search_hides_both_markers() {
+        use volume_scout_observer::{Connections, Coverage};
+        let empty = Connections {
+            coverage: Coverage::Ready,
+            destinations: vec![],
+        };
+        let mut entry = demo_entries().pop().unwrap();
+        entry.gain = None;
+        entry.received = 301;
+        entry.marker = Some(Marker::Interrupted);
+        entry.interrupted_at = Some(301);
+        let interrupted = Record::live(Fr, &entry);
+        assert!(interrupted.fields.matches(3) && !interrupted.fields.matches(1));
+        assert!(interrupted.details.contains("Réception 301"));
+        assert!(!interrupted.details.contains("Aucune liaison visible"));
+        entry.received = 302;
+        entry.resumed_at = Some(302);
+        entry.marker = Some(Marker::Resumed(empty.clone()));
+        let resumed = Record::live(Fr, &entry);
+        assert!(resumed.fields.matches(3));
+        assert!(resumed.details.contains("Aucune liaison visible"));
+        assert!(!resumed.details.contains("Avant"));
+        entry.received = 304;
+        entry.marker = None;
+        entry.path = Some((empty.clone(), empty));
+        let change = Record::live(Fr, &entry);
+        let query = "réception 304";
+        assert!(!interrupted.search.contains(query) && !resumed.search.contains(query));
+        assert!(change.search.contains(query) && change.fields.matches(3));
+        assert!(change.cells[3].contains("Après reprise"));
+        assert!(change.details.contains("réception 301"));
+        assert!(change.details.contains("réception 302"));
+        let en = Record::live(En, &entry);
+        assert!(en.details.contains("Reception 304"));
+        assert!(en.details.contains("Observation interrupted at 301"));
+        assert!(en.details.contains("Resumed at 302"));
+        // A technical withdrawal can correct the recovery number in place.
+        entry.resumed_at = Some(303);
+        let repaired = Record::live(En, &entry);
+        assert!(repaired.key == en.key && repaired.fields != en.fields);
+        assert!(repaired.details.contains("Resumed at 303"));
+        assert!(!repaired.search.contains("resumed at 302"));
+        // The original recovery may be withdrawn after the first safe
+        // comparison has itself expired. Never keep stale cached details.
+        entry.resumed_at = None;
+        let redacted = Record::live(En, &entry);
+        assert!(redacted.key == en.key && redacted.fields != en.fields);
+        assert!(redacted.cells[3].contains("After resumption"));
+        assert!(redacted.details.contains("Observation interrupted at 301"));
+        assert!(!redacted.details.contains("Resumed at 302"));
     }
 
     #[test]

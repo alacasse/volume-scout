@@ -74,12 +74,33 @@ and the new connections before polling again. A link can be visible
 before its state is known. The order describes callbacks, not an atomic
 move or a complete record of internal state changes.
 
-Graph coverage is separate from playback inventory. Only `Coverage::Ready`
-with no destinations confirms that no direct link is visible for this
+When a single PipeWire registry removal closes a playback and removes
+its observed node, the adapter emits two transitions in order. First
+`Event::Removed(stream)` closes the opening and invalidates links to
+its node. Then `Event::Graph(GraphEvent::Removed(node))` reports the
+node removal once. This order keeps normal closure from appearing as
+an interruption. If the graph independently loses the source while
+the playback is still open, the partial view remains observable.
+
+Check `Connections::coverage` for each opening. Only `Coverage::Ready`
+with no destinations confirms that no direct link is visible for that
 opening. During discovery or partial observation, known links remain
-useful but may not be exhaustive. A graph-only gap invalidates the graph
-until reconnection, not the playback readings. A connection loss invalidates
-both. The engine bounds the graph separately from the 256 openings:
+useful but may not be exhaustive.
+
+For example, two playbacks of the same application can share a sink.
+If the [adapter](../audio-pipewire/src/graph.rs) can identify the first
+playback's output port but cannot resolve a link's destination, it emits
+`GraphEvent::SourcePartial` for that playback node's `GraphId`. The second
+playback can remain fully observable. Once all uncertainties for the
+first source clear, `SourceReady` lifts that restriction. Reusing a node
+address cannot transfer a restriction or a recovery to another opening.
+
+Uncertainty that cannot be assigned to one source requires graph-wide
+`Partial`. A graph-wide `Ready` leaves source restrictions in place.
+Likewise, `SourceReady` cannot override discovery, graph-wide uncertainty
+or missing endpoints. A graph-only `Gap` invalidates the graph until
+reconnection. Playback readings remain available. Connection loss
+invalidates both. The engine bounds the graph separately from the 256 openings:
 16,384 current objects and 262,144 distinct object serials per epoch.
 Exceeding either limit causes a graph-only gap.
 The [isolated link scenarios](testing.md#direct-playback-links)
@@ -355,12 +376,13 @@ A successful clean refresh clears the diagnostic. An inactive row can show a lab
 the catalog links the profile to one of its identities. Current file
 scans cannot prove that link.
 
-**History** separates imported records from changes on attributed
-playbacks in this window. The panel retains the latest 200 changes in
-each category: gain, mixing ceiling and direct links. A reception changing
+**History** separates imported records from observations on attributed
+playbacks in this window. The panel retains up to 200 gain changes,
+200 ceiling changes, 200 direct link changes and 200 link tracking markers.
+Interruptions and resumptions share the marker limit. A reception changing
 both gain and ceiling appears once. When one change expires, the other
-stays visible. Use the **Changes** menu to filter by type. Select a row to inspect
-it. For example,
+stays visible. Use the **Changes** menu to filter by type. Select a row
+to see the playback and reception numbers in the inspector. For example,
 `0.5 → 0.125` tells you which playback changed, not who changed it or
 which value is right. Closing the panel discards these changes. It
 does not update the imported file.
@@ -404,13 +426,29 @@ continuity for that field only. Lost attribution or disconnection
 breaks both comparisons. The first known value after a break establishes
 a new baseline, not a change.
 
-Path comparisons use port and node incarnations, not names or link
-negotiation states. They require continuous attribution and ready graph
-coverage. Losing only graph coverage does not interrupt gain or ceiling
-comparisons. Removing the old links first can leave no visible link;
-adding the new ones first can leave two destinations. Preserve the
-observed steps rather than inferring a single move. A reception and
-opening together identify one change in the inspector.
+Path comparisons use port and node incarnations. A label change or link
+negotiation alone leaves the path unchanged. Removing the old links first
+can leave no visible link. Adding the new ones first can leave two
+destinations. History preserves each observed step, even between GTK
+frames. A reception and opening together identify one row.
+
+The **Links** filter includes observation markers. The first complete
+view establishes a baseline silently. If that opening then loses complete
+coverage, history marks the interruption once. When coverage returns
+under the same attribution, the resumption row shows the new baseline,
+even if it matches the old one. No link change is inferred across the
+break. Later link changes retain the reception numbers of the latest
+interruption and resumption even when those rows are filtered out or
+expire. Losing link coverage alone leaves gain and ceiling comparisons
+intact. Closing the opening, losing attribution or disconnecting ends
+the comparison.
+
+If a destination is later identified as a reserved technical player,
+the panel also withdraws link comparisons and resumption views that
+expose it. A subsequent safe view can establish a new baseline without
+implying that a link to the hidden player disappeared. Retained link
+changes keep enough information to correct the resumption number even
+after a later interruption or expiry of the original marker.
 
 The worker publishes the latest
 [owned snapshot](../panel/src/model.rs) and typed diagnostics in one slot.

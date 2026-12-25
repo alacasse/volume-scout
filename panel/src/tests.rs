@@ -314,42 +314,55 @@ fn ceiling_details_retain_precision_on_both_sides_of_unity() {
     }
 }
 
-#[test]
-fn history_retains_stereo_link_steps_between_identical_frames() {
-    use crate::recent::Recent;
-    use volume_scout_native::Change;
-    use volume_scout_observer::{
-        Connections, Coverage, Direction, Endpoint, GraphEvent, GraphId, Link, LinkState, Node,
-        NodeKind, Port,
-    };
+use crate::recent::Recent;
+use volume_scout_native::Change;
+use volume_scout_observer::{
+    Connections, Coverage, Direction, Endpoint, GraphEvent, GraphId, Link, LinkState, Node,
+    NodeKind, Port,
+};
 
+const A: u64 = 10;
+const B: u64 = 20;
+const SPEAKERS: u64 = 30;
+const HEADSET: u64 = 40;
+
+fn id(serial: u64) -> GraphId {
+    GraphId {
+        epoch: Epoch(1),
+        serial: Serial(serial),
+        generation: 1,
+    }
+}
+
+fn stream(serial: u64) -> StreamId {
+    StreamId {
+        epoch: Epoch(1),
+        serial: Serial(serial),
+    }
+}
+
+fn endpoint(node: u64, offset: u64) -> Endpoint {
+    Endpoint {
+        node: id(node),
+        port: id(node + offset),
+    }
+}
+
+fn link(serial: u64, source: u64, target: u64, offset: u64) -> GraphEvent {
+    GraphEvent::Link(Link {
+        id: id(serial),
+        output: endpoint(source, offset),
+        input: endpoint(target, offset),
+    })
+}
+
+fn stereo_history() -> (Catalog, LivePlaybacks, Recent) {
     let epoch = Epoch(1);
     let mut catalog = Catalog::new([]).unwrap();
     let mut live = LivePlaybacks::new(&mut catalog, epoch);
-    let id = |serial| GraphId {
-        epoch,
-        serial: Serial(serial),
-        generation: 1,
-    };
-    let stream = |serial| StreamId {
-        epoch,
-        serial: Serial(serial),
-    };
     // Each node owns the next two serials for its left and right ports.
-    let (a, b, speakers, headset) = (10, 20, 30, 40);
-    let endpoint = |node, offset| Endpoint {
-        node: id(node),
-        port: id(node + offset),
-    };
-    let link = |serial, source, target, offset| {
-        GraphEvent::Link(Link {
-            id: id(serial),
-            output: endpoint(source, offset),
-            input: endpoint(target, offset),
-        })
-    };
     let mut setup = Vec::new();
-    for (source, gain) in [(a, 0.25), (b, 0.75)] {
+    for (source, gain) in [(A, 0.25), (B, 0.75)] {
         let s = stream(source);
         setup.extend([
             Event::Added(s),
@@ -365,10 +378,10 @@ fn history_retains_stereo_link_steps_between_identical_frames() {
         ]);
     }
     for (node, kind, direction) in [
-        (a, NodeKind::Playback, Direction::Output),
-        (b, NodeKind::Playback, Direction::Output),
-        (speakers, NodeKind::Sink, Direction::Input),
-        (headset, NodeKind::Sink, Direction::Input),
+        (A, NodeKind::Playback, Direction::Output),
+        (B, NodeKind::Playback, Direction::Output),
+        (SPEAKERS, NodeKind::Sink, Direction::Input),
+        (HEADSET, NodeKind::Sink, Direction::Input),
     ] {
         setup.push(Event::Graph(GraphEvent::Node(Node {
             id: id(node),
@@ -386,10 +399,10 @@ fn history_retains_stereo_link_steps_between_identical_frames() {
         }
     }
     for graph in [
-        link(51, a, speakers, 1),
-        link(52, a, speakers, 2),
-        link(53, b, speakers, 1),
-        link(54, b, speakers, 2),
+        link(51, A, SPEAKERS, 1),
+        link(52, A, SPEAKERS, 2),
+        link(53, B, SPEAKERS, 1),
+        link(54, B, SPEAKERS, 2),
         GraphEvent::Ready,
     ] {
         setup.push(Event::Graph(graph));
@@ -402,18 +415,70 @@ fn history_retains_stereo_link_steps_between_identical_frames() {
     recent.observe_with_connections(&Change::Ready, &catalog, ready.received, |p| {
         live.connections(p)
     });
+    (catalog, live, recent)
+}
+
+#[test]
+fn closing_before_graph_removal_preserves_only_actual_interruptions() {
+    use crate::recent::Marker;
+    for partial in [false, true] {
+        let (mut catalog, mut live, mut recent) = stereo_history();
+        let opening = live.playback_id(stream(A)).unwrap();
+        let other = live.playback_id(stream(B)).unwrap();
+        let unaffected = live.connections(other);
+        if partial {
+            let gap = Event::Graph(GraphEvent::SourcePartial(id(A)));
+            let fact = live.apply(&mut catalog, Epoch(1), &gap).unwrap();
+            recent.observe_with_connections(&Change::Graph, &catalog, fact.received, |p| {
+                live.connections(p)
+            });
+        }
+        let before = recent.entries();
+        if partial {
+            assert_eq!(before.len(), 1);
+            assert_eq!(before[0].opening, opening);
+            assert_eq!(before[0].marker, Some(Marker::Interrupted));
+        } else {
+            assert!(before.is_empty());
+        }
+        let closed = live
+            .apply(&mut catalog, Epoch(1), &Event::Removed(stream(A)))
+            .unwrap();
+        recent.observe_with_connections(
+            &Change::Removed(Serial(A), opening),
+            &catalog,
+            closed.received,
+            |p| live.connections(p),
+        );
+        assert!(live.connections(opening).is_none());
+        assert_eq!(recent.entries(), before);
+        let removed = Event::Graph(GraphEvent::Removed(id(A)));
+        let fact = live.apply(&mut catalog, Epoch(1), &removed).unwrap();
+        assert_eq!(fact.received, closed.received + 1);
+        recent.observe_with_connections(&Change::Graph, &catalog, fact.received, |p| {
+            live.connections(p)
+        });
+        assert_eq!(recent.entries(), before);
+        assert_eq!(live.connections(other), unaffected);
+    }
+}
+
+#[test]
+fn history_retains_stereo_link_steps_between_identical_frames() {
+    let epoch = Epoch(1);
+    let (mut catalog, mut live, mut recent) = stereo_history();
     let first = Snapshot::from(&catalog).with_connections(|p| live.connections(p));
-    let opening = live.playback_id(stream(a)).unwrap();
-    let other = live.playback_id(stream(b)).unwrap();
+    let opening = live.playback_id(stream(A)).unwrap();
+    let other = live.playback_id(stream(B)).unwrap();
     assert_eq!(first.apps.len(), 1);
     assert_eq!(first.apps[0].open.as_ref().unwrap().len(), 2);
 
     // A briefly has two destinations. Negotiation alone is not a new path.
     let mut receptions = Vec::new();
     for graph in [
-        link(61, a, headset, 1),
+        link(61, A, HEADSET, 1),
         GraphEvent::State(id(61), LinkState::Negotiating),
-        link(62, a, headset, 2),
+        link(62, A, HEADSET, 2),
         GraphEvent::Removed(id(61)),
         GraphEvent::Removed(id(62)),
     ] {
@@ -442,7 +507,7 @@ fn history_retains_stereo_link_steps_between_identical_frames() {
         let mut inputs = Vec::new();
         for destination in &path.destinations {
             for connection in &destination.links {
-                assert_eq!(connection.output.node, id(a));
+                assert_eq!(connection.output.node, id(A));
                 assert_eq!(connection.input.node, destination.node.id);
                 inputs.push(connection.input.id.serial.0);
             }
@@ -474,7 +539,7 @@ fn history_retains_stereo_link_steps_between_identical_frames() {
         .apply(
             &mut catalog,
             epoch,
-            &Event::Graph(GraphEvent::Removed(id(speakers))),
+            &Event::Graph(GraphEvent::Removed(id(SPEAKERS))),
         )
         .unwrap();
     recent.observe_with_connections(&Change::Graph, &catalog, removed.received, |p| {
@@ -500,4 +565,136 @@ fn history_retains_stereo_link_steps_between_identical_frames() {
     recent.withdraw(other, None);
     assert_eq!(recent.entries().len(), 5);
     assert!(recent.entries().iter().all(|e| e.opening == opening));
+}
+
+fn replay_stereo(events: impl IntoIterator<Item = GraphEvent>) -> (Snapshot, Recent) {
+    let (mut catalog, mut live, mut recent) = stereo_history();
+    let first = Snapshot::from(&catalog).with_connections(|p| live.connections(p));
+    let other = live.playback_id(stream(B)).unwrap();
+    for graph in events {
+        let fact = live
+            .apply(&mut catalog, Epoch(1), &Event::Graph(graph))
+            .unwrap();
+        recent.observe_with_connections(&Change::Graph, &catalog, fact.received, |p| {
+            live.connections(p)
+        });
+        assert_eq!(
+            live.connections(other).as_ref(),
+            first.connections.get(&other)
+        );
+    }
+    let last = Snapshot::from(&catalog).with_connections(|p| live.connections(p));
+    assert_eq!(first.apps, last.apps);
+    let opening = live.playback_id(stream(A)).unwrap();
+    assert!(
+        recent.entries().iter().all(|entry| entry.opening == opening
+            && entry.gain.is_none()
+            && entry.ceiling.is_none())
+    );
+    (last, recent)
+}
+
+#[test]
+fn stereo_round_trip_records_split_and_duplicated_channels_between_frames() {
+    let (last, recent) = replay_stereo([
+        GraphEvent::Removed(id(52)),
+        link(61, A, HEADSET, 2), // Split left and right.
+        link(62, A, HEADSET, 1),
+        link(63, A, SPEAKERS, 2), // Duplicate stereo.
+        GraphEvent::Removed(id(51)),
+        GraphEvent::Removed(id(63)), // Headset only.
+        GraphEvent::Removed(id(61)),
+        GraphEvent::Removed(id(62)),
+        link(64, A, SPEAKERS, 1),
+        link(65, A, SPEAKERS, 2),
+    ]);
+    let pairs = |view: &Connections| {
+        assert_eq!(view.coverage, Coverage::Ready);
+        let mut ports = Vec::new();
+        for dest in &view.destinations {
+            assert_eq!(dest.node.kind, NodeKind::Sink);
+            for edge in &dest.links {
+                assert_eq!(edge.input.node, dest.node.id);
+                ports.push((edge.output.id.serial.0, edge.input.id.serial.0));
+            }
+        }
+        ports.sort_unstable();
+        ports
+    };
+    let sl = (11, 31);
+    let sr = (12, 32);
+    let hl = (11, 41);
+    let hr = (12, 42);
+    let steps: &[&[(u64, u64)]] = &[
+        &[sl, sr],
+        &[sl],
+        &[sl, hr],
+        &[sl, hl, hr],
+        &[sl, hl, sr, hr],
+        &[hl, sr, hr],
+        &[hl, hr],
+        &[hl],
+        &[],
+        &[sl],
+        &[sl, sr],
+    ];
+    let entries = recent.entries();
+    assert_eq!(entries.len(), steps.len() - 1);
+    for (i, entry) in entries.iter().rev().enumerate() {
+        let (before, after) = entry.path.as_ref().unwrap();
+        assert_eq!(pairs(before), steps[i]);
+        assert_eq!(pairs(after), steps[i + 1]);
+        if matches!(i, 1 | 3) {
+            assert_eq!(after.destinations.len(), 2);
+        }
+    }
+    assert_eq!(pairs(&last.connections[&entries[0].opening]), steps[0]);
+}
+
+#[test]
+fn history_stops_at_the_direct_intermediate_even_with_a_downstream_sink() {
+    let filter = 70;
+    let (_, recent) = replay_stereo([
+        GraphEvent::Removed(id(51)),
+        GraphEvent::Removed(id(52)),
+        GraphEvent::Node(Node {
+            id: id(filter),
+            kind: NodeKind::Intermediate,
+            stream: None,
+            name: Some("Filter".into()),
+        }),
+        GraphEvent::Port(Port {
+            id: id(71),
+            node: id(filter),
+            direction: Direction::Input,
+            channel: Some("FL".into()),
+        }),
+        GraphEvent::Port(Port {
+            id: id(72),
+            node: id(filter),
+            direction: Direction::Output,
+            channel: Some("FL".into()),
+        }),
+        GraphEvent::Link(Link {
+            id: id(73),
+            output: endpoint(filter, 2),
+            input: endpoint(HEADSET, 1),
+        }),
+        link(74, A, filter, 1),
+        GraphEvent::Removed(id(73)),
+    ]);
+    let entries = recent.entries();
+    assert_eq!(entries.len(), 3);
+    let (before, after) = entries[0].path.as_ref().unwrap();
+    assert!(before.destinations.is_empty());
+    assert_eq!(after.destinations.len(), 1);
+    assert_eq!(after.destinations[0].node.id, id(filter));
+    for (lang, kind, sink) in [
+        (En, "Intermediate", "Logical output"),
+        (Fr, "Intermédiaire", "Sortie logique"),
+    ] {
+        let (_, details) = lang.history_links(before, after);
+        assert!(details.contains(kind));
+        assert!(!details.contains(sink));
+    }
 }

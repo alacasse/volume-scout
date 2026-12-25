@@ -28,8 +28,10 @@ Never access a user's audio session or change settings to run a check.
 
 Keep `tools/check all` independent of PipeWire headers and services.
 Run `tools/check audio-pipewire` and `tools/check native` for backend changes
-and `tools/check panel` for
-the desktop client. Keep the protocol for the
+and `tools/check panel` for the desktop client. Keep `bench::integrated`
+ignored and its hooks under `#[cfg(test)]`. Only the
+[isolated GTK bench](docs/testing.md#integrated-gtk-panel) may run it.
+Keep the protocol for the
 [bench client](native/examples/scout-bench.rs) in the example. The
 [Python driver](bench/run.py) checks its output against independent graph
 and file evidence. Run it only through the [isolated bench](docs/testing.md#isolated-pipewire-bench).
@@ -84,9 +86,13 @@ Discovery alone leaves activity unchanged.
 Prefer the [ordered tracker](docs/architecture.md#ordered-playback-events)
 for event sequences. For direct connections, follow the
 [graph contract](docs/architecture.md#direct-playback-connections).
-Send graph facts through the same ordered tracker. Never use a global
+Send graph facts through the same ordered tracker. Scope a link observation
+failure to a playback node only when the source is established. Check
+coverage for each opening before comparing its links. Never use a global
 port address as a persistent identifier or treat an incomplete graph
-as an empty one. For a single reading, use
+as an empty one.
+
+For a single reading, use
 `PlaybackObservation::new(id, identity.as_ref(), &levels)`. Its
 `properties` contain raw evidence for discovery with
 `PlaybackObservation::APP_ID_SCOPE`. The playback starts unattributed.

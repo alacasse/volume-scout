@@ -67,9 +67,12 @@ def stop(process):
             stream.close()
 
 
-def start(stack, *, direct=False):
+def start(stack, *, direct=False, metadata=False):
     extra = (links.AUDIO_LIBS, links.MODULES) if direct else ("", "")
-    Path("daemon.conf").write_text(DAEMON % extra)
+    config = DAEMON % extra
+    if metadata:
+        config += "context.objects = [ { factory = metadata args = { metadata.name = default } } ]"
+    Path("daemon.conf").write_text(config)
     daemon = subprocess.Popen(["pipewire", "-c", "/tmp/daemon.conf"])
     stack.callback(stop, daemon)
     deadline = time.monotonic() + 5
@@ -167,9 +170,9 @@ def connect(stack, relay, history, requested, *, direct=False):
     return checker(proc, history, requested)
 
 
-def direct_links(stack, case, self_test):
-    history, requested = fixtures()
-    start(stack, direct=True)
+def stereo_players(stack, *, metadata=False):
+    start(stack, direct=True, metadata=metadata)
+    players = {}
     with open("/dev/zero", "rb") as silence:
         for name in ("A", "B"):
             player = subprocess.Popen([
@@ -179,6 +182,13 @@ def direct_links(stack, case, self_test):
                 "-",
             ], stdin=silence)
             stack.callback(stop, player)
+            players[name] = player
+    return players
+
+
+def direct_links(stack, case, self_test):
+    history, requested = fixtures()
+    stereo_players(stack)
     steps = links.move(APP, case)
     initial = next(steps)
     if not self_test:
@@ -399,6 +409,13 @@ if __name__ == "__main__":
     with ExitStack() as stack:
         if sys.argv[7:] == ["--wireplumber"]:
             persistence(stack)
+        elif sys.argv[7:] == ["--panel"]:
+            import panel
+            from run import start_display
+
+            start_display(stack)
+            players = stereo_players(stack, metadata=True)
+            panel.run(stack, APP, TOML, stop, players["A"])
         elif sys.argv[-1] in LINK_CASES:
             direct_links(stack, sys.argv[-1], "--self-test" in sys.argv)
         elif sys.argv[7:] in (["C1"], ["B0"], ["R1"]):
