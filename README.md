@@ -1,12 +1,23 @@
 # Volume Scout
 
+Volume Scout helps you investigate playback volume changes on Linux.
+The standalone GTK 4 panel works today without an AI agent.
+
+**Planned: a diagnostic skill for your own AI agent.** The agent should
+be able to investigate without opening GTK. When you work together, you
+should both be able to inspect the same playback and compare its readings
+before and after a change. The skill and shared observations are not yet
+available.
+
+## Inspect playback in the panel
+
 A playback stream can have both channels at 100% and still have a gain
 of `0.25`. PipeWire's `Props.volume` scales the signal separately from
 channel levels and mute. WirePlumber may also remember a different gain
 for the next opening.
 
-Volume Scout shows each application's open playbacks in a standalone
-GTK 4 panel. Compare gains, mixing ceilings and mute states on each card.
+The panel shows each application's open playbacks. Compare gains,
+mixing ceilings and mute states on each card.
 A ceiling can change while the gain and both channel settings stay at 1.
 Each playback also shows its [direct connections](docs/architecture.md#direct-playback-connections).
 Two playbacks from the same application can use different outputs.
