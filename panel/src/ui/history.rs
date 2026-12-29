@@ -9,8 +9,8 @@ use crate::{
     recent::{Entry, Marker, Settings},
 };
 use gtk4::{
-    Box, Button, DropDown, FlowBox, Label, ListBox, ListBoxRow, Orientation, PolicyType,
-    ScrolledWindow, SearchEntry, SelectionMode, ToggleButton, glib, pango, prelude::*,
+    Box, Button, FlowBox, Label, ListBox, ListBoxRow, Orientation, PolicyType, ScrolledWindow,
+    SearchEntry, SelectionMode, ToggleButton, glib, pango, prelude::*,
 };
 use inspector::{Inspector, Presentation};
 use libadwaita::{
@@ -30,6 +30,7 @@ pub(super) struct History {
     pub(super) root: Box,
     view: Rc<View>,
     loaded: bool,
+    opening_journal: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,7 +81,14 @@ impl Fields {
     }
 }
 
+struct Imported {
+    key: String,
+    gain: String,
+    mute: &'static str,
+}
+
 struct Record {
+    imported: Option<Imported>,
     key: Key,
     fields: Fields,
     app: Option<ApplicationId>,
@@ -372,6 +380,7 @@ impl Record {
         let change = changes.join("\n");
         let summary = summary.as_deref().unwrap_or(&details);
         Self {
+            imported: None,
             key: Key::of(e),
             fields: Fields::of(e),
             app: e.app,
@@ -398,6 +407,11 @@ impl Record {
             mute(lang, e.mute)
         );
         Self {
+            imported: Some(Imported {
+                key,
+                gain: full,
+                mute: mute(lang, e.mute),
+            }),
             key: Key::Import(index),
             fields: Fields::default(),
             app: None,
@@ -421,21 +435,137 @@ fn selection(shown: &[Rc<Record>], selected: Option<Key>, refiltered: bool) -> O
     (!shown.is_empty()).then_some(0)
 }
 
+// A card opens its own journal. Window and import keep their selections,
+// filters and list positions, even while the journal is on screen.
+#[derive(Default)]
+struct Page {
+    selected: Option<Key>,
+    query: String,
+    filter: usize,
+    oldest_first: bool,
+    offset: f64,
+    detail_offset: f64,
+}
+
+// GTK cannot apply a scroll offset before the new content has been laid
+// out. A hidden view can make another round trip through Home without a
+// single frame. Keep its requested position authoritative until then.
+#[derive(Clone, Copy)]
+enum ScrollRequest {
+    Waiting(f64),
+    Ready(f64),
+}
+
+#[derive(Clone, Default)]
+struct ScrollRestore {
+    pending: Rc<Cell<Option<ScrollRequest>>>,
+}
+
+impl ScrollRestore {
+    fn saved(&self, actual: f64) -> f64 {
+        match self.pending.get() {
+            Some(ScrollRequest::Waiting(offset) | ScrollRequest::Ready(offset)) => offset,
+            None => actual,
+        }
+    }
+
+    fn request(&self, offset: f64) -> bool {
+        if offset == 0. && self.pending.get().is_none() {
+            return false;
+        }
+        self.pending
+            .replace(Some(ScrollRequest::Waiting(offset)))
+            .is_none()
+    }
+
+    fn tick(&self) -> Option<f64> {
+        match self.pending.take()? {
+            ScrollRequest::Waiting(offset) => {
+                self.pending.set(Some(ScrollRequest::Ready(offset)));
+                None
+            }
+            ScrollRequest::Ready(offset) => Some(offset),
+        }
+    }
+
+    fn restore(&self, window: &ScrolledWindow, offset: f64) {
+        window.vadjustment().set_value(0.);
+        if !self.request(offset) {
+            return;
+        }
+        let restore = self.clone();
+        window.add_tick_callback(move |window, _| {
+            if !window.is_mapped() {
+                return glib::ControlFlow::Continue;
+            }
+            let Some(offset) = restore.tick() else {
+                return glib::ControlFlow::Continue;
+            };
+            if offset > 0. {
+                window.vadjustment().set_value(offset);
+            }
+            glib::ControlFlow::Break
+        });
+    }
+}
+
+#[derive(Default)]
+struct Routes {
+    window: Page,
+    archive: Page,
+    imported: bool,
+    journal: Option<(ApplicationId, Page)>,
+}
+
+impl Routes {
+    fn page(&mut self) -> &mut Page {
+        if let Some((_, page)) = &mut self.journal {
+            page
+        } else if self.imported {
+            &mut self.archive
+        } else {
+            &mut self.window
+        }
+    }
+
+    fn app(&self) -> Option<ApplicationId> {
+        self.journal.as_ref().map(|(app, _)| *app)
+    }
+
+    fn is_imported(&self) -> bool {
+        self.journal.is_none() && self.imported
+    }
+
+    fn open(&mut self, app: ApplicationId, opening: Option<PlaybackId>) {
+        self.journal = Some((
+            app,
+            Page {
+                query: opening.map_or_else(String::new, |id| format!("#{}", id.0)),
+                ..Default::default()
+            },
+        ));
+    }
+}
+
 #[derive(Default)]
 struct Data {
     recent: Vec<Rc<Record>>,
     imported: Vec<Rc<Record>>,
     failed: bool,
     shown: Vec<Rc<Record>>,
-    selected: [Option<Key>; 2],
+    routes: Routes,
     summary: String,
-    oldest_first: bool,
-    app: Option<ApplicationId>,
 }
 
 struct View {
     lang: Lang,
-    source: DropDown,
+    source: Box,
+    restoring: Cell<bool>,
+    list_restore: ScrollRestore,
+    detail_restore: ScrollRestore,
+    controls: Box,
+    reveal: Button,
+    reset: Button,
     filters: FlowBox,
     buttons: [ToggleButton; 8],
     scope: Label,
@@ -507,70 +637,130 @@ fn matching(
     (counts, shown)
 }
 
-fn journal_row(record: &Record, imported: bool) -> Box {
-    let line = Box::new(Orientation::Horizontal, 10);
-    line.set_margin_start(8);
-    line.set_margin_end(8);
+fn journal_row(record: &Record) -> Box {
+    let line = Box::new(Orientation::Horizontal, 9);
+    line.set_margin_start(9);
+    line.set_margin_end(9);
     line.set_margin_top(8);
     line.set_margin_bottom(8);
-    let fields = record.fields;
-    let symbol = if imported {
-        "document-open-symbolic"
-    } else if fields.path {
-        "network-wired-symbolic"
-    } else if fields.settings.tracking {
-        "dialog-information-symbolic"
-    } else if fields.settings.mute && !fields.gain {
-        "preferences-system-symbolic"
-    } else {
-        "audio-x-generic-symbolic"
-    };
-    let icon = gtk4::Image::from_icon_name(symbol);
-    icon.add_css_class("accent");
-    line.append(&icon);
-    let content = Box::new(Orientation::Vertical, 4);
-    let identity = Box::new(Orientation::Horizontal, 8);
     let [time, id, title, summary] = &record.cells;
-    for (name, value) in [
-        ("history-time", time),
-        ("history-opening", id),
-        ("history-app", title),
-    ] {
-        if imported && name != "history-app" {
-            continue;
-        }
-        let app = name == "history-app";
-        let cell = Label::builder()
-            .label(value)
-            .single_line_mode(true)
-            .hexpand(app)
+    let content = Box::new(Orientation::Vertical, 3);
+    content.set_hexpand(true);
+    let name = Label::builder()
+        .label(title)
+        .xalign(0.)
+        .single_line_mode(true)
+        .ellipsize(pango::EllipsizeMode::End)
+        .hexpand(true)
+        .build();
+    name.set_widget_name("history-app");
+    name.set_tooltip_text(Some(title));
+    if let Some(imported) = &record.imported {
+        name.add_css_class("heading");
+        content.append(&name);
+        let key = Label::builder()
+            .label(&imported.key)
             .xalign(0.)
+            .wrap(true)
+            .wrap_mode(pango::WrapMode::WordChar)
+            .build();
+        key.add_css_class("caption");
+        key.add_css_class("dim-label");
+        content.append(&key);
+        line.append(&content);
+        let gain = Label::builder()
+            .label(summary)
+            .xalign(1.)
+            .single_line_mode(true)
+            .width_chars(8)
+            .max_width_chars(12)
             .ellipsize(pango::EllipsizeMode::End)
             .build();
-        cell.set_widget_name(name);
-        if !app {
-            cell.add_css_class("caption");
-        }
-        if app {
-            cell.set_max_width_chars(16);
-        }
-        if name == "history-time" {
-            cell.add_css_class("numeric");
-        }
-        identity.append(&cell);
+        gain.set_tooltip_text(Some(&imported.gain));
+        gain.add_css_class("heading");
+        line.append(&gain);
+        return line;
     }
+
+    let f = record.fields;
+    let (symbol, tone) = if f.path {
+        ("network-wired-symbolic", "vs-links")
+    } else if f.settings.tracking {
+        ("dialog-information-symbolic", "vs-tracking")
+    } else if (1..=6).filter(|n| f.matches(*n)).count() > 1 {
+        ("view-grid-symbolic", "vs-mixed")
+    } else if f.settings.mute {
+        ("audio-volume-muted-symbolic", "vs-mute")
+    } else if f.ceiling {
+        ("go-top-symbolic", "vs-ceiling")
+    } else if f.settings.map || f.settings.channels {
+        ("audio-speakers-symbolic", "vs-channels")
+    } else {
+        ("audio-volume-high-symbolic", "vs-gain")
+    };
+    let icon = gtk4::Image::from_icon_name(symbol);
+    icon.add_css_class("vs-badge");
+    icon.add_css_class(tone);
+    icon.set_valign(gtk4::Align::Start);
+    line.append(&icon);
+    let identity = Box::new(Orientation::Horizontal, 7);
+    identity.add_css_class("caption");
+    let clock = Label::new(Some(time));
+    clock.set_widget_name("history-time");
+    clock.add_css_class("numeric");
+    let opening = Label::builder()
+        .label(id)
+        .ellipsize(pango::EllipsizeMode::Middle)
+        .build();
+    opening.set_widget_name("history-opening");
+    opening.add_css_class("vs-opening");
+    identity.append(&clock);
+    identity.append(&name);
+    identity.append(&opening);
     content.append(&identity);
     let caption = Label::builder()
-        .label(summary)
         .wrap(true)
         .wrap_mode(pango::WrapMode::WordChar)
         .xalign(0.)
         .build();
     caption.set_widget_name("history-summary");
-    caption.add_css_class("heading");
+    if let Some((main, note)) = summary.split_once('\n').filter(|_| !f.path) {
+        caption.set_markup(&format!(
+            "<b>{}</b>\n<small>{}</small>",
+            glib::markup_escape_text(main),
+            glib::markup_escape_text(note)
+        ));
+    } else {
+        caption.set_text(summary);
+        caption.add_css_class("heading");
+    }
     content.append(&caption);
     line.append(&content);
     line
+}
+
+fn style(root: &Box) {
+    root.add_css_class("vs-history");
+    let css = gtk4::CssProvider::new();
+    css.load_from_data(r#"
+        .vs-history .vs-filters button { padding: 5px 9px; border-radius: 18px; min-height: 21px; }
+        .vs-history .vs-filters button:checked { background: @accent_bg_color; color: @accent_fg_color; }
+        .vs-history .vs-filters flowboxchild { padding: 2px; }
+        .vs-history .vs-badge { padding: 7px; border-radius: 10px; }
+        .vs-history .vs-opening { padding: 1px 5px; border-radius: 5px; font-weight: 600; }
+        .vs-history .vs-opening, .vs-history .vs-gain, .vs-history .vs-links { background-color: alpha(@accent_bg_color, 0.14); }
+        .vs-history .vs-channels, .vs-history .vs-mixed { background-color: alpha(#8184dc, 0.17); }
+        .vs-history .vs-tracking, .vs-history .vs-mute { background-color: alpha(#e69a37, 0.16); }
+        .vs-history .vs-ceiling { background-color: alpha(currentColor, 0.06); }
+        .vs-history .vs-block { border-radius: 10px; padding: 8px 10px; }
+        .vs-history .vs-journal row:selected { background-color: alpha(@accent_bg_color, 0.15); color: @window_fg_color; box-shadow: inset 3px 0 @accent_bg_color; }
+        .vs-history .vs-journal row:selected:focus-visible { outline: 2px solid @accent_bg_color; outline-offset: -2px; }
+    "#);
+    gtk4::style_context_add_provider_for_display(
+        &root.display(),
+        &css,
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
 }
 
 fn navigation(icon: &str, text: &str) -> Button {
@@ -586,17 +776,25 @@ impl History {
         root.set_margin_bottom(10);
         root.set_margin_start(12);
         root.set_margin_end(12);
-        let controls = Box::new(Orientation::Horizontal, 8);
-        let source = DropDown::from_strings(&[
-            lang.tr("This window", "Cette fenêtre"),
-            lang.tr("Imported", "Importé"),
-        ]);
-        source.set_tooltip_text(Some(lang.tr("History source", "Source de l’historique")));
+        style(&root);
+        let top = Box::new(Orientation::Horizontal, 8);
+        let source = Box::new(Orientation::Horizontal, 0);
+        source.add_css_class("linked");
+        let window = ToggleButton::with_label(lang.tr("Window", "Fenêtre"));
+        window.set_widget_name("history-window");
+        let archive = ToggleButton::with_label(lang.tr("Imported", "Importé"));
+        archive.set_group(Some(&window));
+        archive.set_widget_name("history-import");
+        window.set_active(true);
+        source.append(&window);
+        source.append(&archive);
+        let controls = Box::new(Orientation::Vertical, 3);
         let filters = FlowBox::builder()
             .selection_mode(SelectionMode::None)
             .min_children_per_line(1)
             .max_children_per_line(8)
             .build();
+        filters.add_css_class("vs-filters");
         let buttons = FILTERS.map(|name| {
             let button = ToggleButton::new();
             button.set_widget_name(&format!("history-filter-{name}"));
@@ -612,41 +810,58 @@ impl History {
         }
         buttons[0].set_active(true);
         let search = SearchEntry::builder().hexpand(true).build();
+        search.set_widget_name("history-search");
         let scope = Label::builder()
             .xalign(0.)
             .single_line_mode(true)
+            .hexpand(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .max_width_chars(26)
-            .visible(false)
             .build();
-        scope.add_css_class("heading");
-        controls.append(&scope);
-        controls.append(&source);
+        scope.add_css_class("title-3");
+        top.append(&scope);
+        top.append(&source);
+        root.append(&top);
         controls.append(&search);
+        controls.append(&filters);
         root.append(&controls);
-        root.append(&filters);
 
         let info = Box::new(Orientation::Horizontal, 6);
         let summary = Label::builder().xalign(0.).wrap(true).hexpand(true).build();
         summary.add_css_class("caption");
         summary.add_css_class("dim-label");
         let order = Button::new();
+        order.set_widget_name("history-sort");
         order.add_css_class("flat");
         order.add_css_class("caption");
         info.append(&summary);
         info.append(&order);
-        root.append(&info);
+        info.set_margin_start(10);
+        info.set_margin_end(6);
+        info.set_margin_top(5);
+        info.set_margin_bottom(5);
 
         let table = Box::new(Orientation::Vertical, 0);
         table.add_css_class("card");
+        table.append(&info);
+        table.append(&gtk4::Separator::new(Orientation::Horizontal));
         let list = ListBox::builder()
             .selection_mode(SelectionMode::Browse)
             .show_separators(true)
             .build();
         list.set_widget_name("history-list");
+        list.add_css_class("vs-journal");
         let empty = Label::builder().wrap(true).build();
         empty.add_css_class("dim-label");
-        list.set_placeholder(Some(&empty));
+        let placeholder = Box::new(Orientation::Vertical, 10);
+        placeholder.set_valign(gtk4::Align::Center);
+        placeholder.set_margin_start(10);
+        placeholder.set_margin_end(10);
+        let reset = Button::new();
+        reset.set_halign(gtk4::Align::Center);
+        reset.set_widget_name("history-reset");
+        placeholder.append(&empty);
+        placeholder.append(&reset);
+        list.set_placeholder(Some(&placeholder));
         let scroll = ScrolledWindow::builder()
             .vexpand(true)
             .hscrollbar_policy(PolicyType::Never)
@@ -666,6 +881,7 @@ impl History {
         dock.set_margin_start(8);
         dock.set_margin_end(8);
         let reveal = Button::with_label(lang.tr("List", "Liste"));
+        reveal.set_widget_name("history-show-list");
         reveal.add_css_class("flat");
         reveal.set_hexpand(true);
         reveal.set_halign(gtk4::Align::Start);
@@ -674,11 +890,13 @@ impl History {
             lang.tr("Previous row", "Ligne précédente"),
         );
         let next = navigation("go-down-symbolic", lang.tr("Next row", "Ligne suivante"));
-        let position = Label::new(None);
+        let position = Label::builder()
+            .ellipsize(pango::EllipsizeMode::Middle)
+            .build();
         position.add_css_class("caption");
         dock.append(&reveal);
-        dock.append(&prev);
         dock.append(&position);
+        dock.append(&prev);
         dock.append(&next);
         inspector.append(&dock);
         inspector.append(&gtk4::Separator::new(Orientation::Horizontal));
@@ -724,6 +942,12 @@ impl History {
         root.append(&adaptive);
 
         let view = Rc::new(View {
+            restoring: Cell::new(false),
+            list_restore: ScrollRestore::default(),
+            detail_restore: ScrollRestore::default(),
+            controls,
+            reset,
+            reveal,
             lang,
             source,
             buttons,
@@ -746,20 +970,49 @@ impl History {
             data: RefCell::default(),
         });
         let weak = Rc::downgrade(&view);
-        view.source.connect_selected_notify(move |_| {
+        archive.connect_toggled(move |button| {
             if let Some(view) = weak.upgrade() {
+                view.save_offset();
+                view.data.borrow_mut().routes.imported = button.is_active();
                 view.switch();
             }
         });
-        for button in &view.buttons {
+        for (index, button) in view.buttons.iter().enumerate() {
             let weak = Rc::downgrade(&view);
             button.connect_toggled(move |button| {
                 if button.is_active()
                     && let Some(view) = weak.upgrade()
+                    && !view.restoring.get()
                 {
+                    view.data.borrow_mut().routes.page().filter = index;
                     view.render(true);
                 }
             });
+        }
+        let weak = Rc::downgrade(&view);
+        view.reset.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                {
+                    let mut data = view.data.borrow_mut();
+                    let page = data.routes.page();
+                    page.query.clear();
+                    page.filter = 0;
+                    page.offset = 0.;
+                    page.detail_offset = 0.;
+                    page.selected = None;
+                }
+                view.switch();
+                view.search.grab_focus();
+            }
+        });
+        for property in ["collapsed", "show-content"] {
+            let weak = Rc::downgrade(&view);
+            view.split
+                .connect_notify_local(Some(property), move |_, _| {
+                    if let Some(view) = weak.upgrade() {
+                        view.layout();
+                    }
+                });
         }
         // On a collapsed split view the list may still be unmapped when
         // Back is pressed. Restore keyboard focus after the transition.
@@ -780,16 +1033,22 @@ impl History {
             }
         });
         let weak = Rc::downgrade(&view);
-        view.search.connect_search_changed(move |_| {
-            if let Some(view) = weak.upgrade() {
+        view.search.connect_changed(move |search| {
+            if let Some(view) = weak.upgrade()
+                && !view.restoring.get()
+            {
+                view.data.borrow_mut().routes.page().query = search.text().into();
                 view.render(true);
             }
         });
         let weak = Rc::downgrade(&view);
         view.order.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
-                let oldest = view.data.borrow().oldest_first;
-                view.data.borrow_mut().oldest_first = !oldest;
+                {
+                    let mut data = view.data.borrow_mut();
+                    let page = data.routes.page();
+                    page.oldest_first = !page.oldest_first;
+                }
                 view.render(true);
             }
         });
@@ -799,7 +1058,7 @@ impl History {
                 view.inspect(row);
             }
         });
-        for (button, offset) in [(&view.prev, -1), (&reveal, 0), (&view.next, 1)] {
+        for (button, offset) in [(&view.prev, -1), (&view.reveal, 0), (&view.next, 1)] {
             let weak = Rc::downgrade(&view);
             button.connect_clicked(move |_| {
                 if let Some(view) = weak.upgrade()
@@ -822,44 +1081,59 @@ impl History {
                 }
             });
         }
+        let keys = gtk4::EventControllerKey::new();
+        let weak = Rc::downgrade(&view);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if let Some(view) = weak.upgrade() {
+                if key == gtk4::gdk::Key::Escape
+                    && view.split.is_collapsed()
+                    && view.split.shows_content()
+                {
+                    view.reveal.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                if key.to_lower() == gtk4::gdk::Key::f
+                    && mods & gtk4::accelerator_get_default_mod_mask()
+                        == gtk4::gdk::ModifierType::CONTROL_MASK
+                {
+                    view.split.set_show_content(false);
+                    view.search.grab_focus();
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        root.add_controller(keys);
         view.switch();
         Self {
             root,
             view,
             loaded: false,
+            opening_journal: false,
         }
     }
 
-    pub(super) fn show_app(&self, id: ApplicationId, label: &str) {
+    pub(super) fn show_app(&mut self, id: ApplicationId, label: &str, opening: Option<PlaybackId>) {
         let view = &self.view;
-        {
-            let mut data = view.data.borrow_mut();
-            if data.app != Some(id) {
-                data.selected[0] = None;
-            }
-            data.app = Some(id);
-        }
-        let scope = label.replace('\0', "�");
+        view.save_offset();
+        view.data.borrow_mut().routes.open(id, opening);
+        let scope = format!(
+            "{} {}",
+            view.lang.tr("Journal ·", "Journal de"),
+            label.replace('\0', "�")
+        );
         view.scope.set_text(&scope);
         view.scope.set_tooltip_text(Some(&scope));
-        view.scope.set_visible(true);
-        view.source.set_visible(false);
-        view.source.set_selected(0);
-        view.buttons[0].set_active(true);
-        view.split.set_show_content(false);
-        view.search.set_text("");
-        view.render(true);
+        // Navigation and update occur on the same panel tick. Select from
+        // that update, never from a snapshot cached while Home was visible.
+        self.opening_journal = true;
     }
 
-    pub(super) fn clear_app(&self) {
+    pub(super) fn clear_app(&mut self) {
+        self.opening_journal = false;
         let view = &self.view;
-        if view.data.borrow_mut().app.take().is_some() {
-            view.scope.set_visible(false);
-            view.source.set_visible(true);
-            view.buttons[0].set_active(true);
-            view.split.set_show_content(false);
-            view.search.set_text("");
-            view.render(true);
+        if view.data.borrow_mut().routes.journal.take().is_some() {
+            view.switch();
         }
     }
 
@@ -878,11 +1152,12 @@ impl History {
                 .collect();
             data.failed = update.history_failed;
             self.loaded = true;
-        } else if data
-            .recent
-            .iter()
-            .map(|r| (r.key, r.fields))
-            .eq(update.recent.iter().map(|e| (Key::of(e), Fields::of(e))))
+        } else if !self.opening_journal
+            && data
+                .recent
+                .iter()
+                .map(|r| (r.key, r.fields))
+                .eq(update.recent.iter().map(|e| (Key::of(e), Fields::of(e))))
         {
             return;
         }
@@ -898,14 +1173,62 @@ impl History {
             })
             .collect();
         drop(data);
-        self.view.render(false);
+        if std::mem::take(&mut self.opening_journal) {
+            self.view.switch();
+            if self.view.list.selected_row().is_some() {
+                self.view.split.set_show_content(true);
+            }
+        } else {
+            self.view.render(false);
+        }
     }
 }
 
 impl View {
+    fn save_offset(&self) {
+        let mut data = self.data.borrow_mut();
+        let page = data.routes.page();
+        page.offset = self.list_restore.saved(self.scroll.vadjustment().value());
+        page.detail_offset = self
+            .detail_restore
+            .saved(self.reading.vadjustment().value());
+    }
+
+    fn layout(&self) {
+        let narrow = self.split.is_collapsed();
+        self.controls
+            .set_visible(!(narrow && self.split.shows_content()));
+        self.reveal
+            .set_label(if narrow && self.filters.get_visible() {
+                self.lang.tr("List & filters", "Liste et filtres")
+            } else {
+                self.lang.tr("List", "Liste")
+            });
+    }
+
     fn switch(&self) {
         let lang = self.lang;
-        let imported = self.source.selected() == 1;
+        let (global, imported, query, filter) = {
+            let mut data = self.data.borrow_mut();
+            let global = data.routes.app().is_none();
+            let imported = data.routes.is_imported();
+            let page = data.routes.page();
+            (global, imported, page.query.clone(), page.filter)
+        };
+        self.restoring.set(true);
+        self.source.set_visible(global);
+        if global {
+            self.scope.set_text(lang.tr("History", "Historique"));
+            self.scope.set_tooltip_text(None);
+        }
+        self.search.set_tooltip_text(Some(if imported {
+            lang.tr("Search titles or keys", "Rechercher un titre ou une clé")
+        } else {
+            lang.tr(
+                "Search by time, text or exact playback number (#11)",
+                "Heure, texte ou numéro de flux exact (#11)",
+            )
+        }));
         self.search.set_placeholder_text(Some(if imported {
             lang.tr("Search titles or keys", "Rechercher un titre ou une clé")
         } else {
@@ -914,43 +1237,54 @@ impl View {
         self.order.set_visible(!imported);
         self.filters.set_visible(!imported);
         self.split.set_show_content(false);
-        self.search.set_text("");
+        self.search.set_text(&query);
+        self.buttons[filter].set_active(true);
+        self.layout();
         self.render(true);
+        self.restoring.set(false);
     }
 
     fn render(&self, reset: bool) {
         let lang = self.lang;
-        let source = self.source.selected() as usize;
-        let imported = source == 1;
-        let query = self.search.text();
         let mut data = self.data.borrow_mut();
+        let imported = data.routes.is_imported();
+        let app = data.routes.app();
+        let page = data.routes.page();
+        let selected = page.selected;
+        let filter = page.filter;
+        let query = page.query.clone();
+        let oldest_first = page.oldest_first;
+        let restoring = self.restoring.get();
+        let (offset, detail_offset) = (page.offset, page.detail_offset);
         let records = if imported {
             &data.imported
         } else {
             &data.recent
         };
-        let total = records.iter().filter(|r| r.in_scope(data.app)).count();
-        let filter = if imported {
-            0
-        } else {
-            self.buttons.iter().position(|b| b.is_active()).unwrap_or(0) as u32
-        };
-        let (counts, mut shown) = matching(records, data.app, &query, filter);
-        for ((button, name), count) in self.buttons.iter().zip(filter_names(lang)).zip(counts) {
+        let total = records.iter().filter(|r| r.in_scope(app)).count();
+        let (counts, mut shown) = matching(records, app, &query, filter as u32);
+        for (i, ((button, name), count)) in self
+            .buttons
+            .iter()
+            .zip(filter_names(lang))
+            .zip(counts)
+            .enumerate()
+        {
             button.set_label(&format!("{name}  {count}"));
+            button.set_sensitive(i == 0 || count > 0 || i == filter);
         }
-        if !imported && data.oldest_first {
+        if !imported && oldest_first {
             shown.reverse();
         }
-        self.order.set_label(if data.oldest_first {
+        self.order.set_label(if oldest_first {
             lang.tr("Oldest first ↑", "Plus anciens ↑")
         } else {
             lang.tr("Newest first ↓", "Plus récents ↓")
         });
         let coverage = if imported {
             lang.tr(
-                "Imported at startup · No confirmed owner",
-                "Importé au démarrage · Attribution inconnue",
+                "Imported at startup · File order",
+                "Importé au démarrage · Ordre du fichier",
             )
         } else {
             lang.tr(
@@ -963,11 +1297,10 @@ impl View {
         } else {
             format!("{} / {total}", shown.len())
         };
-        let selected = data.selected[source];
         let index = selection(
             &shown,
             selected,
-            reset && records.iter().any(|r| Some(r.key) == selected),
+            reset && !self.restoring.get() && records.iter().any(|r| Some(r.key) == selected),
         );
         let notice = if selected.is_some() && index.is_none() && !shown.is_empty() {
             lang.tr(
@@ -986,7 +1319,7 @@ impl View {
             )
         } else if total > 0 {
             lang.tr("No matches", "Aucun résultat")
-        } else if data.app.is_some() {
+        } else if app.is_some() {
             lang.tr(
                 "No recent changes for this application",
                 "Aucune variation récente pour cette application",
@@ -999,6 +1332,12 @@ impl View {
         } else {
             lang.tr("No changes observed yet", "Aucune variation observée")
         });
+        self.reset.set_label(if imported {
+            lang.tr("Show all entries", "Afficher toutes les entrées")
+        } else {
+            lang.tr("Show all changes", "Afficher tous les changements")
+        });
+        self.reset.set_visible(total > 0 && shown.is_empty());
         data.summary = summary;
         let old = std::mem::take(&mut data.shown);
         drop(data);
@@ -1007,7 +1346,7 @@ impl View {
         // Leave focus on a stable control when the inspected fact expires.
         if index.is_none() {
             if self.list.focus_child().is_some() || self.inspector.focus_child().is_some() {
-                self.order.grab_focus();
+                self.search.grab_focus();
             }
             self.display.clear();
             self.split.set_show_content(false);
@@ -1027,7 +1366,7 @@ impl View {
         }
         for (i, record) in shown.iter().enumerate() {
             if !retained.contains(&record.key) {
-                let row = journal_row(record, imported);
+                let row = journal_row(record);
                 self.list.insert(&row, i as i32);
             }
         }
@@ -1038,8 +1377,13 @@ impl View {
         } else {
             self.list.unselect_all();
         }
-        if reset {
-            self.scroll.vadjustment().set_value(0.);
+        if restoring {
+            self.list_restore.restore(&self.scroll, offset);
+            if index.is_some() {
+                self.detail_restore.restore(&self.reading, detail_offset);
+            }
+        } else if reset {
+            self.list_restore.restore(&self.scroll, 0.);
             // Reordering can put the selected event at the other end of
             // the list. Its new allocation is available after layout.
             if let Some(row) = self.list.selected_row() {
@@ -1064,14 +1408,14 @@ impl View {
         let Some(record) = data.shown.get(index).cloned() else {
             return;
         };
-        data.selected[self.source.selected() as usize] = Some(record.key);
+        data.routes.page().selected = Some(record.key);
         let len = data.shown.len();
         let summary = data.summary.clone();
         drop(data);
         self.inspector.set_visible(true);
         self.summary.set_text(&summary);
         if self.display.show(self.lang, &record) {
-            self.reading.vadjustment().set_value(0.);
+            self.detail_restore.restore(&self.reading, 0.);
         }
         let count = format!("{} / {}", index + 1, len);
         let time = &record.cells[0];
@@ -1379,6 +1723,58 @@ mod tests {
     }
 
     #[test]
+    fn mixed_event_retains_comparison_evidence_under_each_filter() {
+        let first = Levels {
+            gain: Some(1.),
+            ceiling: Some(10.),
+            mute: Some(false),
+            channels: Some(vec![0., 0.5]),
+            map: Some(vec!["FL".into(), "FR".into()]),
+            ..Default::default()
+        };
+        let second = Levels {
+            gain: Some(0.),
+            ceiling: Some(0.),
+            mute: Some(true),
+            channels: Some(vec![0.5, 0.]),
+            map: Some(vec!["FR".into(), "FL".into()]),
+            ..Default::default()
+        };
+        let last = Levels {
+            gain: Some(1.),
+            ..second.clone()
+        };
+        let events = settings_rows(&[first, second.clone(), second, last]);
+        let rows = events
+            .iter()
+            .map(|entry| Rc::new(Record::live(En, entry)))
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 2);
+        for filter in [1, 2, 4, 5, 6] {
+            let (_, shown) = matching(&rows, None, "#3", filter);
+            assert!(Rc::ptr_eq(&shown[0], &rows[0]));
+            assert!(shown[0].presentation.as_ref().unwrap().identical.is_empty());
+            assert!(shown[0].cells[3].contains("Order reversed, same levels"));
+            assert!(
+                shown[0]
+                    .details
+                    .contains("Channels  0.5× · 0×\nPositions  FR · FL")
+            );
+        }
+        let gain = rows[1].presentation.as_ref().unwrap();
+        assert_eq!(
+            gain.identical,
+            [
+                "Ceiling 0×",
+                "Muted",
+                "Channels  0.5× · 0×",
+                "Positions  FR · FL"
+            ]
+        );
+        assert!(rows[1].details.contains("Before 43 · After 44"));
+    }
+
+    #[test]
     fn inspector_distinguishes_tiny_changes_and_never_infers_mute_or_cause() {
         let rows = settings_rows(&[0.25001, 0.25002, 0.].map(|gain| Levels {
             gain: Some(gain),
@@ -1406,6 +1802,11 @@ mod tests {
         let row = Record::imported(En, 0, &entry);
         assert!(row.details.contains("Historical gain   0.35×  ·  Muted"));
         assert!(row.details.contains("application.name:A&B"));
+        let facts = row.imported.as_ref().unwrap();
+        assert_eq!(facts.key, "application.name:A&B");
+        assert_eq!(facts.gain, "0.35×");
+        assert_eq!(facts.mute, "Muted");
+        assert!(row.cells[0].is_empty() && row.cells[1].is_empty());
         assert!(row.search.contains("application.name:a&b"));
         assert!(!row.details.contains("Playback"));
         assert!(row.key != Key::Change(0, PlaybackId(1)));
@@ -1496,6 +1897,59 @@ mod tests {
             assert_eq!(selection(&shown, Some(selected.key), false), Some(1));
             assert_eq!(matching(&shown, None, alias, 0).1.len(), 1);
         }
+    }
+
+    #[test]
+    fn journal_scope_restores_window_and_import_independently() {
+        let e = settings_rows(&[1., 0.].map(|gain| Levels {
+            gain: Some(gain),
+            ..Default::default()
+        }))
+        .pop()
+        .unwrap();
+        let id = e.app.unwrap();
+        let mut routes = Routes::default();
+        routes.page().query = "Zen".into();
+        routes.page().filter = 1;
+        routes.page().selected = Some(Key::of(&e));
+        routes.page().oldest_first = true;
+        routes.page().offset = 180.;
+        routes.imported = true;
+        assert!(routes.page().query.is_empty());
+        routes.page().query = "Song".into();
+        routes.page().selected = Some(Key::Import(6));
+        routes.open(id, Some(PlaybackId(11)));
+        assert!(!routes.is_imported() && routes.app() == Some(id));
+        assert_eq!(routes.page().query, "#11");
+        assert_eq!(routes.page().filter, 0);
+        assert!(routes.page().selected.is_none());
+        routes.open(id, None);
+        assert!(routes.page().query.is_empty());
+        routes.journal = None;
+        assert!(routes.is_imported() && routes.app().is_none());
+        assert_eq!(routes.page().query, "Song");
+        assert!(routes.page().selected == Some(Key::Import(6)));
+        routes.imported = false;
+        assert_eq!(routes.page().query, "Zen");
+        assert!(routes.page().selected == Some(Key::of(&e)));
+        assert!(routes.page().oldest_first);
+        assert_eq!(routes.page().offset, 180.);
+        assert_eq!(routes.page().filter, 1);
+
+        // Back to Home hides the global page before the next frame.
+        // Another journal can open before GTK restores either adjustment.
+        let restore = ScrollRestore::default();
+        assert!(restore.request(routes.page().offset));
+        routes.page().offset = restore.saved(0.);
+        routes.open(id, Some(PlaybackId(12)));
+        assert!(!restore.request(routes.page().offset));
+        assert_eq!(restore.tick(), None);
+        routes.journal = None;
+        assert!(!restore.request(routes.page().offset));
+        assert_eq!(restore.tick(), None);
+        assert_eq!(restore.saved(0.), 180.);
+        assert_eq!(restore.tick(), Some(180.));
+        assert_eq!(restore.saved(240.), 240.);
     }
 
     #[test]

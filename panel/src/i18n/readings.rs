@@ -1,6 +1,6 @@
 use super::Lang;
 use crate::model::{App, Snapshot};
-use volume_scout_core::{Inheritance, Playback, ProfileStatus, SavedProfile};
+use volume_scout_core::{Playback, ProfileStatus, SavedProfile};
 use volume_scout_observer::{Connections, Coverage, Destination, LinkState, NodeKind};
 
 impl Lang {
@@ -285,42 +285,8 @@ impl Lang {
                     lines.push(self.channels(profile.channels.as_deref()));
                 }
             }
-            if member.identity.inheritance == Inheritance::Exclude {
-                lines.push(
-                    self.tr("Excluded from protection", "Exclue de la protection")
-                        .into(),
-                );
-            } else if let Some(gain) = app.protection.requested_gain(member.identity.inheritance) {
-                lines.push(format!(
-                    "{} {}× · {}",
-                    self.tr("Requested gain", "Gain souhaité"),
-                    self.level(Some(gain)),
-                    self.not_applied()
-                ));
-            }
             blocks.push(lines.join("\n"));
         }
-        let mut prefs = vec![if app.protection.enabled {
-            format!(
-                "{} · {}",
-                self.tr("Protection requested", "Protection demandée"),
-                self.suspension(snapshot.suspended)
-            )
-        } else {
-            self.tr("Protection not requested", "Protection non demandée")
-                .to_owned()
-        }];
-        if !app.protection.enabled
-            && let Some(gain) = app.protection.custom_gain
-        {
-            prefs.push(format!(
-                "{} {}× · {}",
-                self.tr("Custom gain", "Gain personnalisé"),
-                self.level(Some(gain)),
-                self.not_applied()
-            ));
-        }
-        blocks.push(prefs.join("\n"));
         blocks.join("\n\n")
     }
 }

@@ -1,424 +1,945 @@
-//! One current snapshot, never a comparison with a previous reception.
-use super::{destination_difference, show, wrapping};
+//! The same playback widgets, disclosures and navigation serve both views.
+use super::{
+    Columns, Reading,
+    measurements::{self, FIELDS, Measurement, Options},
+    show, wrapping,
+};
 use crate::{
     i18n::Lang,
-    model::{Snapshot, stereo, stereo_reversed},
+    model::{App, Snapshot},
 };
-use gtk4::{self as gtk, Label, prelude::*};
-use std::collections::BTreeMap;
+use gtk4::{
+    self as gtk, Button, Label,
+    Orientation::{Horizontal, Vertical},
+    ToggleButton,
+    accessible::Property,
+    prelude::*,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 use volume_scout_core::{Playback, PlaybackId};
-use volume_scout_observer::{Coverage, LinkState};
 
-fn positions(lang: Lang, map: Option<&[String]>) -> String {
-    let Some(map) = map.filter(|m| !m.is_empty()) else {
-        return lang.tr("Unknown", "Inconnues").to_owned();
-    };
-    map.iter()
-        .map(|s| {
-            if s.trim().is_empty() {
-                "?".to_owned()
-            } else {
-                s.replace(char::is_control, " ")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
+const NAMES: [&str; FIELDS] = [
+    "gain",
+    "ceiling",
+    "mute",
+    "left",
+    "right",
+    "levels",
+    "positions",
+    "destination",
+];
+const WIDTHS: [i32; FIELDS] = [53, 65, 79, 56, 56, 78, 98, 134];
+const ID_WIDTH: i32 = 112;
 
-fn by_side(lang: Lang, values: [f64; 2], space: &str) -> String {
-    format!(
-        "{}{space}{} · {}{space}{}",
-        lang.tr("Left", "Gauche"),
-        lang.exact_level(values[0]),
-        lang.tr("Right", "Droite"),
-        lang.exact_level(values[1])
-    )
-}
-
-pub(super) fn channel_detail(lang: Lang, p: &Playback, map: Option<&[String]>) -> String {
-    let line = format!("Positions · {}", positions(lang, map));
-    match stereo(p.channels.as_deref(), map).map(|(pair, _)| pair) {
-        Some(pair) => format!("{}\n{line}", by_side(lang, pair, " ")),
-        None => line,
+pub(super) fn move_to(widget: &impl IsA<gtk::Widget>, parent: &gtk::Box) {
+    if let Some(old) = widget.parent() {
+        old.downcast::<gtk::Box>().unwrap().remove(widget);
     }
-}
-
-#[derive(Debug)]
-struct Column {
-    ids: Vec<PlaybackId>,
-    cells: [String; 7],
-    known: [bool; 7],
-}
-
-fn columns(lang: Lang, open: &[Playback], data: &Snapshot) -> Vec<Column> {
-    let mut result: Vec<Column> = Vec::new();
-    let mut groups = BTreeMap::new();
-    // Give namesakes different local numbers without showing backend IDs.
-    let mut dest_ids = BTreeMap::new();
-    let mut names = BTreeMap::new();
-    let display_name = |name: &Option<String>| {
-        name.as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unwrap_or(lang.tr("Unnamed", "Sans nom"))
-            .replace(char::is_control, " ")
-    };
-    for p in open {
-        if let Some(view) = data.connections.get(&p.id) {
-            for dest in &view.destinations {
-                let next = dest_ids.len() + 1;
-                if let std::collections::btree_map::Entry::Vacant(slot) =
-                    dest_ids.entry(dest.node.id)
-                {
-                    slot.insert(next);
-                    *names.entry(display_name(&dest.node.name)).or_insert(0) += 1;
-                }
-            }
-        }
-    }
-    for p in open {
-        let map = data.positions.get(&p.id).map(Vec::as_slice);
-        let pair = stereo(p.channels.as_deref(), map);
-        let channels = p.channels.as_deref().filter(|v| !v.is_empty()).map_or_else(
-            || lang.tr("Unknown", "Inconnus").to_owned(),
-            |v| {
-                v.iter()
-                    .map(|&x| lang.exact_level(x))
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            },
-        );
-        let view = data.connections.get(&p.id);
-        let mut path = lang.connections(view);
-        if let Some(view) = view
-            && view.coverage != Coverage::Lost
-            && view.destinations.iter().any(|d| {
-                names
-                    .get(&display_name(&d.node.name))
-                    .is_some_and(|n| *n > 1)
-            })
-        {
-            let numbers = view
-                .destinations
-                .iter()
-                .map(|d| dest_ids[&d.node.id].to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            path.push_str(&format!(" [{numbers}]"));
-        }
-        let cells = [
-            lang.exact_factor(p.gain),
-            lang.exact_factor(p.ceiling),
-            match p.mute {
-                Some(true) => lang.tr("On", "Activée"),
-                Some(false) => lang.tr("Off", "Désactivée"),
-                None => lang.tr("Unknown", "Inconnue"),
-            }
-            .to_owned(),
-            pair.map_or_else(
-                || lang.tr("Unavailable", "Indisponible").to_owned(),
-                |(v, _)| by_side(lang, v, lang.tr(" ", "\u{a0}")),
-            ),
-            channels,
-            match map.and_then(stereo_reversed) {
-                Some(true) => lang.tr("Right · Left", "Droite · Gauche").into(),
-                Some(false) => lang.tr("Left · Right", "Gauche · Droite").into(),
-                None => positions(lang, map),
-            },
-            path,
-        ];
-        // Only collapse complete, exact readings. A shared gap, partial
-        // graph or ambiguous map never establishes agreement.
-        if p.gain.is_some()
-            && p.ceiling.is_some()
-            && p.mute.is_some()
-            && pair.is_some()
-            && let Some(view) = view.filter(|v| v.coverage == Coverage::Ready)
-            && view.destinations.iter().all(|d| {
-                !d.links.is_empty() && d.links.iter().all(|l| l.state == LinkState::Active)
-            })
-        {
-            let nodes = view
-                .destinations
-                .iter()
-                .map(|d| d.node.id)
-                .collect::<Vec<_>>();
-            let index = *groups.entry((cells.clone(), nodes)).or_insert(result.len());
-            if let Some(group) = result.get_mut(index) {
-                group.ids.push(p.id);
-                continue;
-            }
-        }
-        result.push(Column {
-            ids: vec![p.id],
-            cells,
-            known: [
-                p.gain.is_some(),
-                p.ceiling.is_some(),
-                p.mute.is_some(),
-                pair.is_some(),
-                p.channels.as_ref().is_some_and(|v| !v.is_empty()),
-                map.is_some_and(|m| !m.is_empty()),
-                view.is_some_and(|v| v.coverage == Coverage::Ready),
-            ],
-        });
-    }
-    result
-}
-
-fn highlighted(groups: &[Column], open: &[Playback], data: &Snapshot) -> [bool; 7] {
-    std::array::from_fn(|i| {
-        // Link states are useful context, but cannot identify a destination.
-        if i == 6 {
-            return destination_difference(open, data).is_some();
-        }
-        let mut values = groups.iter().filter(|c| c.known[i]).map(|c| &c.cells[i]);
-        values
-            .next()
-            .is_some_and(|first| values.any(|v| v != first))
-    })
+    parent.append(widget);
 }
 
 pub(super) struct Comparison {
-    pub root: gtk::Grid,
-    rows: Vec<[Label; 3]>,
+    wide: Cell<bool>,
+    header: gtk::Box,
+    contents: gtk::Box,
+    parent: gtk::Box,
+    options: gtk::Box,
+    sort_line: gtk::Box,
+    headings: gtk::Box,
+    sort_labels: Vec<Label>,
+    note: Label,
+    differences: Label,
+    lang: Lang,
+    modes: gtk::Box,
+    normal: ToggleButton,
+    compare: ToggleButton,
+    controls: gtk::Box,
+    sort: gtk::DropDown,
+    reverse: ToggleButton,
+    reference: gtk::DropDown,
+    pin: Cell<Option<PlaybackId>>,
+    closed: Label,
+    syncing: Cell<bool>,
+    group: gtk::CheckButton,
+    isolate: gtk::CheckButton,
+    summary: Label,
+    top: Button,
+    expanded: RefCell<BTreeSet<Vec<PlaybackId>>>,
+    legend: gtk::Box,
+    list: gtk::Box,
+    pinned: gtk::Box,
+    viewport: gtk::ScrolledWindow,
+    rows: RefCell<BTreeMap<PlaybackId, Rc<Reading>>>,
+    frame: RefCell<Vec<Measurement>>,
+}
+
+fn selector(title: &str, name: &str, choices: &[&str]) -> (gtk::Box, gtk::DropDown) {
+    let line = gtk::Box::new(Horizontal, 8);
+    line.append(&Label::new(Some(title)));
+    let dropdown = gtk::DropDown::from_strings(choices);
+    dropdown.set_widget_name(name);
+    dropdown.set_hexpand(true);
+    dropdown.update_property(&[Property::Label(title)]);
+    line.append(&dropdown);
+    (line, dropdown)
 }
 
 impl Comparison {
-    pub fn new() -> Self {
-        let root = gtk::Grid::builder()
-            .column_homogeneous(true)
-            .column_spacing(8)
-            .row_spacing(6)
-            .margin_top(8)
-            .margin_bottom(8)
-            .build();
-        Self {
-            root,
-            rows: Vec::new(),
+    pub fn new(
+        lang: Lang,
+        parent: &gtk::Box,
+        legend: gtk::Box,
+        header: &gtk::Box,
+        contents: &gtk::Box,
+        differences: &Label,
+    ) -> Rc<Self> {
+        let modes = gtk::Box::new(Horizontal, 0);
+        modes.add_css_class("linked");
+        modes.set_homogeneous(true);
+        modes.set_margin_bottom(5);
+        let normal = ToggleButton::with_label(lang.tr("Playbacks", "Flux"));
+        normal.set_widget_name("show-streams");
+        normal.set_active(true);
+        let compare = ToggleButton::with_label(lang.tr("Compare", "Comparer"));
+        compare.set_widget_name("compare-now");
+        compare.set_group(Some(&normal));
+        modes.append(&normal);
+        modes.append(&compare);
+        parent.append(&modes);
+        let closed = wrapping();
+        closed.add_css_class("warning");
+        closed.set_visible(false);
+        parent.append(&closed);
+        let controls = gtk::Box::new(Vertical, 5);
+        controls.set_margin_bottom(6);
+        let (line, reference) =
+            selector(lang.tr("Reference", "Référence"), "compare-reference", &[]);
+        let options = gtk::Box::new(Vertical, 5);
+        options.append(&line);
+        controls.append(&options);
+        let mut sorts = vec![lang.tr("Playback", "Flux")];
+        sorts.extend(measurements::titles(lang));
+        let (line, sort) = selector(lang.tr("Sort by", "Tri"), "compare-sort", &sorts);
+        let reverse = ToggleButton::with_label("↑");
+        reverse.set_widget_name("compare-reverse");
+        let tip = lang.tr("Reverse sort order", "Inverser le tri");
+        reverse.set_tooltip_text(Some(tip));
+        reverse.update_property(&[Property::Label(tip)]);
+        line.append(&reverse);
+        let sort_line = line;
+        controls.append(&sort_line);
+        let group = gtk::CheckButton::with_label(
+            lang.tr("Group identical playbacks", "Regrouper les flux identiques"),
+        );
+        group.set_widget_name("compare-group");
+        let isolate =
+            gtk::CheckButton::with_label(lang.tr("Isolate differences", "Isoler les différences"));
+        isolate.set_widget_name("compare-isolate");
+        options.append(&group);
+        options.append(&isolate);
+        let summary = wrapping();
+        summary.add_css_class("caption-heading");
+        summary.set_widget_name("compare-summary");
+        controls.append(&summary);
+        let note = wrapping();
+        note.add_css_class("caption");
+        note.add_css_class("dim-label");
+        note.set_text(lang.tr(
+            "One snapshot, readings may arrive at different times. Incomplete settings stay visible.",
+            "Même instantané, mesures parfois décalées. Les réglages incomplets restent visibles."));
+        controls.append(&note);
+        parent.append(&controls);
+        let headings = gtk::Box::new(Horizontal, 3);
+        headings.set_widget_name("compare-headings");
+        let mut sort_labels = vec![];
+        for (i, title) in sorts.into_iter().enumerate() {
+            let button = Button::new();
+            let name = if i == 0 { "id" } else { NAMES[i - 1] };
+            button.set_widget_name(&format!("sort-{name}"));
+            button.add_css_class("flat");
+            button.add_css_class("caption-heading");
+            button.set_width_request(if i == 0 { ID_WIDTH } else { WIDTHS[i - 1] });
+            button.set_hexpand(i == FIELDS);
+            button.set_tooltip_text(Some(title));
+            button.update_property(&[Property::Label(title)]);
+            let label = Label::builder()
+                .xalign(0.)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(1)
+                .build();
+            button.set_child(Some(&label));
+            let (by, order) = (sort.clone(), reverse.clone());
+            button.connect_clicked(move |_| {
+                if by.selected() == i as u32 {
+                    order.set_active(!order.is_active())
+                } else {
+                    by.set_selected(i as u32);
+                }
+            });
+            sort_labels.push(label);
+            headings.append(&button);
         }
+        let spacer = gtk::Box::new(Horizontal, 0);
+        spacer.set_width_request(76);
+        headings.append(&spacer);
+        parent.append(&headings);
+        parent.append(&legend);
+        let list = gtk::Box::new(Vertical, 0);
+        // The reference and sortable headings stay above the scrolling body
+        // of a long comparison. The normal view uses the outer scroll only.
+        let pinned = gtk::Box::new(Vertical, 0);
+        pinned.add_css_class("vs-pinned");
+        parent.append(&pinned);
+        let viewport = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&list)
+            .build();
+        parent.append(&viewport);
+        let top = Button::with_label(lang.tr("↑  Comparison options", "↑  Options de comparaison"));
+        top.add_css_class("flat");
+        parent.append(&top);
+        let view = Rc::new(Self {
+            wide: Cell::new(false),
+            header: header.clone(),
+            contents: contents.clone(),
+            parent: parent.clone(),
+            options,
+            sort_line,
+            headings,
+            sort_labels,
+            note,
+            differences: differences.clone(),
+            lang,
+            modes,
+            normal,
+            compare,
+            controls,
+            sort,
+            reverse,
+            reference,
+            pin: Cell::default(),
+            closed,
+            syncing: Cell::default(),
+            group,
+            isolate,
+            summary,
+            top,
+            expanded: RefCell::default(),
+            legend,
+            list,
+            pinned,
+            viewport,
+            rows: RefCell::default(),
+            frame: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&view);
+        view.compare.connect_toggled(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.render();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.reverse.connect_toggled(move |b| {
+            b.set_label(if b.is_active() { "↓" } else { "↑" });
+            if let Some(v) = weak.upgrade() {
+                v.render();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.sort.connect_selected_notify(move |_| {
+            if let Some(v) = weak.upgrade() {
+                if v.reverse.is_active() {
+                    v.reverse.set_active(false);
+                } else {
+                    v.render();
+                }
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.group.connect_toggled(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.expanded.borrow_mut().clear();
+                v.render();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.isolate.connect_toggled(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.render();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.reference.connect_selected_notify(move |d| {
+            if let Some(v) = weak.upgrade()
+                && !v.syncing.get()
+            {
+                let pin = d
+                    .selected()
+                    .checked_sub(1)
+                    .and_then(|i| v.frame.borrow().get(i as usize).map(|r| r.id));
+                v.select(pin);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.top.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.compare.grab_focus();
+            }
+        });
+        // A wide row can be wider than the available space during a resize.
+        // Observe the Home viewport, not the row's own minimum width.
+        let weak = Rc::downgrade(&view);
+        let listening = Cell::new(false);
+        parent.connect_map(move |parent| {
+            if listening.replace(true) {
+                return;
+            }
+            let Some(scroll) = parent
+                .ancestor(gtk::ScrolledWindow::static_type())
+                .and_downcast::<gtk::ScrolledWindow>()
+            else {
+                return;
+            };
+            let page = scroll.hadjustment();
+            let weak = weak.clone();
+            let resize = move |page: &gtk::Adjustment| {
+                if weak
+                    .upgrade()
+                    .is_some_and(|v| v.wide.get() != (page.page_size() >= 884.))
+                {
+                    let weak = weak.clone();
+                    let page = page.clone();
+                    gtk::glib::idle_add_local_once(move || {
+                        if let Some(view) = weak.upgrade() {
+                            view.resize(page.page_size() >= 884.);
+                        }
+                    });
+                }
+            };
+            resize(&page);
+            page.connect_page_size_notify(resize);
+        });
+        view
     }
 
-    pub fn update(&mut self, lang: Lang, open: &[Playback], data: &Snapshot) {
-        let fields = [
-            "Gain",
-            lang.tr("Ceiling", "Plafond"),
-            lang.tr("Mute", "Sourdine"),
-            lang.tr("By side", "Par côté"),
-            lang.tr("Received levels", "Niveaux reçus"),
-            "Positions",
-            "Destinations",
-        ];
-        let groups = columns(lang, open, data);
-        let different = highlighted(&groups, open, data);
-        // Two value columns fit a narrow window. Repeat headings when there
-        // are more distinct readings, keeping every opening accessible.
-        let height = fields.len() + 1;
-        let count = groups.len().div_ceil(2) * height;
-        while self.rows.len() > count {
-            for label in self.rows.pop().unwrap() {
-                self.root.remove(&label);
-            }
+    fn resize(&self, wide: bool) {
+        if self.wide.replace(wide) == wide {
+            return;
         }
-        while self.rows.len() < count {
-            let y = self.rows.len();
-            self.rows.push(std::array::from_fn(|x| {
-                let cell = wrapping();
-                cell.set_xalign(if x == 0 { 0. } else { 1. });
-                cell.set_hexpand(true);
-                cell.set_selectable(x != 0);
-                cell.set_max_width_chars(20);
-                if y.is_multiple_of(height) {
-                    cell.add_css_class("caption-heading");
-                    cell.set_margin_top(6);
-                } else {
-                    cell.add_css_class("caption");
-                }
-                self.root.attach(&cell, x as i32, y as i32, 1, 1);
-                cell
-            }));
+        if wide {
+            move_to(&self.modes, &self.header);
+            self.header
+                .reorder_child_after(&self.modes, Some(&self.contents));
+        } else {
+            move_to(&self.modes, &self.parent);
+            self.parent
+                .reorder_child_after(&self.modes, Some(&self.differences));
         }
-        for (pair, rows) in groups.chunks(2).zip(self.rows.chunks(height)) {
-            show(&rows[0][0], lang.tr("Setting", "Réglage"));
-            for (row, field) in rows[1..].iter().zip(fields) {
-                show(&row[0], field);
+        self.modes.set_margin_bottom(if wide { 0 } else { 5 });
+        self.modes.set_valign(gtk::Align::Center);
+        self.modes.set_margin_end(if wide { 10 } else { 0 });
+        self.options
+            .set_orientation(if wide { Horizontal } else { Vertical });
+        self.render();
+    }
+
+    fn select(&self, id: Option<PlaybackId>) {
+        self.pin.set(id);
+        self.viewport.vadjustment().set_value(0.);
+        self.closed.set_visible(false);
+        if id.is_none() {
+            self.isolate.set_active(false);
+        }
+        self.render();
+    }
+
+    pub fn update(
+        self: &Rc<Self>,
+        open: &[Playback],
+        app: Option<&App>,
+        data: &Snapshot,
+        columns: &Columns,
+        navigate: &super::Navigate,
+    ) {
+        let lang = self.lang;
+        let mut frame = measurements::readings(lang, open, data);
+        frame.sort_by_key(|r| r.id);
+        let changed = frame
+            .iter()
+            .map(|r| r.id)
+            .ne(self.frame.borrow().iter().map(|r| r.id));
+        self.syncing.set(true);
+        let comparable = app.is_some() && open.len() > 1;
+        self.modes.set_visible(comparable);
+        if !comparable {
+            self.normal.set_active(true);
+        }
+        if changed {
+            if let Some(id) = self.pin.get()
+                && !frame.iter().any(|r| r.id == id)
+            {
+                self.pin.set(None);
+                self.isolate.set_active(false);
+                show(
+                    &self.closed,
+                    &format!(
+                        "{} #{} · {}",
+                        lang.tr("Reference", "Référence"),
+                        id.0,
+                        lang.tr("No longer available.", "Indisponible.")
+                    ),
+                );
             }
-            for x in 1..=2 {
-                let group = pair.get(x - 1);
-                let heading = group.map_or_else(String::new, |col| {
-                    let ids = col
-                        .ids
-                        .iter()
-                        .map(|id| format!("#{}", id.0))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let noun = if col.ids.len() == 1 {
-                        lang.tr("Playback", "Flux")
-                    } else {
-                        lang.tr("Playbacks", "Flux")
-                    };
-                    format!("{noun} {ids}")
+            let choices = gtk::StringList::new(&[lang.tr("None", "Aucune")]);
+            for row in &frame {
+                choices.append(&format!("#{}", row.id.0));
+            }
+            self.reference.set_model(Some(&choices));
+        }
+        let mut rows = self.rows.borrow_mut();
+        rows.retain(|id, row| {
+            if frame.binary_search_by_key(id, |r| r.id).is_ok() {
+                return true;
+            }
+            row.tile
+                .parent()
+                .unwrap()
+                .downcast::<gtk::Box>()
+                .unwrap()
+                .remove(&row.tile);
+            false
+        });
+        for p in open {
+            let row = rows.entry(p.id).or_insert_with(|| {
+                let row = Reading::new(lang, p.id, columns, app, navigate);
+                let weak = Rc::downgrade(self);
+                let id = p.id;
+                row.matrix.pin.connect_clicked(move |_| {
+                    if let Some(v) = weak.upgrade() {
+                        v.select((v.pin.get() != Some(id)).then_some(id));
+                        v.reference.grab_focus();
+                    }
                 });
-                let changed = rows[0][x].text() != heading;
-                show(&rows[0][x], &heading);
-                for (i, row) in rows[1..].iter().enumerate() {
-                    let value = group.map_or("", |col| col.cells[i].as_str());
-                    if different[i] && group.is_some_and(|c| c.known[i]) {
-                        row[x].add_css_class("accent");
-                        row[x].add_css_class("heading");
-                    } else {
-                        row[x].remove_css_class("accent");
-                        row[x].remove_css_class("heading");
+                let weak = Rc::downgrade(self);
+                let key = row.matrix.members.clone();
+                row.matrix.pack.connect_clicked(move |button| {
+                    if let Some(v) = weak.upgrade() {
+                        let focused = button.has_focus();
+                        let ids = key.borrow().clone();
+                        if !v.expanded.borrow_mut().remove(&ids) {
+                            v.expanded.borrow_mut().insert(ids);
+                        }
+                        v.render();
+                        // A wide disclosure moves between the first column and
+                        // its own line. Keep Space and Tab on this same group.
+                        if focused {
+                            button.grab_focus();
+                        }
                     }
-                    if changed || row[x].text() != value {
-                        let label = format!("{heading} · {} · {value}", fields[i]);
-                        row[x].update_property(&[gtk::accessible::Property::Label(&label)]);
-                    }
-                    show(&row[x], value);
+                });
+                self.list.append(&row.tile);
+                Rc::new(row)
+            });
+            row.update(lang, p, data);
+        }
+        drop(rows);
+        *self.frame.borrow_mut() = frame;
+        self.syncing.set(false);
+        self.render();
+    }
+
+    fn render(&self) {
+        if self.syncing.replace(true) {
+            return;
+        }
+        let comparing = self.compare.is_active();
+        let wide = self.wide.get();
+        self.controls.set_visible(comparing);
+        self.headings.set_visible(wide && comparing);
+        self.sort_line.set_visible(!wide);
+        self.note.set_visible(!wide);
+        self.differences
+            .set_visible(!comparing && !self.differences.text().is_empty());
+        let mut slot = self.legend.last_child();
+        for _ in 0..3 {
+            let child = slot.unwrap();
+            child.set_visible(wide);
+            slot = child.prev_sibling();
+        }
+        if wide && comparing {
+            let mut labels = vec![self.lang.tr("Playback", "Flux")];
+            labels.extend(measurements::titles(self.lang));
+            labels[6] = self.lang.tr("Levels", "Niveaux");
+            labels[8] = "Destination";
+            for (i, (title, label)) in labels.iter().zip(&self.sort_labels).enumerate() {
+                let active = i == self.sort.selected() as usize;
+                let arrow = if !active {
+                    ""
+                } else if self.reverse.is_active() {
+                    " ↓"
+                } else {
+                    " ↑"
+                };
+                label.set_text(&format!("{title}{arrow}"));
+                if active {
+                    label.add_css_class("accent");
+                } else {
+                    label.remove_css_class("accent");
                 }
             }
         }
+        self.legend.set_visible(!comparing);
+        let frame = self.frame.borrow();
+        let rows = self.rows.borrow();
+        let lang = self.lang;
+        let opts = if comparing {
+            Options {
+                pin: self.pin.get(),
+                group: self.group.is_active(),
+                isolate: self.isolate.is_active(),
+                reverse: self.reverse.is_active(),
+                sort: self.sort.selected() as usize,
+            }
+        } else {
+            Options::default()
+        };
+        let plan = measurements::layout(&frame, &opts);
+        let reference = frame.iter().find(|r| Some(r.id) == opts.pin);
+        self.isolate.set_sensitive(reference.is_some());
+        self.reference.set_selected(
+            frame
+                .iter()
+                .position(|r| Some(r.id) == self.pin.get())
+                .map_or(0, |n| n as u32 + 1),
+        );
+        if comparing {
+            let text = if let Some(r) = reference {
+                let same = if opts.isolate {
+                    lang.tr("hidden", if plan.same > 1 { "masqués" } else { "masqué" })
+                } else {
+                    lang.tr(
+                        "identical",
+                        if plan.same > 1 {
+                            "identiques"
+                        } else {
+                            "identique"
+                        },
+                    )
+                };
+                format!(
+                    "#{}  ·  {} {}  ·  {} {}  ·  {} {same}",
+                    r.id.0,
+                    plan.changed,
+                    lang.tr("with differences", "avec écart"),
+                    plan.incomplete,
+                    lang.tr("to check", "à vérifier"),
+                    plan.same
+                )
+            } else {
+                lang.tr(
+                    "Pin a reference to highlight differences.",
+                    "Épinglez un flux pour faire ressortir les écarts.",
+                )
+                .into()
+            };
+            show(&self.summary, &text);
+        }
+        let fixed = wide && comparing && frame.len() > 6;
+        self.viewport.set_vscrollbar_policy(if fixed {
+            gtk::PolicyType::Automatic
+        } else {
+            gtk::PolicyType::Never
+        });
+        // Leave room for nine standard rows, including the pinned one.
+        // Let shorter sets shrink when filtering or folding groups.
+        let body_height = if reference.is_some() { 320 } else { 360 };
+        if self.viewport.max_content_height() != if fixed { body_height } else { -1 } {
+            self.viewport.set_min_content_height(-1);
+            self.viewport
+                .set_max_content_height(if fixed { body_height } else { -1 });
+        }
+        let mut visible = BTreeSet::new();
+        let mut previous = None;
+        for ids in &plan.groups {
+            let mut key = ids.clone();
+            key.sort_unstable();
+            let expanded = self.expanded.borrow().contains(&key);
+            for (index, id) in ids.iter().enumerate() {
+                if index > 0 && !expanded {
+                    break;
+                }
+                let row = &rows[id];
+                let tile = &row.tile;
+                visible.insert(*id);
+                tile.set_visible(true);
+                let locked = fixed && opts.pin == Some(*id);
+                let parent = if locked { &self.pinned } else { &self.list };
+                if tile.parent().as_ref() != Some(parent.upcast_ref()) {
+                    move_to(tile, parent);
+                }
+                if !locked {
+                    if tile.prev_sibling() != previous {
+                        self.list.reorder_child_after(tile, previous.as_ref());
+                    }
+                    previous = Some(tile.clone().upcast::<gtk::Widget>());
+                }
+                row.arrange(wide, comparing);
+                let group = index == 0 && ids.len() > 1;
+                row.individual.set_visible(!group || expanded);
+                row.details.set_visible(!group || expanded);
+                if comparing {
+                    let data = &frame[frame.binary_search_by_key(id, |r| r.id).unwrap()];
+                    row.matrix.update(
+                        lang,
+                        data,
+                        reference,
+                        if group { &key } else { &[] },
+                        expanded,
+                    );
+                }
+            }
+        }
+        for (id, row) in rows.iter() {
+            if !visible.contains(id) {
+                row.tile.set_visible(false);
+            }
+        }
+        self.viewport
+            .set_min_content_height(if fixed && visible.len() >= 9 {
+                body_height
+            } else {
+                -1
+            });
+        self.top
+            .set_visible(comparing && !fixed && visible.len() > 2);
+        self.expanded
+            .borrow_mut()
+            .retain(|ids| ids.iter().all(|id| rows.contains_key(id)));
+        self.syncing.set(false);
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::{summary, tests::playback};
-    use super::*;
-    use volume_scout_core::Catalog;
-    use volume_scout_observer::Connections;
+pub(super) struct Row {
+    pub root: gtk::Box,
+    pub line: gtk::Box,
+    wide: Cell<bool>,
+    bands: gtk::FlowBox,
+    cells: [gtk::Box; FIELDS],
+    slots: [gtk::Box; FIELDS],
+    journal: Option<Button>,
+    identity: gtk::Box,
+    header: gtk::Box,
+    pin: Button,
+    pack: Button,
+    group_label: Label,
+    members: Rc<RefCell<Vec<PlaybackId>>>,
+    status: Label,
+    values: [Label; FIELDS],
+    captions: [Label; FIELDS],
+    pub count: Label,
+}
 
-    fn example() -> (Snapshot, Vec<Playback>) {
-        let mut frame = Snapshot::from(&Catalog::new([]).unwrap());
-        let open: Vec<_> = (1..=4).map(playback).collect();
-        for p in &open {
-            frame.positions.insert(p.id, vec!["3".into(), "4".into()]);
-            frame.connections.insert(
-                p.id,
-                Connections {
-                    coverage: Coverage::Ready,
-                    destinations: Vec::new(),
-                },
-            );
+impl Row {
+    pub fn new(lang: Lang, id: PlaybackId, journal: Option<Button>) -> Self {
+        let root = gtk::Box::new(Vertical, 5);
+        let pack = Button::new();
+        pack.set_widget_name("compare-pack");
+        let group_label = wrapping();
+        group_label.add_css_class("heading");
+        pack.set_child(Some(&group_label));
+        root.append(&pack);
+        let line = gtk::Box::new(Horizontal, 3);
+        root.append(&line);
+        let header = gtk::Box::new(Horizontal, 3);
+        let pin = Button::new();
+        pin.set_widget_name("compare-pin");
+        pin.add_css_class("flat");
+        header.append(&pin);
+        let number = Label::new(Some(&format!("#{}", id.0)));
+        number.set_widget_name("compare-id");
+        number.add_css_class("heading");
+        number.set_xalign(0.);
+        let identity = gtk::Box::new(Horizontal, 4);
+        identity.append(&number);
+        header.append(&identity);
+        let status = wrapping();
+        status.add_css_class("caption-heading");
+        status.set_hexpand(true);
+        identity.append(&status);
+        if let Some(button) = &journal {
+            button.set_halign(gtk::Align::End);
+            button.set_hexpand(true);
+            header.append(button);
         }
-        (frame, open)
+        root.append(&header);
+        // Keep related fields together as the window narrows. One band
+        // fits at phone width, two at the default size, three on a wide screen.
+        let bands = gtk::FlowBox::builder()
+            .min_children_per_line(1)
+            .max_children_per_line(3)
+            .homogeneous(true)
+            .selection_mode(gtk::SelectionMode::None)
+            .activate_on_single_click(false)
+            .build();
+        let grids: [gtk::Grid; 3] = std::array::from_fn(|_| {
+            let grid = gtk::Grid::builder()
+                .column_homogeneous(true)
+                .column_spacing(6)
+                .build();
+            let part = gtk::FlowBoxChild::builder()
+                .width_request(238)
+                .child(&grid)
+                .focusable(false)
+                .build();
+            bands.append(&part);
+            grid
+        });
+        let fields = measurements::titles(lang);
+        let cells = std::array::from_fn(|_| gtk::Box::new(Vertical, 1));
+        let slots = std::array::from_fn(|i| {
+            let slot = gtk::Box::new(Vertical, 0);
+            grids[i / 3].attach(&slot, i as i32 % 3, 0, if i == 7 { 2 } else { 1 }, 1);
+            slot
+        });
+        let captions = std::array::from_fn(|i| {
+            let caption = wrapping();
+            caption.set_text(fields[i]);
+            caption.add_css_class("caption");
+            caption.add_css_class("dim-label");
+            caption
+        });
+        let values = std::array::from_fn(|i| {
+            let cell = &cells[i];
+            cell.append(&captions[i]);
+            let value = wrapping();
+            value.set_widget_name(&format!("compare-{}", NAMES[i]));
+            value.set_selectable(true);
+            value.set_max_width_chars(22);
+            value.add_css_class("caption-heading");
+            cell.append(&value);
+            slots[i].append(cell);
+            value
+        });
+        let count = wrapping();
+        count.add_css_class("caption");
+        count.set_widget_name("compare-links");
+        count.set_hexpand(true);
+        root.append(&bands);
+        Self {
+            root,
+            line,
+            wide: Cell::default(),
+            bands,
+            cells,
+            slots,
+            journal,
+            identity,
+            header,
+            pin,
+            pack,
+            group_label,
+            status,
+            values,
+            captions,
+            count,
+            members: Rc::default(),
+        }
     }
 
-    #[test]
-    fn link_state_alone_never_highlights_a_destination_change() {
-        let mut data = crate::demo::Demo::new(Lang::En).take().unwrap().snapshot;
-        let app = data.apps.iter().find(|a| a.label == "Chromium").unwrap();
-        let open = app.open.as_deref().unwrap();
-        let dest = &mut data.connections.get_mut(&open[1].id).unwrap().destinations[0];
-        for link in &mut dest.links {
-            link.state = LinkState::Unknown;
+    pub fn arrange(&self, wide: bool, bottom: &gtk::Box) {
+        if self.wide.get() == wide {
+            self.line.set_visible(wide);
+            return;
         }
-        let groups = columns(Lang::En, open, &data);
-        assert_ne!(groups[0].cells[6], groups[1].cells[6]);
-        assert!(!highlighted(&groups, open, &data)[6]);
-    }
-
-    #[test]
-    fn identical_destination_labels_get_distinct_references() {
-        use volume_scout_observer::{Destination, Epoch, GraphId, Node, NodeKind, Serial};
-        let (mut data, open) = example();
-        for (p, name) in open
-            .iter()
-            .zip([Some(" Main "), Some("Main"), None, Some(" ")])
-        {
-            data.connections
-                .get_mut(&p.id)
-                .unwrap()
-                .destinations
-                .push(Destination {
-                    node: Node {
-                        id: GraphId {
-                            epoch: Epoch(1),
-                            serial: Serial(p.id.0),
-                            generation: 1,
-                        },
-                        stream: None,
-                        kind: NodeKind::Sink,
-                        name: name.map(str::to_owned),
-                    },
-                    links: vec![],
-                });
+        self.wide.set(wide);
+        self.line.set_visible(wide);
+        self.bands.set_visible(!wide);
+        self.root.set_spacing(if wide { 0 } else { 5 });
+        self.identity
+            .set_orientation(if wide { Vertical } else { Horizontal });
+        self.identity.set_spacing(if wide { 0 } else { 4 });
+        self.header.set_hexpand(false);
+        self.status.set_hexpand(!wide);
+        self.identity.set_valign(gtk::Align::Center);
+        self.header
+            .set_width_request(if wide { ID_WIDTH } else { -1 });
+        self.group_label
+            .set_max_width_chars(if wide { 9 } else { 48 });
+        if wide {
+            move_to(&self.header, &self.line);
+        } else {
+            // A folded group's button replaces the identity in the wide row.
+            // Restore it before using it as a sibling in the narrow layout.
+            if self.pack.parent().as_ref() == Some(self.line.upcast_ref()) {
+                move_to(&self.pack, &self.root);
+                self.root
+                    .reorder_child_after(&self.pack, None::<&gtk::Widget>);
+            }
+            move_to(&self.header, &self.root);
+            self.root
+                .reorder_child_after(&self.header, Some(&self.pack));
         }
-        let groups = columns(Lang::En, &open, &data);
-        assert_eq!(groups.len(), 4);
-        assert_eq!(groups[0].cells[6], "Logical output · Main [1]");
-        assert_eq!(groups[1].cells[6], "Logical output · Main [2]");
-        assert_eq!(groups[2].cells[6], "Logical output · Unnamed [3]");
-        assert_eq!(groups[3].cells[6], "Logical output · Unnamed [4]");
-        assert!(highlighted(&groups, &open, &data)[6]);
-    }
-
-    #[test]
-    fn only_complete_identical_playbacks_share_a_column() {
-        let (mut data, mut open) = example();
-        assert_eq!(columns(Lang::En, &open, &data).len(), 1);
-        let p = &mut open[2];
-        p.mute = Some(true);
-        p.ceiling = Some(0.);
-        p.channels = Some(vec![1., 0.]);
-        let groups = columns(Lang::Fr, &open, &data);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].ids, [PlaybackId(1), PlaybackId(2), PlaybackId(4)]);
-        assert_eq!(groups[1].ids, [PlaybackId(3)]);
-        assert_eq!(
-            groups[1].cells,
-            [
-                "1×",
-                "0×",
-                "Activée",
-                "Gauche\u{a0}1 · Droite\u{a0}0",
-                "1 · 0",
-                "Gauche · Droite",
-                "Aucune liaison visible"
-            ]
+        for (i, cell) in self.cells.iter().enumerate() {
+            let value = &self.values[i];
+            cell.set_width_request(if wide { WIDTHS[i] } else { -1 });
+            cell.set_valign(gtk::Align::Center);
+            cell.set_hexpand(wide && i == FIELDS - 1);
+            value.set_max_width_chars(if wide { 1 } else { 22 });
+            value.set_wrap(!wide);
+            value.set_ellipsize(if wide {
+                gtk::pango::EllipsizeMode::Middle
+            } else {
+                gtk::pango::EllipsizeMode::None
+            });
+            move_to(cell, if wide { &self.line } else { &self.slots[i] });
+        }
+        self.count.set_hexpand(!wide);
+        self.count.set_max_width_chars(if wide { 1 } else { 24 });
+        move_to(
+            &self.count,
+            if wide {
+                &self.cells[FIELDS - 1]
+            } else {
+                bottom
+            },
         );
-        assert!(summary(Lang::Fr, &open).contains("Gain commun 1×"));
-        open[0].gain = None;
-        open[1].gain = None;
-        assert!(!summary(Lang::Fr, &open).contains("Gain commun"));
-        let groups = columns(Lang::En, &open, &data);
-        assert_eq!(groups.len(), 4);
-        assert_eq!(groups[0].cells[0], "unknown");
-        open[0].gain = Some(1.);
-        open[1].gain = Some(1.);
-        data.positions.remove(&open[0].id);
-        data.connections.get_mut(&open[1].id).unwrap().coverage = Coverage::Partial;
-        assert_eq!(columns(Lang::En, &open, &data).len(), 4);
+        if let Some(journal) = &self.journal {
+            journal.set_hexpand(!wide);
+            move_to(journal, if wide { &self.line } else { &self.header });
+        }
     }
 
-    #[test]
-    fn reversed_maps_keep_ordered_values_and_missing_maps_keep_only_ranks() {
-        let (mut data, mut open) = example();
-        open[0].channels = None;
-        let groups = columns(Lang::En, &open, &data);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].cells[3], "Unavailable");
-        assert_eq!(groups[0].cells[5], "Left · Right");
-        assert_eq!(groups[0].cells[5], groups[1].cells[5]);
-        open[0] = playback(1);
-        open[2].channels = Some(vec![0.5, 0.]);
-        for (map, expected) in [
-            (["FR", "FL"], "Left 0 · Right 0.5"),
-            (["3", "4"], "Left 0.5 · Right 0"),
-            (["FL", "3"], "Unavailable"),
-        ] {
-            data.positions
-                .insert(open[2].id, map.map(String::from).into());
-            let groups = columns(Lang::En, &open, &data);
-            assert_eq!(groups[1].cells[3], expected);
-            assert_eq!(groups[1].cells[4], "0.5 · 0");
+    fn update(
+        &self,
+        lang: Lang,
+        m: &Measurement,
+        reference: Option<&Measurement>,
+        group: &[PlaybackId],
+        expanded: bool,
+    ) {
+        let pinned = reference.is_some_and(|r| r.id == m.id);
+        let changes = m.changes(reference);
+        self.pack.set_visible(!group.is_empty());
+        let wide = self.wide.get();
+        let collapsed = !group.is_empty() && !expanded;
+        self.header.set_visible(!collapsed);
+        let target = if wide && collapsed {
+            &self.line
+        } else {
+            &self.root
+        };
+        if self.pack.parent().as_ref() != Some(target.upcast_ref()) {
+            move_to(&self.pack, target);
+            target.reorder_child_after(&self.pack, None::<&gtk::Widget>);
         }
-        data.positions.clear();
-        let groups = columns(Lang::Fr, &open, &data);
-        assert_eq!(groups.len(), 4);
-        assert_eq!(groups[2].cells[3], "Indisponible");
-        assert_eq!(groups[2].cells[4], "0,5 · 0");
-        assert_eq!(groups[2].cells[5], "Inconnues");
-        assert!(!channel_detail(Lang::Fr, &open[2], None).contains("Gauche"));
+        self.pack
+            .set_width_request(if wide && collapsed { ID_WIDTH } else { -1 });
+        if let Some(journal) = &self.journal {
+            journal.set_visible(!collapsed);
+        }
+        if !group.is_empty() {
+            self.members.replace(group.to_vec());
+            let ids = if group.len() > 2 && group.windows(2).all(|w| w[1].0 - w[0].0 == 1) {
+                format!("#{} – #{}", group[0].0, group[group.len() - 1].0)
+            } else {
+                group
+                    .iter()
+                    .map(|id| format!("#{}", id.0))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            show(
+                &self.group_label,
+                &format!(
+                    "{} {} {}{}{ids}",
+                    if expanded { "▴" } else { "▾" },
+                    group.len(),
+                    lang.tr("playbacks", "flux"),
+                    if wide && collapsed { "\n" } else { " · " }
+                ),
+            );
+            self.pack
+                .update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
+        }
+        let tip = format!(
+            "{} · #{}",
+            if pinned {
+                lang.tr("Unpin reference", "Retirer la référence")
+            } else {
+                lang.tr("Pin reference", "Épingler comme référence")
+            },
+            m.id.0
+        );
+        self.pin.set_tooltip_text(Some(&tip));
+        self.pin.update_property(&[Property::Label(&tip)]);
+        self.pin
+            .update_state(&[gtk::accessible::State::Pressed(if pinned {
+                gtk::AccessibleTristate::True
+            } else {
+                gtk::AccessibleTristate::False
+            })]);
+        if wide {
+            self.pin.set_icon_name(if pinned {
+                "edit-clear-symbolic"
+            } else {
+                "view-pin-symbolic"
+            });
+        } else {
+            self.pin.set_label(if pinned {
+                lang.tr("Unpin", "Retirer")
+            } else {
+                lang.tr("Pin", "Épingler")
+            });
+        }
+        if pinned {
+            self.status.add_css_class("accent");
+        } else {
+            self.status.remove_css_class("accent");
+        }
+        let status = if pinned {
+            lang.tr("Reference", "Référence")
+        } else if reference.is_none() {
+            ""
+        } else if changes.contains(&true) {
+            lang.tr("Different", "Écart")
+        } else if (0..FIELDS).any(|i| !m.known(i) || !reference.unwrap().known(i)) {
+            lang.tr("Check", "À vérifier")
+        } else {
+            lang.tr("Identical", "Identique")
+        };
+        show(&self.status, status);
+        let fields = measurements::titles(lang);
+        for (i, value) in self.values.iter().enumerate() {
+            let caption = &self.captions[i];
+            if changes[i] {
+                caption.set_text(&format!("≠ {}", fields[i]));
+                value.add_css_class("warning");
+            } else {
+                caption.set_text(fields[i]);
+                value.remove_css_class("warning");
+            }
+            if m.known(i) {
+                value.remove_css_class("dim-label");
+            } else {
+                value.add_css_class("dim-label");
+            }
+            caption.set_visible(!wide);
+            show(value, &m.cells[i]);
+            value.set_tooltip_text(Some(&m.cells[i]));
+            let label = format!("{} · {}", caption.text(), m.cells[i]);
+            value.update_property(&[Property::Label(&label)]);
+        }
+        show(
+            &self.count,
+            &m.link_count
+                .map(|n| format!("{} · {n}", lang.tr("Direct links", "Liaisons directes")))
+                .unwrap_or_default(),
+        );
     }
 }

@@ -166,13 +166,15 @@ cargo build --locked --manifest-path panel/Cargo.toml --target-dir "$out"
 "$out/debug/volume-scout-panel" --demo
 ```
 
-Confirm the demo banner before interacting. Try English and French, light
-and dark system themes, and a 360-pixel-wide window as well as the default size.
+Confirm **Simulated playbacks** in the title bar before interacting. Try
+English and French, light and dark system themes, a 360-pixel-wide
+window, the default size and a wide window with sortable headings.
 
 ### Compare four playbacks
 
-Find Zen on **Home**. Use **Compare now** to check the four open
-playbacks, then **Journal** to follow changes over time. A fresh demo starts
+Find Zen on **Home**. Use **Compare** to check the four open
+playbacks. Open **Journal** on the third playback and check that the
+search contains its exact number. A fresh demo starts
 at step 41 of the [observation example](observation-example.md).
 Press **Ctrl+E** once per step. Only the third playback should change.
 Use its actual opening and reception numbers in the inspector. The
@@ -197,12 +199,48 @@ example numbers identify steps in the fixture, not IDs shared by clients.
    ceiling must be visible without expanding the technical readings.
 5. Search by playback number (for example, `#11`). Reverse the sort and
    check that the same event stays selected. Try the keyboard and the
-   **List** button in a narrow window. Widen the window to see both
-   panes. Return to **Home** and compare the current readings again.
+   **List & filters** button in a narrow window. Widen the window to see both
+   panes. Use Alt+Left to return to **Home**. Check the comparison mode,
+   scroll position and current readings again.
 
 Check that a burst of channel changes cannot evict the gain history.
 The [retention tests](../panel/src/recent.rs) exercise the quotas with
 synthetic events. The demo does not require a running diagnostic CLI.
+
+### Compare a larger set
+
+In a fresh demo press **Ctrl+S** once. Studio should have 22 playbacks.
+Adding it again must not duplicate them. Zen keeps its original numbers.
+
+1. In **Compare**, pin #13. Click **Gain** twice in the wide view. Check
+   both the arrow and the row order. Scroll the rows and verify that the
+   reference stays first. Check #25 at zero and #31 and #32 with unknown
+   gain. Equal gains keep their playback number order.
+2. Choose **Group identical playbacks**. Narrow the window, check the
+   field labels and **Sort by**, then widen it again. Expand the group containing
+   #14 through #18 and inspect an individual playback. The reference
+   stays separate. The two unknown gains cannot establish a match.
+3. Choose **Isolate differences**. The five complete matches disappear.
+   Check #22 on USB headphones, #28 with reversed positions, #30 with
+   paused links, #33 with partial coverage and #34 with missing positions.
+   Open the chevron on a row. Compare its channels and links with
+   **Details** for the same number under **Playbacks**.
+4. Disconnect with **Ctrl+O**, then reconnect. Check that the old
+   reference does not silently move to a new opening.
+
+### Look up saved settings
+
+From Zen's **Sources**, choose **Find saved settings**. Compare the name
+criterion with the application ID. The name matches a gain of 0.25× and
+the ID matches 0.5×. Refresh and check for 0.75× and zero respectively.
+The live playbacks must keep their own readings.
+
+Choose **All settings**, then type `Zen`. Free search also finds a media
+name with unknown gain and known channel values. Clear the search and
+check the shared notification setting and attribution labels. Return to **Home** and
+repeat the lookup from a playback's **Details**. Confirm that the source
+includes the playback number. Open **Saved settings** with Ctrl+3 and
+verify that the global search is independent of the card lookup.
 
 ### Check the other demo controls
 
@@ -216,7 +254,7 @@ synthetic events. The demo does not require a running diagnostic CLI.
   count should rise, but the selected gain event should still describe
   the 10× ceiling at that reception. Go back to **Home** and verify
   that #4 now has a ceiling of 0.5×.
-- On **Home**, expand Chromium. Check that each playback has its own
+- On **Home**, open **Details** on each Chromium playback. Check its
   gain, mute and channel readings. Use **Ctrl+G** repeatedly to see
   the first gain change, reach zero and become unknown. The second playback
   should stay muted at its own gain.
@@ -248,14 +286,13 @@ synthetic events. The demo does not require a running diagnostic CLI.
   are absent. Go back and verify the filter, scroll position and expanded
   details on **Home**.
 - Use **Ctrl+O** to disconnect and reconnect. Lost visibility must not
-  imply that all playbacks closed. Open **Saved preferences** from the
-  header and check that stored choices and suspension do not imply
-  active protection. Return to the previous view. Search for `Music` in
-  **Profiles** and refresh. The saved gain should change independently
+  imply that all playbacks closed. Search for `Music` in
+  **Saved settings** and refresh. The saved gain should change independently
   of the live readings.
-- In **History**, search, change the sort order and select a row. Scroll
-  the list while checking that the inspector retains the selected details.
-  Switch between changes in this window and imported entries.
+- In **History**, search **Window**, change the sort order and select a
+  row. Scroll the list and check that the inspector keeps that selection.
+  Switch to **Imported**, search for `Browser` and select a result. Toggle
+  between the two sources and check both searches and selections.
 
 The demo uses fictional data. It cannot validate a real connection,
 desktop audio changes or persistence of user preferences.
@@ -442,9 +479,19 @@ First the driver changes one setting on A at a time, restoring it before
 moving to the next. Gain goes from 0.5 to 0.125 and back, the ceiling
 from 10 to 0.5 and back, mute turns on and off, and the channel values
 go from `[0.625, 0.75]` to `[0.25, 0.5]` and back. B and the links must
-stay unchanged. For each step, compare the widgets with `pw-dump`.
-Each setting filter must yield two rows for A. Check the inspector's
-before and after readings and reception numbers against the worker trace.
+stay unchanged. Before the first change, click **Gain** twice, compare
+both row orders with the gains from the private graph and restore playback
+number order. At each step, switch the application card between
+**Playbacks** and **Compare**. Check each opening's mapped labels against
+`pw-dump`, including the left and right levels, received order, direct
+destination and link count. Check the wide headings, full tooltips and
+column order. Expand each playback with the chevron in **Compare** and
+**Details** in **Playbacks**. Verify the channel values, raw positions,
+mute icon and text.
+Each changed setting must yield two rows for A. **Positions**, **Settings
+tracking** and **Links** must show zero and be disabled. **All** must show
+exactly the eight changes. Check the inspector's before and after readings,
+channel trends and reception numbers against the worker trace.
 
 During the following link scenarios, gain, mute, channel levels and
 mixing ceilings must remain stable on both playbacks.

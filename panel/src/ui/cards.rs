@@ -1,12 +1,13 @@
 //! Application cards retain their widgets across filtering and live updates.
 //! Only the favorite button sends a command. All meters are observations.
 mod comparison;
+mod measurements;
 
-use super::{Save, SendCommand};
+use super::{Destination, Navigate, Save, SendCommand};
 use crate::{
     backend::{Command, Update},
     i18n::Lang,
-    model::{App, Filter, Snapshot, stereo_reversed},
+    model::{App, Filter, Snapshot, stereo},
 };
 use comparison::Comparison;
 use gtk4::{
@@ -19,10 +20,8 @@ use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use volume_scout_core::{ApplicationId, Playback, PlaybackId};
 use volume_scout_observer::Coverage;
 
-type OpenHistory = Rc<dyn Fn(ApplicationId, String)>;
-
 pub(super) struct Cards {
-    open_history: Option<OpenHistory>,
+    navigate: Navigate,
     pub(super) root: gtk::Box,
     lang: Lang,
     send: SendCommand,
@@ -34,25 +33,33 @@ pub(super) struct Cards {
 }
 
 impl Cards {
-    pub(super) fn new(
-        lang: Lang,
-        send: SendCommand,
-        save: Save,
-        open_history: Option<OpenHistory>,
-    ) -> Self {
+    pub(super) fn new(lang: Lang, send: SendCommand, save: Save, navigate: Navigate) -> Self {
         let root = gtk::Box::new(Vertical, 12);
+        let css = gtk::CssProvider::new();
+        css.load_from_data(r#"
+            .vs-cards #compare-headings { background: alpha(@accent_bg_color, 0.08); border-radius: 6px; }
+            .vs-cards #compare-headings button { padding: 2px 1px; min-height: 26px; min-width: 0; }
+            .vs-cards #compare-pack { padding: 2px 4px; font-size: 0.90em; }
+            .vs-cards .vs-pinned { background: alpha(@accent_bg_color, 0.10); }
+        "#);
+        root.add_css_class("vs-cards");
+        gtk::style_context_add_provider_for_display(
+            &root.display(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
         let empty = wrapping();
         empty.set_xalign(0.5);
         empty.set_margin_top(32);
         empty.add_css_class("dim-label");
         root.append(&empty);
         let columns = Columns::new();
-        let unattributed = Card::new(lang, None, None);
+        let unattributed = Card::new(lang, None, navigate.clone(), &columns);
         unattributed.root.set_visible(false);
         root.append(&unattributed.root);
         Self {
             root,
-            open_history,
+            navigate,
             lang,
             send,
             save,
@@ -68,9 +75,9 @@ impl Cards {
         let data = &update.snapshot;
         let query = query.trim().to_lowercase();
         let unknown = data.unattributed.as_deref().unwrap_or_default();
-        let mut any = filter != Filter::Protection
-            && !unknown.is_empty()
-            && (lang.unattributed().to_lowercase().contains(&query)
+        let mut any = !unknown.is_empty()
+            && (matches_number(unknown, &query) == Some(true)
+                || lang.unattributed().to_lowercase().contains(&query)
                 || lang
                     .tr("Unattributed playbacks", "Flux non attribués")
                     .to_lowercase()
@@ -91,7 +98,7 @@ impl Cards {
             }
             any = true;
             let card = self.rows.entry(app.id).or_insert_with(|| {
-                let card = Card::new(lang, Some(app), self.open_history.clone());
+                let card = Card::new(lang, Some(app), self.navigate.clone(), &self.columns);
                 self.root.append(&card.root);
                 self.root
                     .reorder_child_after(&self.unattributed.root, Some(&card.root));
@@ -139,11 +146,10 @@ impl Cards {
             if app.open.as_ref().is_none_or(Vec::is_empty) {
                 show(&card.status, &lang.app_summary(app, data));
             }
-            show(&card.request, &request(lang, app, filter));
             show(&card.last, &last_readings(lang, app, data));
             show(&card.report, &lang.details(app, data));
         }
-        if any || (filter == Filter::Protection && !update.startup_errors.is_empty()) {
+        if any {
             self.empty.set_visible(false);
         } else {
             show(
@@ -181,7 +187,18 @@ fn summary(lang: Lang, open: &[Playback]) -> String {
     text
 }
 
+fn matches_number(open: &[Playback], query: &str) -> Option<bool> {
+    let digits = query.strip_prefix('#')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(open.iter().any(|p| p.id.0.to_string() == digits))
+}
+
 fn matches_query(app: &App, query: &str) -> bool {
+    if let Some(found) = matches_number(app.open.as_deref().unwrap_or_default(), query) {
+        return found;
+    }
     let matches = |s: &str| s.to_lowercase().contains(query);
     query.is_empty()
         || matches(&app.label)
@@ -254,11 +271,22 @@ fn differences(lang: Lang, open: &[Playback], data: &Snapshot) -> String {
     if open.len() < 2 {
         return String::new();
     }
-    #[derive(PartialEq)]
-    enum Order<'a> {
-        Stereo { reversed: bool },
-        Raw(&'a [String]),
-    }
+    let maps = open.iter().filter_map(|p| {
+        let map = data.positions.get(&p.id).filter(|m| !m.is_empty())?;
+        Some((p.id, map))
+    });
+    let widths = difference("Positions", maps.clone().map(|(id, m)| (id, m.len())));
+    let ranks = (0..maps.clone().map(|(_, m)| m.len()).max().unwrap_or(0)).filter_map(|i| {
+        difference(
+            "Positions",
+            maps.clone()
+                .filter_map(|(id, m)| Some((id, measurements::known_channel(m.get(i)?)?))),
+        )
+    });
+    let positions = widths
+        .into_iter()
+        .chain(ranks)
+        .reduce(|a, b| if a == b { a } else { ("Positions", None) });
     let fields = [
         difference("Gain", open.iter().filter_map(|p| Some((p.id, p.gain?)))),
         difference(
@@ -274,17 +302,7 @@ fn differences(lang: Lang, open: &[Playback], data: &Snapshot) -> String {
             open.iter()
                 .filter_map(|p| Some((p.id, p.channels.as_deref().filter(|v| !v.is_empty())?))),
         ),
-        difference(
-            "Positions",
-            open.iter().filter_map(|p| {
-                let map = data.positions.get(&p.id).filter(|v| !v.is_empty())?;
-                let order = match stereo_reversed(map) {
-                    Some(reversed) => Order::Stereo { reversed },
-                    None => Order::Raw(map),
-                };
-                Some((p.id, order))
-            }),
-        ),
+        positions,
         destination_difference(open, data),
     ];
     let labels = fields.into_iter().flatten();
@@ -316,10 +334,6 @@ fn empty_text(lang: Lang, filter: Filter, query: &str, known: bool) -> &'static 
         );
     }
     match filter {
-        Filter::Protection => lang.tr(
-            "No saved protection choices.",
-            "Aucun choix de protection enregistré.",
-        ),
         _ if !known => lang.tr(
             "Playback activity is unknown.",
             "L’activité des lectures est inconnue.",
@@ -366,34 +380,6 @@ fn show(label: &Label, text: &str) {
         }
     }
     label.set_visible(!text.is_empty());
-}
-
-fn request(lang: Lang, app: &App, filter: Filter) -> String {
-    if filter != Filter::Protection || !app.protection.enabled {
-        return String::new();
-    }
-    let gain = factor_text(lang, Some(app.protection.desired_gain()));
-    if app.members.iter().any(|m| {
-        app.protection
-            .requested_gain(m.identity.inheritance)
-            .is_some()
-    }) {
-        format!(
-            "{}  {gain}  ·  {}",
-            lang.tr("Requested gain", "Gain souhaité"),
-            lang.not_applied()
-        )
-    } else {
-        format!(
-            "{}  {gain}  ·  {}  ·  {}",
-            lang.tr("Group gain", "Gain du groupe"),
-            lang.not_applied(),
-            lang.tr(
-                "All identities excluded",
-                "Toutes les identités sont exclues"
-            )
-        )
-    }
 }
 
 fn last_readings(lang: Lang, app: &App, data: &Snapshot) -> String {
@@ -475,19 +461,16 @@ struct Card {
     status: Label,
     star: Button,
     favorite: Rc<Cell<bool>>,
-    request: Label,
+    navigate: Navigate,
     live: gtk::Box,
     differences: Label,
-    streams: gtk::FlowBox,
-    compare: gtk::ToggleButton,
-    comparison: Comparison,
+    comparison: Rc<Comparison>,
     last: Label,
     report: Label,
-    rows: BTreeMap<PlaybackId, Reading>,
 }
 
 impl Card {
-    fn new(lang: Lang, app: Option<&App>, open_history: Option<OpenHistory>) -> Self {
+    fn new(lang: Lang, app: Option<&App>, navigate: Navigate, columns: &Columns) -> Self {
         let root = gtk::Box::new(Vertical, 0);
         root.add_css_class("card");
         let header = gtk::Box::new(Horizontal, 3);
@@ -537,7 +520,7 @@ impl Card {
         info.append(&status);
         contents.append(&info);
         header.append(&contents);
-        if let (Some(app), Some(open)) = (app, open_history) {
+        if let Some(app) = app {
             let history = Button::builder().valign(Align::Center).build();
             history.set_widget_name("app-journal");
             let face = gtk::Box::new(Horizontal, 5);
@@ -552,7 +535,8 @@ impl Card {
             history.set_tooltip_text(Some(&tip));
             history.update_property(&[Property::Label(&tip)]);
             let id = app.id;
-            history.connect_clicked(move |_| open(id, name.clone()));
+            let open = navigate.clone();
+            history.connect_clicked(move |_| open(Destination::Journal(id, name.clone(), None)));
             header.append(&history);
         }
         let star = Button::builder()
@@ -578,44 +562,28 @@ impl Card {
         differences.set_tooltip_text(Some(explanation));
         differences.update_property(&[Property::Description(explanation)]);
         live.append(&differences);
-        let streams = gtk::FlowBox::builder()
-            .min_children_per_line(1)
-            .max_children_per_line(2)
-            .column_spacing(4)
-            .row_spacing(4)
-            .selection_mode(gtk::SelectionMode::None)
-            .activate_on_single_click(false)
-            .build();
-        live.append(&streams);
+        let comparison = Comparison::new(
+            lang,
+            &live,
+            columns.legend(lang),
+            &header,
+            &contents,
+            &differences,
+        );
         live.set_visible(false);
         root.append(&live);
-        let request = wrapping();
-        request.add_css_class("heading");
-        request.set_margin_start(16);
-        request.set_margin_end(16);
-        request.set_margin_bottom(12);
-        request.set_visible(false);
-        root.append(&request);
-
         let actions = inset(6);
         let controls = gtk::Box::new(Horizontal, 8);
-        let comparison = Comparison::new();
-        let compare = disclosure(
-            lang.tr("Compare now", "Comparer maintenant"),
-            &comparison.root,
-        );
-        compare.set_widget_name("compare-now");
-        compare.set_hexpand(true);
-        controls.append(&compare);
         let drawer = gtk::Box::new(Vertical, 9);
         let sources = disclosure("Sources", &drawer);
         sources.set_tooltip_text(Some(lang.tr(
             "Last readings, identities and sources",
             "Dernières mesures, identités et sources",
         )));
+        sources.add_css_class("flat");
         controls.append(&sources);
         actions.append(&controls);
-        actions.append(&comparison.root);
+
         actions.append(&drawer);
         actions.set_visible(app.is_some());
         root.append(&actions);
@@ -634,21 +602,19 @@ impl Card {
             .visible(app.is_some())
             .build();
         drawer.append(&sources);
+        drawer.append(&lookup(lang, app, None, &navigate));
 
         Self {
             root,
             status,
             star,
             favorite: Rc::default(),
-            request,
+            navigate,
             live,
             differences,
-            streams,
-            compare,
             comparison,
             last,
             report,
-            rows: BTreeMap::new(),
         }
     }
 
@@ -669,31 +635,55 @@ impl Card {
             show(&self.differences, &differences(lang, open, data));
         }
         self.live.set_visible(!open.is_empty());
-        let comparable = app.is_some() && open.len() > 1;
-        self.compare.set_visible(comparable);
         self.comparison
-            .root
-            .set_visible(comparable && self.compare.is_active());
-        self.comparison
-            .update(lang, if comparable { open } else { &[] }, data);
-        self.streams
-            .set_max_children_per_line(if open.len() < 2 { 1 } else { 2 });
-        self.rows.retain(|id, row| {
-            if open.iter().any(|p| p.id == *id) {
-                return true;
-            }
-            self.streams.remove(&row.tile);
-            false
-        });
-        for p in open {
-            let row = self.rows.entry(p.id).or_insert_with(|| {
-                let row = Reading::new(lang, p.id, columns);
-                self.streams.append(&row.tile);
-                row
-            });
-            row.update(lang, p, app, data);
-        }
+            .update(open, app, data, columns, &self.navigate);
     }
+}
+
+fn lookup(
+    lang: Lang,
+    app: Option<&App>,
+    opening: Option<PlaybackId>,
+    navigate: &Navigate,
+) -> Button {
+    let button = Button::new();
+    button.set_widget_name(if opening.is_some() {
+        "stream-settings"
+    } else {
+        "source-settings"
+    });
+    let label = wrapping();
+    label.set_text(lang.tr("Find saved settings", "Rechercher les réglages mémorisés"));
+    label.set_xalign(0.5);
+    button.set_child(Some(&label));
+    let id = app.map(|a| a.id);
+    let go = navigate.clone();
+    button.connect_clicked(move |_| go(Destination::Settings(id, opening)));
+    button
+}
+
+fn journal(lang: Lang, app: &App, id: PlaybackId, navigate: &Navigate, compact: bool) -> Button {
+    let title = format!(
+        "{} #{}",
+        lang.tr("Journal for playback", "Journal du flux"),
+        id.0
+    );
+    let button = if compact {
+        Button::from_icon_name("document-open-recent-symbolic")
+    } else {
+        Button::with_label(&title)
+    };
+    button.set_tooltip_text(Some(&title));
+    button.update_property(&[Property::Label(&title)]);
+    button.set_widget_name(if compact {
+        "compare-journal"
+    } else {
+        "stream-journal"
+    });
+    button.add_css_class("flat");
+    let (owner, label, go) = (app.id, app.label.clone(), navigate.clone());
+    button.connect_clicked(move |_| go(Destination::Journal(owner, label.clone(), Some(id))));
+    button
 }
 
 fn disclosure(title: &str, content: &impl IsA<gtk::Widget>) -> gtk::ToggleButton {
@@ -734,7 +724,6 @@ fn inset(spacing: i32) -> gtk::Box {
 // Share widths across cards so changing the number of openings does not
 // move the unity mark on just one meter.
 struct Columns {
-    prefix: gtk::SizeGroup,
     id: gtk::SizeGroup,
     gain: gtk::SizeGroup,
     ceiling: gtk::SizeGroup,
@@ -746,7 +735,6 @@ impl Columns {
     fn new() -> Self {
         let group = || gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
         Self {
-            prefix: group(),
             id: group(),
             gain: group(),
             ceiling: group(),
@@ -759,10 +747,7 @@ impl Columns {
         let line = gtk::Box::new(Horizontal, 4);
         line.add_css_class("caption");
         line.add_css_class("dim-label");
-        let prefix = Label::new(None);
-        self.prefix.add_widget(&prefix);
-        line.append(&prefix);
-        let id = Label::new(None);
+        let id = Label::new(Some(lang.tr("Playback", "Flux")));
         self.id.add_widget(&id);
         line.append(&id);
         let scale = gtk::Grid::builder()
@@ -780,9 +765,20 @@ impl Columns {
         let ceiling = Label::new(Some(lang.tr("Ceiling", "Plafond")));
         self.ceiling.add_widget(&ceiling);
         line.append(&ceiling);
-        let mute = Label::new(Some(lang.tr("Mute", "Son")));
+        let mute = Label::new(Some(""));
+        mute.set_width_request(16);
         self.mute.add_widget(&mute);
         line.append(&mute);
+        for (field, w) in [
+            (lang.tr("Mute", "Sourdine"), 132),
+            ("Destination", 189),
+            ("", 104),
+        ] {
+            let title = Label::new(Some(field));
+            title.set_width_request(w);
+            title.set_xalign(0.);
+            line.append(&title);
+        }
         line
     }
 }
@@ -821,7 +817,16 @@ fn mute_state(lang: Lang, mute: Option<bool>) -> (&'static str, &'static str) {
 }
 
 struct Reading {
-    tile: gtk::FlowBoxChild,
+    tile: gtk::Box,
+    normal: gtk::Box,
+    levels: gtk::Box,
+    bottom: gtk::Box,
+    layout: Cell<Option<(bool, bool)>>,
+    individual: gtk::Box,
+    details: gtk::ToggleButton,
+    matrix: comparison::Row,
+    exact: Label,
+    caption: Label,
     state: Label,
     positions: Label,
     destination: Label,
@@ -839,45 +844,31 @@ struct Reading {
 }
 
 impl Reading {
-    fn new(lang: Lang, id: PlaybackId, columns: &Columns) -> Self {
+    fn new(
+        lang: Lang,
+        id: PlaybackId,
+        columns: &Columns,
+        app: Option<&App>,
+        navigate: &Navigate,
+    ) -> Self {
         let name_prefix = lang.tr("Playback", "Flux");
         let title = format!("{name_prefix} #{}", id.0);
-        let content = gtk::Box::builder()
-            .orientation(Vertical)
-            .margin_start(9)
-            .margin_end(9)
-            .margin_top(8)
-            .margin_bottom(6)
-            .build();
-        let frame = gtk::Frame::builder().child(&content).build();
-        let tile = gtk::FlowBoxChild::builder()
-            .child(&frame)
-            .width_request(228)
-            .focusable(false)
-            .valign(Align::Start)
-            .build();
-        content.append(&columns.legend(lang));
-        let body = gtk::Box::new(Horizontal, 4);
-        content.append(&body);
-        let prefix = gtk::Box::new(Vertical, 0);
-        let playback = Label::new(Some(name_prefix));
-        playback.set_height_request(28);
-        playback.set_xalign(0.);
-        playback.add_css_class("caption-heading");
-        prefix.append(&playback);
-        let arrow = Label::new(Some("→"));
-        arrow.add_css_class("caption");
-        arrow.add_css_class("dim-label");
-        prefix.append(&arrow);
-        columns.prefix.add_widget(&prefix);
-        body.append(&prefix);
-        let line = gtk::Box::new(Vertical, 0);
-        body.append(&line);
+        let tile = gtk::Box::new(Vertical, 2);
+        tile.set_widget_name(&format!("playback-{}", id.0));
+        tile.append(&gtk::Separator::new(Horizontal));
+        let normal = gtk::Box::new(Vertical, 0);
+        tile.append(&normal);
+        let matrix =
+            comparison::Row::new(lang, id, app.map(|a| journal(lang, a, id, navigate, true)));
+        tile.append(&matrix.root);
+        let individual = gtk::Box::new(Vertical, 2);
+        tile.append(&individual);
         let levels = gtk::Box::new(Horizontal, 4);
         levels.set_height_request(28);
-        line.append(&levels);
+        normal.append(&levels);
         let number = format!("#{}", id.0);
         let name = Label::new(Some(&number));
+        name.set_widget_name("stream-id");
         name.set_xalign(0.);
         name.set_selectable(true);
         name.add_css_class("heading");
@@ -892,6 +883,7 @@ impl Reading {
         let gain = Rc::new(Cell::new(None));
         let current = gain.clone();
         let value = Label::builder().width_chars(5).selectable(true).build();
+        value.set_widget_name("stream-gain");
         value.add_css_class("caption-heading");
         columns.gain.add_widget(&value);
         let extra = value.clone();
@@ -909,10 +901,12 @@ impl Reading {
         levels.append(&gauge);
         levels.append(&value);
         let ceiling = Label::builder().width_chars(5).selectable(true).build();
+        ceiling.set_widget_name("stream-ceiling");
         ceiling.add_css_class("caption");
         columns.ceiling.add_widget(&ceiling);
         levels.append(&ceiling);
         let mute = Image::new();
+        mute.set_widget_name("stream-mute");
         columns.mute.add_widget(&mute);
         levels.append(&mute);
         let destination = Label::builder()
@@ -922,24 +916,34 @@ impl Reading {
             .max_width_chars(25)
             .build();
         destination.add_css_class("caption");
-        line.append(&destination);
-        let bottom = gtk::Box::new(Horizontal, 4);
+        destination.set_widget_name("stream-destination");
+        let bottom = gtk::Box::new(Horizontal, 6);
+        bottom.append(&destination);
+        bottom.append(&matrix.count);
         let state = wrapping();
+        state.set_widget_name("stream-state");
+        state.set_wrap_mode(gtk::pango::WrapMode::Word);
         state.add_css_class("caption-heading");
-        state.set_hexpand(true);
-        state.set_max_width_chars(18);
+        state.set_max_width_chars(16);
         bottom.append(&state);
         let mirror = gtk::Box::new(Vertical, 4);
         let details = disclosure(lang.tr("Details", "Détails"), &mirror);
+        details.set_widget_name("stream-details");
         details.add_css_class("flat");
         let tip = format!("{} · {title}", lang.tr("Details", "Détails"));
         details.update_property(&[Property::Label(&tip)]);
         bottom.append(&details);
-        content.append(&bottom);
-        content.append(&mirror);
-        let caption = Label::new(Some(
-            lang.tr("Channels · received order", "Canaux · ordre reçu"),
-        ));
+        tile.insert_child_after(&bottom, Some(&matrix.root));
+        individual.append(&mirror);
+        mirror.set_margin_bottom(10);
+        if let Some(app) = app {
+            mirror.append(&journal(lang, app, id, navigate, false));
+        }
+        let exact = wrapping();
+        exact.set_selectable(true);
+        exact.add_css_class("caption");
+        mirror.append(&exact);
+        let caption = wrapping();
         caption.add_css_class("caption-heading");
         mirror.append(&caption);
         let pair = gtk::Box::new(Horizontal, 9);
@@ -967,8 +971,18 @@ impl Reading {
         links.set_selectable(true);
         links.set_margin_top(4);
         mirror.append(&links);
+        mirror.append(&lookup(lang, app, Some(id), navigate));
         Self {
             tile,
+            normal,
+            levels,
+            bottom,
+            layout: Cell::default(),
+            individual,
+            details,
+            matrix,
+            exact,
+            caption,
             state,
             positions,
             destination,
@@ -986,11 +1000,53 @@ impl Reading {
         }
     }
 
-    fn update(&self, lang: Lang, p: &Playback, app: Option<&App>, data: &Snapshot) {
+    fn arrange(&self, wide: bool, comparing: bool) {
+        if self.layout.replace(Some((wide, comparing))) == Some((wide, comparing)) {
+            return;
+        }
+        self.normal.set_visible(!comparing);
+        self.matrix.root.set_visible(comparing);
+        self.bottom.set_visible(!wide);
+        self.destination.set_visible(!comparing);
+        self.state.set_visible(!comparing);
+        let parent = if wide { &self.levels } else { &self.bottom };
+        comparison::move_to(&self.state, parent);
+        comparison::move_to(&self.destination, parent);
+        self.state.set_width_request(if wide { 132 } else { -1 });
+        self.state.set_hexpand(false);
+        self.destination
+            .set_width_request(if wide { 189 } else { -1 });
+        self.destination.set_hexpand(!wide);
+        self.destination
+            .set_max_width_chars(if wide { 1 } else { 25 });
+        self.details
+            .set_width_request(if wide && !comparing { 104 } else { -1 });
+        self.details
+            .child()
+            .unwrap()
+            .first_child()
+            .unwrap()
+            .set_visible(!(wide && comparing));
+        self.matrix.arrange(wide, &self.bottom);
+        comparison::move_to(
+            &self.details,
+            if comparing && wide {
+                &self.matrix.line
+            } else {
+                parent
+            },
+        );
+        if !comparing {
+            self.matrix.count.set_visible(false);
+        }
+    }
+
+    fn update(&self, lang: Lang, p: &Playback, data: &Snapshot) {
         let connections = data.connections.get(&p.id);
         let summary = lang.connections(connections);
         if self.destination.text() != summary {
             show(&self.destination, &summary);
+            self.destination.set_visible(self.normal.get_visible());
             self.destination.set_tooltip_text(Some(&summary));
             let description = format!("{} #{} · {summary}", lang.tr("Playback", "Flux"), p.id.0);
             self.destination
@@ -1039,6 +1095,7 @@ impl Reading {
         let (icon, title) = mute_state(lang, p.mute);
         if self.mute.icon_name().as_deref() != Some(icon) {
             show(&self.state, title);
+            self.state.set_visible(self.normal.get_visible());
             self.mute.set_icon_name(Some(icon));
             self.mute.set_tooltip_text(Some(title));
             self.mute.update_property(&[Property::Label(title)]);
@@ -1052,17 +1109,35 @@ impl Reading {
         }
 
         let map = data.positions.get(&p.id).map(Vec::as_slice);
-        show(&self.positions, &comparison::channel_detail(lang, p, map));
-        // The mirror always follows received order, even for reversed stereo.
-        if let Some([first, second]) = p.channels.as_deref() {
+        show(&self.positions, &measurements::channel_detail(lang, p, map));
+        show(
+            &self.exact,
+            &format!(
+                "Gain {}  ·  {} {}  ·  {}",
+                lang.exact_factor(p.gain),
+                lang.tr("Ceiling", "Plafond"),
+                lang.exact_factor(p.ceiling),
+                title
+            ),
+        );
+        let pair = stereo(p.channels.as_deref(), map);
+        show(
+            &self.caption,
+            if pair.is_some() {
+                lang.tr("Channels by side", "Canaux par côté")
+            } else {
+                lang.tr("Channels · received order", "Canaux · ordre reçu")
+            },
+        );
+        if let Some([a, b]) = p.channels.as_deref() {
             self.pair.set_visible(true);
-            self.other.set_visible(false);
-            self.first.update(lang, 1, *first);
-            self.second.update(lang, 2, *second);
+            let ([left, right], rev) = pair.unwrap_or(([*a, *b], false));
+            self.first.update(lang, if rev { 2 } else { 1 }, left);
+            self.second.update(lang, if rev { 1 } else { 2 }, right);
         } else {
             self.pair.set_visible(false);
-            show(&self.other, &lang.playbacks(std::slice::from_ref(p), app));
         }
+        show(&self.other, &lang.channels(p.channels.as_deref()));
     }
 }
 
@@ -1175,7 +1250,13 @@ impl Channel {
     }
 
     fn update(&self, lang: Lang, index: u8, level: f64) {
-        if self.level.replace(level) != level || self.text.text().is_empty() {
+        let changed = self.level.replace(level) != level;
+        if changed
+            || !self
+                .text
+                .text()
+                .starts_with(&format!("{} {index} · ", lang.tr("Ch.", "Can.")))
+        {
             let exact = format!(
                 "{} {index} · {}",
                 lang.tr("Channel", "Canal"),
@@ -1202,7 +1283,7 @@ mod tests {
     use crate::i18n::Lang::{En, Fr};
     use gtk::cairo::{Context, Format, ImageSurface};
     use gtk::gdk::RGBA;
-    use volume_scout_core::{AppIdScope, AudioProperties, Catalog, IdentityId, Inheritance};
+    use volume_scout_core::{AppIdScope, AudioProperties, Catalog, IdentityId};
 
     pub(super) fn playback(number: u64) -> Playback {
         Playback {
@@ -1221,7 +1302,11 @@ mod tests {
         let data = Snapshot::from(&Catalog::new([]).unwrap());
         let mut open = (1..=4).map(playback).collect::<Vec<_>>();
         assert!(differences(Fr, &open, &data).is_empty());
+        assert!(summary(Fr, &open).contains("Gain commun 1×"));
+        open[2].gain = None;
+        assert!(!summary(Fr, &open).contains("Gain commun"));
         open[2].gain = Some(0.25);
+        assert!(!summary(Fr, &open).contains("Gain commun"));
         assert_eq!(differences(Fr, &open, &data), "Différences · #3 · Gain");
         open[2].mute = Some(true);
         open.swap(0, 2);
@@ -1268,6 +1353,15 @@ mod tests {
         }
         assert!(differences(Fr, &open, &data).is_empty());
         data.positions.get_mut(&open[0].id).unwrap().reverse();
+        assert_eq!(
+            differences(Fr, &open, &data),
+            "Différences · #1 · Positions"
+        );
+        data.positions
+            .insert(open[0].id, vec!["0".into(), "4".into()]);
+        assert!(differences(Fr, &open, &data).is_empty());
+        data.positions
+            .insert(open[0].id, vec!["UNK".into(), "3".into()]);
         assert_eq!(
             differences(Fr, &open, &data),
             "Différences · #1 · Positions"
@@ -1332,6 +1426,10 @@ mod tests {
 
     #[test]
     fn distinct_search_results_and_unknown_inventory() {
+        let open = [playback(11), playback(21)];
+        assert_eq!(matches_number(&open, "#1"), Some(false));
+        assert_eq!(matches_number(&open, "#11"), Some(true));
+        assert_eq!(matches_number(&open, "11"), None);
         let mut catalog = Catalog::new([]).unwrap();
         for binary in ["Player-A", "Player-B"] {
             catalog
@@ -1358,7 +1456,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_origin_is_independent_of_activity_and_preferences() {
+    fn reading_origin_is_independent_of_activity() {
         let id = IdentityId(1);
         let mut c = Catalog::new([(id, "Radio".into())]).unwrap();
         let mut p = Playback {
@@ -1382,31 +1480,6 @@ mod tests {
         assert!(origin(&c).contains("open playback #7"));
         c.replace_playbacks(Some(vec![])).unwrap();
         assert!(origin(&c).contains("closed playback #7"));
-        let mut frame = Snapshot::from(&c);
-        frame.suspended = true;
-        let app = &mut frame.apps[0];
-        app.protection.enabled = true;
-        app.protection.custom_gain = Some(0.875);
-        let details = Fr.details(&frame.apps[0], &frame);
-        assert!(details.contains("Suspension globale demandée"));
-        assert!(details.contains("Gain souhaité 0,875× · Non appliqué"));
-        frame.suspended = false;
-        let details = En.details(&frame.apps[0], &frame);
-        assert!(details.contains("Global suspension not requested"));
-        assert!(details.contains("Requested gain 0.875× · Not applied"));
-        let app = &mut frame.apps[0];
-        assert_eq!(
-            request(En, app, Filter::Protection),
-            "Requested gain  0.875×  ·  Not applied"
-        );
-        app.members[0].identity.inheritance = Inheritance::Exclude;
-        assert!(request(En, app, Filter::Protection).contains("All identities excluded"));
-        assert!(request(Fr, app, Filter::Main).is_empty());
-        assert!(request(Fr, app, Filter::Protection).contains("0,875×"));
-        assert!(
-            En.details(&frame.apps[0], &frame)
-                .contains("Excluded from protection")
-        );
     }
 
     #[test]

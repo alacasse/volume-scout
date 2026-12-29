@@ -133,7 +133,6 @@ impl From<&Catalog> for Snapshot {
 pub enum Filter {
     Main,
     All,
-    Protection,
 }
 
 impl Filter {
@@ -141,7 +140,6 @@ impl Filter {
         match self {
             Self::Main => app.favorite || app.open.as_ref().is_some_and(|p| !p.is_empty()),
             Self::All => true,
-            Self::Protection => app.protection.enabled,
         }
     }
 }

@@ -16,12 +16,20 @@ impl SaveError {
                 )
                 .into(),
             Self::Export(error) => preference_hint(lang, error).into(),
-            Self::File(diagnostics) => describe(lang, diagnostics),
+            Self::File(diagnostics) => panel_message(lang, diagnostics),
         }
     }
 }
 
 pub fn describe(lang: Lang, diagnostics: &[Diagnostic]) -> String {
+    messages(lang, diagnostics, |_| true)
+}
+
+fn messages(
+    lang: Lang,
+    diagnostics: &[Diagnostic],
+    show_property: impl Fn(&Diagnostic) -> bool,
+) -> String {
     diagnostics
         .iter()
         .map(|d| {
@@ -29,13 +37,37 @@ pub fn describe(lang: Lang, diagnostics: &[Diagnostic]) -> String {
             if let Some((line, column)) = d.position {
                 location.push_str(&format!(":{line}:{column}"));
             }
-            if !d.property.is_empty() {
+            if !d.property.is_empty() && show_property(d) {
                 location.push_str(&format!(" · {}", d.property));
             }
             format!("{location} — {}", hint(lang, d))
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn legacy_key(key: &str) -> bool {
+    matches!(
+        key,
+        "protection" | "protected" | "suspended" | "gain" | "excluded"
+    )
+}
+
+// Keep the exact file position and corrective hint for legacy settings.
+// A duplicate key can be reported on its own, without its table name.
+pub(super) fn panel_message(lang: Lang, diagnostics: &[Diagnostic]) -> String {
+    let legacy = |d: &Diagnostic| {
+        d.property.starts_with("protection.")
+            || d.property
+                .rsplit('.')
+                .next()
+                .is_some_and(|key| legacy_key(key.trim_matches(['\'', '"'])))
+    };
+    if diagnostics.iter().any(legacy) {
+        messages(lang, diagnostics, |d| !legacy(d))
+    } else {
+        describe(lang, diagnostics)
+    }
 }
 
 fn preference_hint(lang: Lang, error: &PreferenceError) -> &'static str {
@@ -86,6 +118,10 @@ fn hint(lang: Lang, diagnostic: &Diagnostic) -> String {
         Expected::Toml => lang.tr("Correct the TOML syntax.", "Corrigez la syntaxe TOML."),
         Expected::UniqueKey => lang.tr("Remove the duplicate key.", "Retirez la clé en double."),
         Expected::KnownKeys(keys) => {
+            let keys = keys.iter().copied().filter(|k| !legacy_key(k)).collect::<Vec<_>>();
+            if keys.is_empty() {
+                return lang.tr("Unknown key. Check the spelling.", "Clé inconnue. Vérifiez l’orthographe.").into();
+            }
             let keys = keys.join(", ");
             return match lang {
                 Lang::En => format!("Unknown key. Choose from {keys}."),
@@ -137,7 +173,10 @@ impl Lang {
             }
             ProfileDiagnostic::Line(line, problem) => {
                 let reason = match problem {
-                    ProfileProblem::UnsupportedType => self.tr("Unsupported profile type skipped. Recognized profiles are up to date.", "Type de profil non pris en charge ignoré. Les profils reconnus sont à jour."),
+                    ProfileProblem::UnsupportedType => self.tr(
+                        "Unsupported profile type skipped. The last complete scan covers only recognized settings.",
+                        "Ce type de profil non pris en charge a été ignoré. Le dernier relevé complet porte uniquement sur les réglages reconnus.",
+                    ),
                     ProfileProblem::InvalidLine => self.tr("Malformed section or assignment.", "Section ou affectation mal formée."),
                     ProfileProblem::WrongSection => self.tr("Profile outside [stream-properties].", "Profil en dehors de [stream-properties]."),
                     ProfileProblem::InvalidKey => self.tr("Malformed, empty or oversized profile key.", "Clé de profil mal formée, vide ou trop longue."),

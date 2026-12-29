@@ -220,6 +220,18 @@ class Client:
         print(f"Journal {field}: {len(self.rows)} rows.", flush=True)
         return self.rows
 
+    def check_controls(self, *, check_sort=False):
+        # Each mode gets a GTK tick before its mapped labels are inspected.
+        self.controls.clear()
+        self.comparisons.clear()
+        self.command("compare", "switched")
+        if check_sort:
+            self.command("sort-gain", "switched")
+            self.command("reverse-gain", "ascending")
+            self.command("sort-id", "descending")
+        self.command("read-comparison", "switched")
+        self.command("controls", "controls")
+
     def reception(self, epoch, number, change, *players):
         self.received += 1
         if match := re.fullmatch(r"Some\(Props\(Serial\((\d+)\), PlaybackId\((\d+)\)\)\)", change):
@@ -303,16 +315,23 @@ class Client:
                         require(f"Playback #{pid}   Gain {gain:g}   ·   {state}   ·   Mixing ceiling "
                                 f"{self.graph.ceilings[name]:g}×|Channels  {left:g} · {right:g}" in blocks,
                                 f"wrong source report for {name}: {blocks}")
+            elif event in ("ascending", "descending"):
+                order = [self.names[n.removeprefix("#")] for n in fields]
+                wanted = sorted(self.active, key=lambda name: self.graph.levels[name][0],
+                                reverse=event == "descending")
+                require(order == wanted, f"wrong {event} gain order: {fields}")
             elif event == "comparison":
-                heading, *values, path = fields
-                name = self.names[heading.removeprefix("Playback #")]
+                heading, *values, path, count = fields
+                name = self.names[heading.removeprefix("#")]
                 gain, mute, (left, right) = self.graph.levels[name]
-                require(heading.startswith("Playback #") and name not in self.comparisons
+                require(heading.startswith("#") and name not in self.comparisons
                         and values == [f"{gain:g}×", f"{self.graph.ceilings[name]:g}×",
-                                       "On" if mute else "Off", f"Left {left:g} · Right {right:g}",
+                                       "On" if mute else "Off", f"{left:g}", f"{right:g}",
                                        f"{left:g} · {right:g}", "Left · Right"],
                         f"wrong current comparison: {fields}")
                 check_summary(path, self.views[name], self.nodes)
+                require(count == f"Direct links · {len(expected(self.graph, name)[1])}",
+                        f"wrong direct link count: {fields}")
                 self.comparisons.add(name)
             elif event == "control":
                 name = self.names[fields[0][1:]]
@@ -324,11 +343,11 @@ class Client:
             elif event == "controls":
                 require(self.controls.keys() == self.active, "missing mapped controls")
                 require(self.comparisons == self.active, "missing current comparison")
-                self.comparisons.clear()
             elif event == "card":
                 name = self.names[fields[0][1:]]
-                require(name not in self.cards and fields[1:3] ==
-                        [f"{self.graph.levels[name][0]:g}×", f"{self.graph.ceilings[name]:g}×"],
+                gain, mute, _ = self.graph.levels[name]
+                require(name not in self.cards and fields[1:-1] ==
+                        [f"{gain:g}×", f"{self.graph.ceilings[name]:g}×", "Muted" if mute else "Unmuted"],
                         f"duplicate card or wrong settings: {fields}")
                 self.cards[name] = fields[-1]
             elif event == "cards":
@@ -337,8 +356,11 @@ class Client:
                     check_summary(label, self.views[name], self.nodes)
             elif event == "row":
                 self.rows.append(fields)
+            elif event == "empty":
+                require(fields == ["Positions  0", "Settings tracking  0", "Links  0"],
+                        f"wrong disabled filters: {fields}")
             else:
-                require(event in ("opened", "filtered", "inspected", "home", "end", "resized"),
+                require(event in ("opened", "filtered", "inspected", "home", "end", "resized", "switched"),
                         f"unexpected {event}")
             if condition(event):
                 return
@@ -436,12 +458,15 @@ def check_control_row(row, pid, field, previous, current, before, after):
     else:
         pairs = [("Gain", a[0], b[0])]
     for label, old, new in pairs:
+        trend = ""
+        if field == "channels":
+            trend = "↗ Up|" if new > old else "↘ Down|" if new < old else "Same|"
         if field == "mute":
             summary = "Mute turned " + new.lower()
         else:
             old, new = f"{old:g}×", f"{new:g}×"
             summary = f"{label} {old} → {new}"
-        require(summary in caption and f"|{old}|{label}|{new}|" in f"{inspector}|",
+        require(summary in caption and f"|{old}|{label}|{new}|{trend}" in f"{inspector}|",
                 f"wrong visible {label} comparison: {row}")
     for side, received, graph in [("Before", previous, before), ("After", current, after)]:
         gain, mute, channels = graph.levels["A"]
@@ -455,7 +480,7 @@ def control_cases(client, app):
     """Compare one real widget update and one inspector row per stimulus."""
     pid, = [k for k, name in client.names.items() if name == "A"]
     initial = client.graph
-    client.command("controls", "controls")
+    client.check_controls(check_sort=True)
     rows = {}
     for field, low, original in [("gain", 0.125, 0.5), ("ceiling", 0.5, 10.0),
                                  ("mute", True, False), ("channels", [0.25, 0.5], [0.625, 0.75])]:
@@ -469,8 +494,7 @@ def control_cases(client, app):
             rows[field].append((previous, client.props["A"], before, client.graph))
             client.command("release", "released")
             client.barrier(client.graph)
-            client.controls.clear()
-            client.command("controls", "controls")
+            client.check_controls()
             print(f"pw-dump and widgets match {field} at {client.props['A']}: "
                   f"{client.graph.levels}, ceilings={client.graph.ceilings}", flush=True)
     initial.confirm(app)
@@ -483,8 +507,9 @@ def control_cases(client, app):
         for row, step in zip(reversed(filtered), steps):
             check_control_row(row, pid, field, *step)
             displayed.append(row)
-    for field in ("map", "tracking", "links"):
-        require(not client.history(field), f"unexpected {field} change")
+    # Empty categories are disabled. Check their displayed counts, then
+    # verify the full list contains exactly the expected changes.
+    client.command("empty-filters", "empty")
     require(client.history("all") == displayed[::-1], "unexpected combined control history")
     client.rows = []
     client.command("home", "home")

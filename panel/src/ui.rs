@@ -9,22 +9,22 @@ use crate::{
     model::Filter,
 };
 use cards::Cards;
-use gtk4::{self as gtk, Label, Orientation, glib, prelude::*};
+use gtk4::{self as gtk, Label, Orientation, gdk, glib, prelude::*};
 use history::History;
-use libadwaita as adw;
+use libadwaita::{self as adw, prelude::BreakpointBinExt};
 use profiles::Profiles;
 use std::{cell::Cell, rc::Rc};
-use volume_scout_core::ApplicationId;
+use volume_scout_core::{ApplicationId, PlaybackId};
 use volume_scout_native::ProfileDiagnostic;
 
 type SendCommand = Rc<dyn Fn(Command)>;
 
-enum HistoryAction {
-    Open(ApplicationId, String),
-    Clear,
+enum Destination {
+    Journal(ApplicationId, String, Option<PlaybackId>),
+    Settings(Option<ApplicationId>, Option<PlaybackId>),
 }
 
-type HistoryRequest = Rc<Cell<Option<HistoryAction>>>;
+type Navigate = Rc<dyn Fn(Destination)>;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum SaveState {
@@ -92,8 +92,8 @@ fn inset(content: &gtk::Box) {
 
 fn clamp(content: &gtk::Box) -> adw::Clamp {
     adw::Clamp::builder()
-        .maximum_size(760)
-        .tightening_threshold(640)
+        .maximum_size(1080)
+        .tightening_threshold(860)
         .child(content)
         .build()
 }
@@ -107,8 +107,28 @@ fn scroll(content: &gtk::Box) -> gtk::ScrolledWindow {
         .build()
 }
 
+fn scale_help(lang: Lang) -> gtk::MenuButton {
+    let scale = label();
+    scale.set_max_width_chars(32);
+    scale.set_text(lang.tr(
+        "Gain gauges run from 0 to 1.5× with a mark at 1×. The mixing ceiling is separate.",
+        "Gain de 0 à 1,5× sur toutes les jauges, avec un repère à 1×. Le plafond de mixage est distinct.",
+    ));
+    let title = lang.tr("Reading gain gauges", "Lire les jauges de gain");
+    let popover = gtk::Popover::builder().child(&scale).build();
+    let help = gtk::MenuButton::builder()
+        .icon_name("help-about-symbolic")
+        .has_frame(false)
+        .tooltip_text(title)
+        .popover(&popover)
+        .valign(gtk::Align::Center)
+        .build();
+    help.update_property(&[gtk::accessible::Property::Label(title)]);
+    help
+}
+
 struct Home {
-    root: gtk::Box,
+    root: adw::BreakpointBin,
     all: gtk::ToggleButton,
     search: gtk::SearchEntry,
     cards: Cards,
@@ -123,17 +143,35 @@ impl Home {
         send: SendCommand,
         save: Save,
         changed: &Rc<Cell<bool>>,
-        history: HistoryRequest,
+        navigate: Navigate,
     ) -> Self {
-        let root = gtk::Box::new(Orientation::Vertical, 0);
-        let inputs = gtk::Box::new(Orientation::Vertical, 10);
-        inset(&inputs);
-        inputs.set_margin_bottom(0);
+        let page = gtk::Box::new(Orientation::Vertical, 6);
+        let root = adw::BreakpointBin::builder()
+            .child(&page)
+            .vexpand(true)
+            .width_request(280)
+            .height_request(180)
+            .build();
+        let inputs = gtk::Grid::builder()
+            .column_spacing(8)
+            .row_spacing(6)
+            .margin_top(6)
+            .build();
+        let heading = gtk::Box::new(Orientation::Horizontal, 4);
+        let title = Label::new(Some("Applications"));
+        title.add_css_class("heading");
+        heading.append(&title);
+        heading.append(&scale_help(lang));
         let filters = gtk::Box::new(Orientation::Horizontal, 0);
         filters.add_css_class("linked");
-        filters.set_homogeneous(true);
+        filters.set_halign(gtk::Align::End);
+        filters.set_hexpand(true);
         let main =
             gtk::ToggleButton::with_label(lang.tr("Favorites & active", "Favoris et actives"));
+        if let Some(text) = main.child().and_downcast::<Label>() {
+            text.set_wrap(true);
+            text.set_justify(gtk::Justification::Center);
+        }
         main.set_active(true);
         let all = gtk::ToggleButton::builder()
             .label(lang.tr("All", "Toutes"))
@@ -143,18 +181,73 @@ impl Home {
         filters.append(&main);
         filters.append(&all);
         let search = gtk::SearchEntry::builder()
-            .placeholder_text(lang.tr("Search applications", "Rechercher une application"))
+            .placeholder_text(lang.tr(
+                "Application, identity or playback #11",
+                "Application, identité ou flux #11",
+            ))
             .visible(false)
             .build();
-        inputs.append(&filters);
-        inputs.append(&search);
-        root.append(&clamp(&inputs));
-        let open = Rc::new(move |id, name| history.set(Some(HistoryAction::Open(id, name))));
-        let cards = Cards::new(lang, send, save, Some(open));
-        let scroll = scroll(&cards.root);
+        search.set_hexpand(true);
+        inputs.attach(&heading, 0, 0, 1, 1);
+        inputs.attach(&search, 1, 0, 1, 1);
+        inputs.attach(&filters, 2, 0, 1, 1);
+        page.append(&inputs);
+
+        // Reflow the same entry without reparenting it or losing focus.
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            680.,
+            adw::LengthUnit::Sp,
+        ));
+        let layout = inputs.layout_manager().unwrap();
+        let cell = layout.layout_child(&search);
+        narrow.add_setter(&cell, "row", Some(&1.to_value()));
+        narrow.add_setter(&cell, "column", Some(&0.to_value()));
+        narrow.add_setter(&cell, "column-span", Some(&2.to_value()));
+        narrow.add_setter(
+            &layout.layout_child(&filters),
+            "column",
+            Some(&1.to_value()),
+        );
+        let cards = Cards::new(lang, send, save, navigate);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vexpand(true)
+            .child(&cards.root)
+            .build();
+        cards.root.set_margin_bottom(12);
+        for widget in [inputs.upcast_ref::<gtk::Widget>(), cards.root.upcast_ref()] {
+            widget.set_margin_start(12);
+            widget.set_margin_end(12);
+            narrow.add_setter(widget, "margin-start", Some(&6.to_value()));
+            narrow.add_setter(widget, "margin-end", Some(&6.to_value()));
+        }
+        root.add_breakpoint(narrow);
+        // Adwaita temporarily unmaps the page when changing breakpoints.
+        // Restore the entry's focus without selecting the existing query.
+        let editing = Rc::new(glib::WeakRef::<gtk::Text>::new());
+        let pending = editing.clone();
+        root.connect_current_breakpoint_notify(move |bin| {
+            let text = bin
+                .root()
+                .and_then(|r| r.focus())
+                .and_downcast::<gtk::Text>()
+                .filter(|text| text.is_ancestor(bin));
+            pending.set(text.as_ref());
+        });
+        page.connect_map(move |_| {
+            if let Some(text) = editing.upgrade() {
+                editing.set(None);
+                glib::idle_add_local_once(move || {
+                    if text.is_mapped() {
+                        text.grab_focus_without_selecting();
+                    }
+                });
+            }
+        });
         let main_position = scroll.vadjustment();
         let all_position = gtk::Adjustment::default();
-        root.append(&scroll);
+        page.append(&scroll);
 
         let redraw = changed.clone();
         all.connect_toggled(move |_| redraw.set(true));
@@ -190,54 +283,6 @@ impl Home {
             self.search.set_visible(self.all.is_active());
         }
         self.cards.update(update, filter, query);
-    }
-}
-
-struct Protection {
-    root: gtk::ScrolledWindow,
-    caption: Label,
-    cards: Cards,
-}
-
-impl Protection {
-    fn new(lang: Lang, send: SendCommand, save: Save) -> Self {
-        let content = gtk::Box::new(Orientation::Vertical, 12);
-        let heading = gtk::Box::new(Orientation::Vertical, 4);
-        let title = label();
-        title.add_css_class("title-3");
-        title.set_text(lang.saved_preferences());
-        let caption = label();
-        heading.append(&title);
-        heading.append(&caption);
-        content.append(&heading);
-        let cards = Cards::new(lang, send, save, None);
-        content.append(&cards.root);
-        Self {
-            root: scroll(&content),
-            caption,
-            cards,
-        }
-    }
-
-    fn update(&mut self, lang: Lang, update: &Update) {
-        let message = if !update.startup_errors.is_empty() {
-            lang.tr(
-                "Saved preferences are unavailable.",
-                "Les préférences enregistrées sont indisponibles.",
-            )
-            .to_owned()
-        } else {
-            format!(
-                "{}\n{}",
-                lang.suspension(update.snapshot.suspended),
-                lang.tr(
-                    "Volume Scout does not activate protection or apply requested gains.",
-                    "Volume Scout n’active pas la protection et n’applique pas les gains souhaités."
-                )
-            )
-        };
-        self.caption.set_text(&message);
-        self.cards.update(update, Filter::Protection, "");
     }
 }
 
@@ -294,6 +339,96 @@ impl Notices {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Home,
+    History,
+    Profiles,
+}
+
+enum Request {
+    Global(Page),
+    Context(Destination),
+}
+
+impl Request {
+    fn page(&self) -> Page {
+        match self {
+            Self::Global(page) => *page,
+            Self::Context(Destination::Journal(..)) => Page::History,
+            Self::Context(Destination::Settings(..)) => Page::Profiles,
+        }
+    }
+}
+
+// A tab can be selected while the worker is still loading its first frame.
+// Consume the last request only when the page can actually be rendered.
+fn next_frame<'a>(
+    current: Option<&'a Update>,
+    changed: &Cell<bool>,
+    pending: &Cell<Option<Request>>,
+) -> Option<(&'a Update, Option<Request>)> {
+    let update = current?;
+    let request = pending.take();
+    (changed.replace(false) || request.is_some()).then_some((update, request))
+}
+
+// The active tab can be clicked again to leave a scoped view. Listening
+// only for changes of the visible child would miss that activation.
+fn navigation(
+    lang: Lang,
+    root: &adw::ToolbarView,
+    request: &Rc<Cell<Option<Request>>>,
+    back: &gtk::Button,
+) -> [gtk::ToggleButton; 3] {
+    let bar = gtk::Box::new(Orientation::Horizontal, 4);
+    bar.add_css_class("toolbar");
+    bar.set_homogeneous(true);
+    let tabs = [
+        (Page::Home, lang.tr("Home", "Accueil"), "go-home-symbolic"),
+        (
+            Page::History,
+            lang.tr("History", "Historique"),
+            "document-open-recent-symbolic",
+        ),
+        (
+            Page::Profiles,
+            lang.tr("Saved settings", "Réglages mémorisés"),
+            "folder-symbolic",
+        ),
+    ]
+    .map(|(page, title, icon)| {
+        let content = gtk::Box::new(Orientation::Vertical, 2);
+        content.set_valign(gtk::Align::Center);
+        content.append(&gtk::Image::from_icon_name(icon));
+        let text = label();
+        text.set_text(title);
+        text.add_css_class("caption");
+        text.set_xalign(0.5);
+        text.set_justify(gtk::Justification::Center);
+        content.append(&text);
+        let button = gtk::ToggleButton::builder()
+            .child(&content)
+            .hexpand(true)
+            .build();
+        button.add_css_class("flat");
+        button.update_property(&[gtk::accessible::Property::Label(title)]);
+        let pending = request.clone();
+        button.connect_clicked(move |_| pending.set(Some(Request::Global(page))));
+        bar.append(&button);
+        button
+    });
+    for button in &tabs[1..] {
+        button.set_group(Some(&tabs[0]));
+    }
+    tabs[0].set_active(true);
+    root.add_bottom_bar(&clamp(&bar));
+
+    let pending = request.clone();
+    back.connect_clicked(move |_| pending.set(Some(Request::Global(Page::Home))));
+    tabs
+}
+
 pub struct Panel {
     pub root: adw::ToolbarView,
     pub save: Save,
@@ -301,14 +436,15 @@ pub struct Panel {
     demo: bool,
     title: adw::WindowTitle,
     notices: Notices,
-    pages: adw::ViewStack,
-    preferences: gtk::Button,
+    pages: gtk::Stack,
+    tabs: [gtk::ToggleButton; 3],
+    page: Page,
     home: Home,
-    protection: Protection,
     profiles: Profiles,
     history: History,
-    history_request: HistoryRequest,
+    request: Rc<Cell<Option<Request>>>,
     back: gtk::Button,
+    origin: glib::WeakRef<gtk::Widget>,
     changed: Rc<Cell<bool>>,
     current: Option<Update>,
 }
@@ -333,119 +469,31 @@ impl Panel {
 
         let changed = Rc::new(Cell::new(true));
         let save = Save::default();
-        let history_request = HistoryRequest::default();
-        let home = Home::new(
-            lang,
-            send.clone(),
-            save.clone(),
-            &changed,
-            history_request.clone(),
-        );
-        let protection = Protection::new(lang, send.clone(), save.clone());
+        let request = Rc::new(Cell::new(None));
+        let pending = request.clone();
+        let navigate: Navigate = Rc::new(move |to| pending.set(Some(Request::Context(to))));
+        let home = Home::new(lang, send.clone(), save.clone(), &changed, navigate);
         let profiles = Profiles::new(lang, send);
         let history = History::new(lang);
-        let pages = adw::ViewStack::builder()
+        let pages = gtk::Stack::builder()
             .vexpand(true)
             .vhomogeneous(false)
             .hhomogeneous(false)
             .build();
-        pages.add_titled_with_icon(
-            &home.root,
-            Some("home"),
-            lang.tr("Home", "Accueil"),
-            "go-home-symbolic",
-        );
-        pages.add_titled_with_icon(
-            &history.root,
-            Some("history"),
-            lang.tr("History", "Historique"),
-            "document-open-recent-symbolic",
-        );
-        pages.add_titled_with_icon(
-            &profiles.root,
-            Some("profiles"),
-            lang.tr("Profiles", "Profils"),
-            "folder-symbolic",
-        );
+        pages.add_child(&home.root);
+        pages.add_child(&history.root);
+        pages.add_child(&profiles.root);
         let back = gtk::Button::builder()
             .icon_name("go-previous-symbolic")
             .tooltip_text(lang.tr("Back to Home", "Retour à l’accueil"))
             .visible(false)
             .build();
-        let weak_pages = pages.downgrade();
-        back.connect_clicked(move |_| {
-            if let Some(pages) = weak_pages.upgrade() {
-                pages.set_visible_child_name("home");
-            }
-        });
-        let redraw = changed.clone();
-        let request = history_request.clone();
-        pages.connect_visible_child_notify(move |stack| {
-            if stack.visible_child_name().as_deref() != Some("history") {
-                request.set(Some(HistoryAction::Clear));
-            }
-            redraw.set(true);
-        });
-        let navigation = adw::ViewSwitcherBar::builder()
-            .stack(&pages)
-            .reveal(true)
-            .build();
-        root.add_bottom_bar(&navigation);
-
-        // Leave the selected tab (including a scoped history) intact while
-        // viewing preferences. Its own back button belongs to that tab.
-        let primary = gtk::Box::new(Orientation::Horizontal, 0);
-        primary.append(&back);
-        let preferences = gtk::Button::builder()
-            .icon_name("preferences-system-symbolic")
-            .tooltip_text(lang.saved_preferences())
-            .build();
-        preferences.update_property(&[gtk::accessible::Property::Label(lang.saved_preferences())]);
-        primary.append(&preferences);
-        header.pack_start(&primary);
-        let return_button = gtk::Button::builder()
-            .icon_name("go-previous-symbolic")
-            .tooltip_text(lang.tr("Back", "Retour"))
-            .visible(false)
-            .build();
-        header.pack_start(&return_button);
-        protection.root.set_visible(false);
-        for (button, show) in [(&preferences, true), (&return_button, false)] {
-            let redraw = changed.clone();
-            let saved = &protection.root;
-            button.connect_clicked(glib::clone!(
-                #[weak]
-                primary,
-                #[weak]
-                return_button,
-                #[weak]
-                preferences,
-                #[weak]
-                pages,
-                #[weak]
-                navigation,
-                #[weak]
-                saved,
-                move |_| {
-                    pages.set_visible(!show);
-                    navigation.set_visible(!show);
-                    primary.set_visible(!show);
-                    return_button.set_visible(show);
-                    saved.set_visible(show);
-                    if show {
-                        return_button.grab_focus();
-                    } else {
-                        preferences.grab_focus();
-                    }
-                    redraw.set(true);
-                }
-            ));
-        }
+        header.pack_start(&back);
+        let tabs = navigation(lang, &root, &request, &back);
         let notices = Notices::new();
         let content = gtk::Box::new(Orientation::Vertical, 0);
         content.append(&notices.root);
         content.append(&pages);
-        content.append(&protection.root);
         root.set_content(Some(&content));
         Self {
             root,
@@ -455,16 +503,38 @@ impl Panel {
             demo: false,
             notices,
             pages,
-            preferences,
+            tabs,
+            page: Page::Home,
             home,
-            protection,
             profiles,
             history,
-            history_request,
+            request,
             back,
+            origin: glib::WeakRef::new(),
             changed,
             current: None,
         }
+    }
+
+    // A disabled button can leave focus outside the toolbar. Bubble at the
+    // window so entries get first use of keys and navigation still works.
+    pub fn navigation_keys(&self) -> gtk::EventControllerKey {
+        let pending = self.request.clone();
+        let back = self.back.clone();
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            use gdk::{Key, ModifierType as Mod};
+            let page = match (modifiers & gtk::accelerator_get_default_mod_mask(), key) {
+                (Mod::CONTROL_MASK, Key::_1) => Page::Home,
+                (Mod::CONTROL_MASK, Key::_2) => Page::History,
+                (Mod::CONTROL_MASK, Key::_3) => Page::Profiles,
+                (Mod::ALT_MASK, Key::Left) if back.get_visible() => Page::Home,
+                _ => return glib::Propagation::Proceed,
+            };
+            pending.set(Some(Request::Global(page)));
+            glib::Propagation::Stop
+        });
+        keys
     }
 
     pub fn set_demo(&mut self) {
@@ -476,7 +546,9 @@ impl Panel {
         self.title.set_subtitle("");
         self.notices.show(self.lang.startup(error), "", false);
         self.pages.set_sensitive(false);
-        self.preferences.set_sensitive(false);
+        for tab in &self.tabs {
+            tab.set_sensitive(false);
+        }
     }
 
     pub fn tick(&mut self, incoming: Option<Update>) {
@@ -500,28 +572,61 @@ impl Panel {
         {
             self.title.set_subtitle(self.lang.saving());
         }
-        // Card callbacks never borrow the panel or retain the widget tree.
-        // Resolve the selected app by its catalog ID even for duplicate labels.
-        match self.history_request.take() {
-            Some(HistoryAction::Open(id, name)) => {
-                self.history.show_app(id, &name);
-                // Make room for Back on narrow displays. The demo banner
-                // and the window manager title still identify the demo.
+        // Navigation uses the latest snapshot, even if the origin closed
+        // between activation and this tick. No callback borrows the panel.
+        let Some((update, request)) =
+            next_frame(self.current.as_ref(), &self.changed, &self.request)
+        else {
+            return;
+        };
+        let mut restore = None;
+        if let Some(request) = request {
+            let page = request.page();
+            let scoped = matches!(request, Request::Context(_));
+            if scoped {
+                let focus = self
+                    .root
+                    .root()
+                    .and_then(|root| root.focus())
+                    .filter(|widget| widget.is_ancestor(&self.home.root));
+                self.origin.set(focus.as_ref());
+            }
+            match request {
+                Request::Context(Destination::Journal(id, name, opening)) => {
+                    self.history.show_app(id, &name, opening);
+                }
+                Request::Context(Destination::Settings(app, opening)) => {
+                    self.profiles.show_context(update, app, opening);
+                }
+                Request::Global(_) => {
+                    if self.back.get_visible() {
+                        match self.page {
+                            Page::History => self.history.clear_app(),
+                            Page::Profiles => self.profiles.clear_context(),
+                            Page::Home => {}
+                        }
+                        if page == Page::Home {
+                            restore = self.origin.upgrade();
+                        }
+                        self.origin.set(None);
+                        self.back.set_visible(false);
+                        use_window_title(&self.title);
+                    }
+                }
+            }
+            self.page = page;
+            self.tabs[page as usize].set_active(true);
+            self.pages.set_visible_child(match page {
+                Page::Home => self.home.root.upcast_ref::<gtk::Widget>(),
+                Page::History => self.history.root.upcast_ref(),
+                Page::Profiles => self.profiles.root.upcast_ref(),
+            });
+            if scoped {
                 self.title.set_title("Volume Scout");
                 self.back.set_visible(true);
-                self.pages.set_visible_child_name("history");
+                self.back.grab_focus();
             }
-            Some(HistoryAction::Clear) if self.back.get_visible() => {
-                self.history.clear_app();
-                use_window_title(&self.title);
-                self.back.set_visible(false);
-            }
-            _ => {}
         }
-        if !self.changed.replace(false) {
-            return;
-        }
-        let Some(update) = &self.current else { return };
         let lang = self.lang;
         if !self.save.pending() {
             let status = match update.status {
@@ -549,22 +654,59 @@ impl Panel {
         let blocking = !matches!(update.profile_diagnostic, Some(ProfileDiagnostic::Line(_, problem)) if problem.is_warning());
         self.notices
             .show(&lang.warnings(update), &profile, blocking);
-        if self.protection.root.get_visible() {
-            self.protection.update(lang, update);
-            return;
+        match self.page {
+            Page::Home => self.home.update(update),
+            Page::Profiles => self.profiles.update(update),
+            Page::History => self.history.update(update),
         }
-        match self.pages.visible_child_name().as_deref() {
-            Some("home") => self.home.update(update),
-            Some("profiles") => self.profiles.update(update),
-            Some("history") => self.history.update(update),
-            _ => {}
+        // The original opening may have vanished during the round trip.
+        if let Some(widget) = restore
+            && widget.is_mapped()
+            && widget.is_sensitive()
+        {
+            widget.grab_focus();
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Save;
+    use super::*;
+    use crate::demo::Demo;
+
+    #[test]
+    fn navigation_waits_for_data_and_applies_once_per_activation() {
+        let update = Demo::new(Lang::Fr).take().unwrap();
+        let changed = Cell::new(true);
+        let pending = Cell::new(Some(Request::Global(Page::Profiles)));
+        let next = |frame| next_frame(frame, &changed, &pending);
+        assert!(next(None).is_none());
+        assert!(matches!(
+            next(Some(&update)),
+            Some((_, Some(Request::Global(Page::Profiles))))
+        ));
+        assert!(next(Some(&update)).is_none());
+        let id = update.snapshot.apps[0].id;
+        pending.set(Some(Request::Context(Destination::Journal(
+            id,
+            "Radio".into(),
+            Some(PlaybackId(11)),
+        ))));
+        let (_, Some(request)) = next(Some(&update)).unwrap() else {
+            panic!()
+        };
+        assert!(request.page() == Page::History);
+        assert!(
+            matches!(request, Request::Context(Destination::Journal(app, _, Some(PlaybackId(11)))) if app == id)
+        );
+        changed.set(true);
+        assert!(matches!(next(Some(&update)), Some((_, None))));
+        pending.set(Some(Request::Global(Page::History)));
+        assert!(matches!(
+            next(Some(&update)),
+            Some((_, Some(Request::Global(Page::History))))
+        ));
+    }
 
     #[test]
     fn close_waits_for_save_and_stays_open_on_failure() {

@@ -148,7 +148,10 @@ impl Lang {
         )
     }
     pub fn refresh(self) -> &'static str {
-        self.tr("Refresh saved profiles", "Actualiser les profils mémorisés")
+        self.tr(
+            "Refresh saved settings",
+            "Actualiser les réglages mémorisés",
+        )
     }
     pub fn unattributed(self) -> &'static str {
         self.tr("Unattributed playbacks", "Lectures non attribuées")
@@ -187,7 +190,7 @@ impl Lang {
         let mut warnings = Vec::new();
         if !update.editable {
             warnings.push(self.tr("Favorites cannot be edited. Fix preferences and restart.", "Modification des favoris désactivée. Corrigez les préférences et redémarrez le panneau.").into());
-            warnings.push(diagnostics::describe(self, &update.startup_errors));
+            warnings.push(diagnostics::panel_message(self, &update.startup_errors));
         }
         if update.history_failed {
             warnings.push(
@@ -216,22 +219,6 @@ impl Lang {
             "Aucune application dans cette vue.",
         )
     }
-    pub fn saved_preferences(self) -> &'static str {
-        self.tr("Saved preferences", "Préférences enregistrées")
-    }
-    pub fn suspension(self, suspended: bool) -> &'static str {
-        if suspended {
-            self.tr("Global suspension requested", "Suspension globale demandée")
-        } else {
-            self.tr(
-                "Global suspension not requested",
-                "Suspension globale non demandée",
-            )
-        }
-    }
-    pub fn not_applied(self) -> &'static str {
-        self.tr("Not applied", "Non appliqué")
-    }
 }
 
 impl Lang {
@@ -246,6 +233,83 @@ impl Lang {
 mod tests {
     use super::Lang;
     use super::Lang::*;
+    #[test]
+    fn favorite_diagnostics_keep_positions_and_corrections_without_offering_legacy_options() {
+        use crate::{demo::Demo, favorites::SaveError};
+        use std::sync::Arc;
+        use volume_scout_config::{Config, LoadError};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "version = 1\ntypo = 1\n[protection]\nsuspended = 1\nunknown = 1\n",
+        )
+        .unwrap();
+        let errors = || {
+            let LoadError::BlockManagedCorrections(errors) = Config::load(&path).unwrap_err();
+            errors
+        };
+        let mut update = Demo::new(En).take().unwrap();
+        update.editable = false;
+        update.startup_errors = Arc::new(errors());
+        let save = SaveError::File(errors());
+        for (lang, correction) in [(Fr, "sans guillemets"), (En, "without quotes")] {
+            for text in [lang.warnings(&update), save.describe(lang)] {
+                assert!(text.contains("config.toml:2:1 · typo"), "{text}");
+                assert!(text.contains("config.toml:4:13"), "{text}");
+                assert!(text.contains("config.toml:5:1"), "{text}");
+                assert!(text.contains(correction), "{text}");
+                assert!(text.contains("version, applications"), "{text}");
+                assert!(
+                    !text.contains("protect") && !text.contains("suspended"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_application_options_retain_the_line_and_corrective_hint() {
+        use volume_scout_config::{Config, LoadError};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (body, line, en, fr) in [
+            (
+                "gain = 2\nidentities = [{name = 'Radio'}]",
+                3,
+                "0 to 1",
+                "0 et 1",
+            ),
+            (
+                "identities = [{name = 'Radio', excluded = 1}]",
+                3,
+                "without quotes",
+                "sans guillemets",
+            ),
+            (
+                "protected = true\nprotected = false",
+                4,
+                "duplicate key",
+                "clé en double",
+            ),
+        ] {
+            std::fs::write(
+                &path,
+                format!("version = 1\n[applications.radio]\n{body}\n"),
+            )
+            .unwrap();
+            let LoadError::BlockManagedCorrections(errors) = Config::load(&path).unwrap_err();
+            for (lang, correction) in [(En, en), (Fr, fr)] {
+                let text = super::diagnostics::panel_message(lang, &errors);
+                assert!(text.contains(&format!("config.toml:{line}:")), "{text}");
+                assert!(text.contains(correction), "{text}");
+                for key in ["gain", "excluded", "protected"] {
+                    assert!(!text.contains(key), "{text}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn resumed_link_details_name_a_single_destination_once_and_keep_each_port() {
         use crate::demo::Demo;

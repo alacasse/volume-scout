@@ -17,19 +17,22 @@ of `0.25`. PipeWire's `Props.volume` scales the signal separately from
 channel levels and mute. WirePlumber may also remember a different gain
 for the next opening.
 
-On **Home**, choose **Compare now** to compare an application's open
-playbacks in the current snapshot. Choose **Journal** to see what changed
-over time. Enter a playback number such as `#11` in the journal to follow
-just that stream, even when several streams have the same application name.
+On **Home**, open **Details** on a playback to check its channels and
+[direct connections](docs/architecture.md#direct-playback-connections).
 A ceiling can change while the gain and both channel settings stay at 1.
-Each playback also shows its [direct connections](docs/architecture.md#direct-playback-connections).
-Two playbacks from the same application can use different outputs.
-Open **Details** on a playback to see its channels and link states.
-Open **Sources** on the application to see each identity's last readings.
-Use **History** to inspect changes to gain, ceiling,
-mute, channels and direct connections. The star saves a
-favorite in [preferences](docs/configuration.md).
-There are no gain controls or protection management in this version.
+
+- **What differs right now?** Choose **Compare** on an application with
+  several open playbacks. Pin one as the reference to highlight differences
+  in gain, ceiling, mute, channels and destinations.
+- **What changed?** Open **Journal** for the application or for one
+  playback. Use **History** to search across applications or inspect
+  imported records. A number such as `#11` identifies one opening.
+- **What might the system reuse?** Choose **Find saved settings** from
+  a playback's **Details** or the application's **Sources**. A matching
+  name or ID alone cannot show whether the system applied that setting.
+
+The star saves a favorite in [preferences](docs/configuration.md).
+The panel observes audio settings without changing them.
 
 With the [panel prerequisites](docs/testing.md#prerequisites), build from
 the repository root.
@@ -51,6 +54,12 @@ two ceiling changes across a break in gain tracking. Reception numbers
 are local to your run. Press **Ctrl+E** nine more times and select the
 latest gain change. The gain is back at 1, but mute is still on and the
 ceiling is still zero. These settings do not tell you what was audible.
+
+Return to **Home** and press **Ctrl+S** to add Studio with 22 playbacks.
+Choose **Compare** and pin a reference. In a wide window, click **Gain**
+twice to try both sort orders. In a narrower window, use **Sort by**.
+Try **Isolate differences**. Playbacks with missing readings stay visible
+so you can check them.
 
 Press **Ctrl+G** to change a playback's gain,
 **Ctrl+P** to change only its mixing ceiling or **Ctrl+O**
@@ -86,7 +95,7 @@ reproducing the symptom. The CLI can also inspect a finished file offline.
 | --- | --- |
 | [`audio-engine`](audio-engine/src/lib.rs) | Track openings, direct links, node states, ordered measurements and inventory loss without I/O or product dependencies. |
 | [`audio-pipewire`](audio-pipewire/src/lib.rs) | Supply playback events from a connected PipeWire socket without loading Volume Scout. |
-| [`volume-scout-panel`](panel/src/main.rs) | Inspect live readings, saved profiles, history and choices. Save favorites. |
+| [`volume-scout-panel`](panel/src/main.rs) | Compare current playbacks, inspect changes and saved settings, and save favorites. |
 | [`volume-scout-diagnose`](cli/src/main.rs) | Capture a bounded observation on request or inspect its readings offline. |
 | [`volume-scout-core`](core/src/lib.rs) | Recognize applications, group identities and track playbacks, favorites and requested gains in memory. |
 | [`volume-scout-config`](config/src/lib.rs) | Load, validate and explicitly save [TOML preferences](docs/configuration.md). |

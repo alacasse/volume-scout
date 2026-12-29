@@ -1,14 +1,28 @@
 //! Render only comparisons made by the observer. Missing readings and new
 //! references are separate from changes, even on a mixed reception.
 use super::{Fields, Lang, Record, channels, exact, mute};
-use gtk4::{Box, Expander, Label, Orientation, pango, prelude::*};
+use gtk4::{Box, Expander, Label, Orientation, glib, pango, prelude::*};
 use volume_scout_observer::{Comparison, FieldChange, Levels};
+
+enum Setting {
+    Gain(f64, f64),
+    Ceiling,
+    Mute(bool, bool),
+}
+
+struct Pair {
+    name: &'static str,
+    from: String,
+    to: String,
+    setting: Setting,
+}
 
 pub(super) struct Presentation {
     pub summary: String,
     title: String,
     pub(super) context: String,
-    pairs: Vec<(&'static str, String, String)>,
+    pub(super) identical: Vec<String>,
+    pairs: Vec<Pair>,
     channels: Option<channels::Channels>,
     positions: Option<(String, String)>,
     tracking: Vec<(&'static str, String)>,
@@ -134,23 +148,35 @@ impl Presentation {
         let (a, b) = (&before.levels, &c.after.levels);
         let mut changes = Vec::new();
         let mut pairs = Vec::new();
-        for (name, active, old, new) in [
-            ("Gain", fields.gain, a.gain, b.gain),
+        for (name, active, old, new, gain) in [
+            ("Gain", fields.gain, a.gain, b.gain, true),
             (
                 lang.tr("Ceiling", "Plafond"),
                 fields.ceiling,
                 a.ceiling,
                 b.ceiling,
+                false,
             ),
         ] {
             if active && let (Some(old), Some(new)) = (old, new) {
                 let from = exact(lang, old);
                 let to = exact(lang, new);
                 changes.push(format!("{name} {from} → {to}"));
-                pairs.push((name, from, to));
+                pairs.push(Pair {
+                    name,
+                    from,
+                    to,
+                    setting: if gain {
+                        Setting::Gain(old, new)
+                    } else {
+                        Setting::Ceiling
+                    },
+                });
             }
         }
-        if fields.settings.mute {
+        if fields.settings.mute
+            && let (Some(old), Some(new)) = (a.mute, b.mute)
+        {
             changes.push(
                 if b.mute == Some(true) {
                     lang.tr("Mute turned on", "Sourdine activée")
@@ -159,11 +185,12 @@ impl Presentation {
                 }
                 .to_owned(),
             );
-            pairs.push((
-                lang.tr("Mute", "Sourdine"),
-                state(lang, a.mute).into(),
-                state(lang, b.mute).into(),
-            ));
+            pairs.push(Pair {
+                name: lang.tr("Mute", "Sourdine"),
+                from: state(lang, a.mute).into(),
+                to: state(lang, b.mute).into(),
+                setting: Setting::Mute(old, new),
+            });
         }
         // Retention determines which filters find an event. The complete
         // pair of readings still explains a retained vector permutation.
@@ -279,6 +306,7 @@ impl Presentation {
             title,
             summary,
             context: context.detail,
+            identical: tracking_values(lang, c, FieldChange::Unchanged, b),
             pairs,
             channels,
             positions,
@@ -322,46 +350,131 @@ fn compare_row(left: &str, middle: &str, right: &str, header: bool) -> Box {
     row
 }
 
+fn block(tone: &str) -> Box {
+    let area = Box::new(Orientation::Vertical, 4);
+    area.add_css_class("vs-block");
+    area.add_css_class(tone);
+    area
+}
+
+// Use a common linear scale for both readings. The marker always means 1×,
+// independent of the mixing ceiling. Expand the scale for large gains.
+fn gauge(value: f64, maximum: f64) -> gtk4::DrawingArea {
+    let bar = gtk4::DrawingArea::builder()
+        .content_height(10)
+        .hexpand(true)
+        .build();
+    bar.add_css_class("accent");
+    bar.set_draw_func(move |area, cr, width, height| {
+        let w = f64::from(width);
+        let h = f64::from(height);
+        let color = area.color();
+        let rgb = (
+            f64::from(color.red()),
+            f64::from(color.green()),
+            f64::from(color.blue()),
+        );
+        for (fraction, alpha) in [(1., 0.18), (value / maximum, 1.)] {
+            cr.set_source_rgba(rgb.0, rgb.1, rgb.2, alpha);
+            cr.rectangle(0., (h - 4.) / 2., w * fraction, 4.);
+            let _ = cr.fill();
+        }
+        cr.rectangle((w / maximum).floor(), 0., 2., h);
+        let _ = cr.fill();
+    });
+    bar
+}
+
+impl Pair {
+    fn widget(&self) -> Box {
+        let tone = match self.setting {
+            Setting::Gain(..) => "vs-gain",
+            Setting::Mute(..) => "vs-mute",
+            Setting::Ceiling => "vs-ceiling",
+        };
+        let group = block(tone);
+        group.append(&compare_row(&self.from, self.name, &self.to, false));
+        let visuals = Box::new(Orientation::Horizontal, 4);
+        visuals.set_homogeneous(true);
+        let arrow = gtk4::Image::from_icon_name("go-next-symbolic");
+        match self.setting {
+            Setting::Gain(a, b) => {
+                let maximum = a.max(b).max(1.5);
+                visuals.append(&gauge(a, maximum));
+                visuals.append(&arrow);
+                visuals.append(&gauge(b, maximum));
+            }
+            Setting::Mute(a, b) => {
+                let icon = |muted| {
+                    gtk4::Image::from_icon_name(if muted {
+                        "audio-volume-muted-symbolic"
+                    } else {
+                        "audio-volume-high-symbolic"
+                    })
+                };
+                visuals.append(&icon(a));
+                visuals.append(&arrow);
+                visuals.append(&icon(b));
+            }
+            Setting::Ceiling => return group,
+        }
+        group.append(&visuals);
+        group
+    }
+}
+
 impl Presentation {
     fn append(&self, lang: Lang, body: &Box) {
         body.append(&text(&self.title, &["title-2"]));
         if !self.context.is_empty() {
-            body.append(&text(&self.context, &["heading", "accent"]));
+            let context = text(&self.context, &["heading", "vs-mute", "vs-block"]);
+            body.append(&context);
         }
         let (a, b) = self.references;
-        let grid = Box::new(Orientation::Vertical, 8);
+        let grid = Box::new(Orientation::Vertical, 6);
         grid.append(&compare_row(
             &format!("{} {a}", lang.tr("Before", "Avant")),
             lang.tr("Reception", "Réception"),
             &format!("{} {b}", lang.tr("After", "Après")),
             true,
         ));
-        for (name, from, to) in &self.pairs {
-            grid.append(&compare_row(from, name, to, false));
+        for pair in &self.pairs {
+            grid.append(&pair.widget());
         }
         if let Some(channel) = &self.channels {
-            if !channel.rows.is_empty() {
-                grid.append(&gtk4::Separator::new(Orientation::Horizontal));
-                for (name, from, to) in &channel.rows {
-                    grid.append(&compare_row(from, name, to, false));
+            let group = block("vs-channels");
+            if channel.title != self.title {
+                group.append(&text(&channel.title, &["heading"]));
+            }
+            for (i, ((name, from, to), trend)) in
+                channel.rows.iter().zip(&channel.trends).enumerate()
+            {
+                if i > 0 {
+                    group.append(&gtk4::Separator::new(Orientation::Horizontal));
+                }
+                group.append(&compare_row(from, name, to, false));
+                if let Some(label) = trend {
+                    let indication = text(label, &["caption"]);
+                    indication.set_xalign(0.5);
+                    group.append(&indication);
                 }
             }
             if let Some((from, to)) = &self.positions {
-                grid.append(&compare_row(from, "Positions", to, false));
-            }
-            if channel.title != self.title {
-                grid.append(&text(&channel.title, &["heading"]));
+                group.append(&compare_row(from, "Positions", to, false));
             }
             if !channel.note.is_empty() {
-                grid.append(&text(&channel.note, &["caption"]));
+                group.append(&text(&channel.note, &["caption"]));
             }
+            grid.append(&group);
         }
         body.append(&grid);
         for (title, note) in &self.tracking {
+            let group = block("vs-tracking");
             if *title != self.title {
-                body.append(&text(title, &["heading"]));
+                group.append(&text(title, &["heading"]));
             }
-            body.append(&text(note, &[]));
+            group.append(&text(note, &[]));
+            body.append(&group);
         }
     }
 }
@@ -369,47 +482,58 @@ impl Presentation {
 pub(super) struct Inspector {
     pub root: Box,
     body: Box,
+    order: Expander,
+    identical: Expander,
     details: Label,
     technical: Expander,
+    footnote: Label,
 }
 
 impl Inspector {
     pub fn new(lang: Lang) -> Self {
         let root = Box::new(Orientation::Vertical, 10);
         root.set_widget_name("history-inspector");
-        root.set_margin_start(14);
-        root.set_margin_end(14);
+        root.set_margin_start(12);
+        root.set_margin_end(12);
         root.set_margin_top(10);
         root.set_margin_bottom(12);
-        let body = Box::new(Orientation::Vertical, 10);
+        let body = Box::new(Orientation::Vertical, 8);
         let details = text("", &["caption"]);
         details.set_selectable(true);
         details.set_widget_name("history-readings");
         details.set_margin_top(8);
+        let order = Expander::new(Some(lang.tr("See received order", "Voir l’ordre reçu")));
+        order.set_widget_name("history-order");
+        let identical = Expander::new(None);
+        identical.set_widget_name("history-identical");
         let technical = Expander::new(Some(lang.tr("Technical readings", "Relevés techniques")));
         technical.set_widget_name("history-technical");
         technical.set_child(Some(&details));
         root.append(&body);
+        root.append(&order);
+        root.append(&identical);
         root.append(&gtk4::Separator::new(Orientation::Horizontal));
         root.append(&technical);
-        root.append(&text(
-            lang.tr(
-                "Settings alone cannot tell us what was audible or who changed them.",
-                "Les réglages ne disent ni ce qu’on entend ni qui les a modifiés.",
-            ),
-            &["caption", "dim-label"],
-        ));
+        let footnote = text("", &["caption", "dim-label"]);
+        root.append(&footnote);
         Self {
             root,
             body,
+            order,
+            identical,
             details,
             technical,
+            footnote,
         }
     }
 
     pub fn clear(&self) {
         while let Some(child) = self.body.first_child() {
             self.body.remove(&child);
+        }
+        for expander in [&self.order, &self.identical] {
+            expander.set_child(None::<&gtk4::Widget>);
+            expander.set_visible(false);
         }
         self.details.set_text("");
     }
@@ -420,32 +544,102 @@ impl Inspector {
         }
         self.clear();
         let [_, id, title, summary] = &record.cells;
-        if !id.is_empty() {
+        self.details.set_text(&record.details);
+        self.technical.set_visible(record.imported.is_none());
+        if let Some(archive) = &record.imported {
             self.body.append(&text(
-                &format!("{title}  ·  {id}"),
-                &["heading", "dim-label"],
+                lang.tr(
+                    "Imported at startup · Origin unknown",
+                    "Importé au démarrage · Origine inconnue",
+                ),
+                &["caption", "dim-label"],
             ));
+            self.body.append(&text(title, &["title-2"]));
+            let key = text(&archive.key, &["monospace"]);
+            key.set_selectable(true);
+            self.body.append(&key);
+            let facts = block("vs-ceiling");
+            for (name, value) in [
+                (
+                    lang.tr("Historical gain", "Gain historique"),
+                    archive.gain.as_str(),
+                ),
+                (lang.tr("Mute", "Sourdine"), archive.mute),
+            ] {
+                let line = Box::new(Orientation::Horizontal, 8);
+                let label = text(name, &[]);
+                label.set_hexpand(true);
+                line.append(&label);
+                let value = text(value, &["heading"]);
+                value.set_selectable(true);
+                line.append(&value);
+                facts.append(&line);
+            }
+            self.body.append(&facts);
+            self.footnote.set_text(lang.tr(
+                "This entry has no time or playback number. Its key cannot tie it to a playback in this window.",
+                "Cette entrée ne donne ni l’heure ni le numéro d’un flux. Sa clé ne permet pas de la rattacher à un flux de cette fenêtre."
+            ));
+            return true;
         }
+        self.body.append(&text(
+            &format!("{title}  ·  {id}"),
+            &["heading", "dim-label"],
+        ));
         if let Some(presentation) = &record.presentation {
             presentation.append(lang, &self.body);
+            if let Some(order) = presentation
+                .channels
+                .as_ref()
+                .and_then(|channel| channel.order.as_ref())
+            {
+                self.order.set_child(Some(&order.widget(lang)));
+                self.order.set_visible(true);
+            }
+            let same = &presentation.identical;
+            if !same.is_empty() {
+                self.identical.set_label(Some(&format!(
+                    "{} ({})",
+                    lang.tr("Unchanged settings", "Réglages identiques"),
+                    same.len()
+                )));
+                let group = block("vs-ceiling");
+                for item in same {
+                    group.append(&text(item, &[]));
+                }
+                self.identical.set_child(Some(&group));
+                self.identical.set_visible(true);
+            }
+            // Keep a selectable transcript of both complete readings, including
+            // optional software levels and the original channel order.
+            let markup = record
+                .details
+                .lines()
+                .map(|line| {
+                    let escaped = glib::markup_escape_text(line);
+                    if line.starts_with(lang.tr("Before ·", "Avant ·"))
+                        || line.starts_with(lang.tr("After ·", "Après ·"))
+                    {
+                        format!("<b>{escaped}</b>")
+                    } else {
+                        escaped.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.details.set_markup(&markup);
+            self.technical
+                .set_label(Some(lang.tr("Technical readings", "Relevés techniques")));
         } else {
-            self.body.append(&text(
-                if id.is_empty() { title } else { summary },
-                &["title-3"],
-            ));
-        }
-        let settings = record.presentation.is_some();
-        self.technical.set_label(Some(if settings {
-            lang.tr("Technical readings", "Relevés techniques")
-        } else if record.fields.path {
-            lang.tr("Direct links", "Liaisons directes")
-        } else {
-            lang.tr("Imported record", "Entrée importée")
-        }));
-        if !settings {
+            self.body.append(&text(summary, &["title-3"]));
+            self.technical
+                .set_label(Some(lang.tr("Direct links", "Liaisons directes")));
             self.technical.set_expanded(true);
         }
-        self.details.set_text(&record.details);
+        self.footnote.set_text(lang.tr(
+            "These readings describe the selected event. See Home for current settings. They cannot establish audibility or who made a change.",
+            "Ces relevés décrivent l’événement sélectionné. Consultez l’accueil pour les réglages actuels. Ils ne disent ni ce qu’on entend ni qui les a modifiés."
+        ));
         true
     }
 }

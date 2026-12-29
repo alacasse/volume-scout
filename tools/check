@@ -89,10 +89,13 @@ LIBRARIES = {
         src/ui.rs
         src/ui/cards.rs
         src/ui/cards/comparison.rs
+        src/ui/cards/measurements.rs
         src/ui/history.rs
         src/ui/history/channels.rs
         src/ui/history/inspector.rs
         src/ui/profiles.rs
+        src/ui/profiles/lookup.rs
+        src/ui/profiles/tests.rs
     """.split(),
     "native": """
         Cargo.toml
@@ -396,6 +399,9 @@ backend::tests::profile_warnings_errors_and_recovery_are_localized_without_priva
 backend::tests::offline_refresh_masks_forgotten_keys_and_preserves_the_last_complete_read
 backend::tests::absent_socket_keeps_favorites_editable_and_shutdown_drains_saves
 cli::only_an_empty_command_line_starts_live_observation
+cli::demo_help_lists_the_studio_and_playback_shortcuts_in_both_languages
+demo::tests::studio_adds_22_comparable_openings_without_changing_zen
+demo::tests::zen_profiles_match_both_supplied_criteria_without_claiming_ownership
 demo::tests::zen_example_keeps_every_reading_of_the_third_playback_between_frames
 demo::tests::zen_vectors_and_maps_change_independently_and_repeats_update_the_reference
 demo::tests::current_positions_follow_the_opening_and_disappear_on_gaps
@@ -410,6 +416,8 @@ demo::tests::compact_link_state_precedes_long_names_in_both_languages
 favorites::tests::invalid_preferences_report_the_file_property_and_position_in_both_languages
 favorites::tests::external_edit_preserves_both_the_file_and_unkeyed_discovery
 favorites::tests::first_save_and_removal_keep_the_same_application_on_disk
+i18n::tests::invalid_application_options_retain_the_line_and_corrective_hint
+i18n::tests::favorite_diagnostics_keep_positions_and_corrections_without_offering_legacy_options
 i18n::tests::language_priority_plurals_and_levels
 i18n::tests::resumed_link_details_name_a_single_destination_once_and_keep_each_port
 model::tests::graph_projection_queries_only_current_product_openings
@@ -436,6 +444,7 @@ tests::identical_evidence_keeps_map_only_baseline_but_conflicting_binary_revokes
 tests::same_label_retains_distinguishing_criteria
 tests::inactive_gain_requires_a_visible_dedicated_link
 tests::filters_are_independent_and_history_never_creates_apps
+tests::saved_choices_never_change_the_visible_readings_or_filters
 tests::independent_ceiling_survives_missing_gain_without_replacing_it
 tests::ceiling_details_retain_precision_on_both_sides_of_unity
 tests::history_retains_stereo_link_steps_between_identical_frames
@@ -447,13 +456,16 @@ ui::cards::tests::differences_follow_current_fields_and_never_fill_in_missing_va
 ui::cards::tests::position_order_is_independent_of_level_availability_and_encoding
 ui::cards::tests::only_complete_destination_sets_can_differ_even_with_identical_names
 ui::cards::tests::small_differences_remain_verifiable_in_details
-ui::cards::tests::reading_origin_is_independent_of_activity_and_preferences
+ui::cards::tests::reading_origin_is_independent_of_activity
 ui::cards::tests::gain_meter_distinguishes_unity_overflow_zero_and_missing
 ui::cards::tests::separate_last_gain_and_ceiling_keep_their_own_sources
-ui::cards::comparison::tests::only_complete_identical_playbacks_share_a_column
-ui::cards::comparison::tests::identical_destination_labels_get_distinct_references
-ui::cards::comparison::tests::link_state_alone_never_highlights_a_destination_change
-ui::cards::comparison::tests::reversed_maps_keep_ordered_values_and_missing_maps_keep_only_ranks
+ui::cards::measurements::tests::only_complete_equal_settings_group_and_isolate
+ui::cards::measurements::tests::sorting_keeps_the_reference_ties_and_unknowns_stable
+ui::cards::measurements::tests::a_missing_reference_never_hides_or_replaces_an_opening
+ui::cards::measurements::tests::reversed_maps_keep_ordered_values_and_missing_maps_keep_only_ranks
+ui::cards::measurements::tests::identical_destination_labels_get_distinct_references
+ui::cards::measurements::tests::links_compare_channels_ports_and_states_without_using_source_ids
+ui::history::tests::mixed_event_retains_comparison_evidence_under_each_filter
 ui::history::tests::inspector_distinguishes_tiny_changes_and_never_infers_mute_or_cause
 ui::history::tests::reference_readings_retain_both_sides_and_distinguish_tracking_from_changes
 ui::history::tests::mixed_reception_counts_once_and_keeps_context_under_each_filter
@@ -461,17 +473,25 @@ ui::history::tests::order_and_position_changes_are_visible_before_expanding_the_
 ui::history::tests::order_changes_without_levels_still_name_positions
 ui::history::tests::channel_permutation_keeps_its_meaning_after_position_filter_expiry
 ui::history::tests::imported_rows_keep_typed_keys_separate_from_their_titles
+ui::history::tests::journal_scope_restores_window_and_import_independently
 ui::history::tests::scoped_history_uses_application_ids_even_for_identical_labels
 ui::history::tests::hash_number_matches_only_the_live_opening_in_scope_and_counts
 ui::history::tests::unchanged_settings_refer_to_the_selected_reception
 ui::history::tests::one_reception_can_match_either_filter_then_only_the_surviving_field
 ui::history::tests::simultaneous_path_rows_have_distinct_cache_and_selection_keys
 ui::history::tests::links_keep_the_receipt_and_break_when_search_hides_both_markers
+ui::history::channels::tests::diagram_follows_received_order_only_for_reversed_stereo
+ui::history::channels::tests::trends_require_comparable_levels_and_no_position_resumption
 ui::history::channels::tests::reversed_order_preserves_or_reassigns_levels
 ui::history::channels::tests::positions_resume_without_comparing_across_missing_maps
 ui::history::channels::tests::multi_channel_summary_includes_late_changes
 ui::history::channels::tests::ambiguous_maps_and_missing_vectors_do_not_imply_side_changes
 ui::profiles::tests::typed_keys_preserve_scope_and_do_not_infer_ownership
+ui::profiles::tests::opening_uses_only_its_current_member
+ui::profiles::tests::exact_criteria_and_free_search_stay_distinct
+ui::profiles::tests::masked_or_incomplete_scans_never_supply_matches
+ui::profiles::tests::saved_values_keep_zero_and_missing_fields_separate
+ui::tests::navigation_waits_for_data_and_applies_once_per_activation
 ui::tests::close_waits_for_save_and_stays_open_on_failure
 """.split(),
     "observer": """

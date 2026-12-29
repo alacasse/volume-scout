@@ -175,14 +175,50 @@ fn filters_are_independent_and_history_never_creates_apps() {
     let count = |filter: Filter| frame.apps.iter().filter(|a| filter.includes(a)).count();
     assert_eq!(count(Filter::Main), 0);
     assert_eq!(count(Filter::All), 2);
-    assert_eq!(count(Filter::Protection), 1);
+    assert!(frame.suspended);
+    assert_eq!(
+        frame.apps.iter().filter(|a| a.protection.enabled).count(),
+        1
+    );
     assert_eq!(frame.history.len(), 1);
     assert_eq!(frame.history[0].title, "Old radio");
     assert_eq!(En.level(frame.history[0].gain), "0.35");
     let details = En.details(&frame.apps[0], &frame);
     assert!(!details.contains("0.35"));
-    assert!(details.contains("Requested gain 1"));
-    assert!(details.contains("suspension"));
+    assert!(details.contains("Identity #1"));
+    assert!(!details.contains("Requested gain"));
+    assert!(!details.contains("suspension"));
+}
+
+#[test]
+fn saved_choices_never_change_the_visible_readings_or_filters() {
+    use volume_scout_core::Inheritance;
+    let id = IdentityId(1);
+    let mut catalog = Catalog::new([(id, "Radio".into())]).unwrap();
+    catalog.replace_playbacks(Some(vec![])).unwrap();
+    let mut frame = Snapshot::from(&catalog);
+    for lang in [Fr, En] {
+        let baseline = Snapshot::from(&catalog);
+        let details = lang.details(&baseline.apps[0], &baseline);
+        assert!(details.contains("Radio"));
+        assert!(!details.to_lowercase().contains("protection"));
+        for enabled in [false, true] {
+            for suspended in [false, true] {
+                for inheritance in [Inheritance::Inherit, Inheritance::Exclude] {
+                    frame.suspended = suspended;
+                    let app = &mut frame.apps[0];
+                    app.protection.enabled = enabled;
+                    app.protection.custom_gain = Some(0.875);
+                    app.members[0].identity.inheritance = inheritance;
+                    let app = &frame.apps[0];
+                    assert_eq!(lang.details(app, &frame), details);
+                    assert_eq!(lang.app_summary(app, &frame), "Inactive");
+                    assert!(!Filter::Main.includes(app));
+                    assert!(Filter::All.includes(app));
+                }
+            }
+        }
+    }
 }
 
 #[test]

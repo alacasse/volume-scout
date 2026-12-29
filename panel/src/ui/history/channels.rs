@@ -1,11 +1,112 @@
 //! Compare only the two supplied readings. A missing map never inherits sides.
 use super::{Lang, Levels, exact};
+use gtk4::{self as gtk, Orientation::Vertical, prelude::*};
 
 pub(super) struct Channels {
     pub(super) title: String,
     pub(super) summary: String,
     pub(super) note: String,
     pub(super) rows: Vec<(String, String, String)>,
+    pub(super) trends: Vec<Option<&'static str>>,
+    pub(super) order: Option<Order>,
+}
+
+/// Each column lists (side, level) in the order received.
+pub(super) struct Order {
+    before: [(usize, f64); 2],
+    after: [(usize, f64); 2],
+}
+
+fn received(pair: [f64; 2], reversed: bool) -> [(usize, f64); 2] {
+    let mut entries = [(0, pair[0]), (1, pair[1])];
+    if reversed {
+        entries.reverse();
+    }
+    entries
+}
+
+impl Order {
+    pub(super) fn widget(&self, lang: Lang) -> gtk::Box {
+        let root = gtk::Box::new(Vertical, 6);
+        let grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .row_spacing(4)
+            .build();
+        let names = [lang.tr("Left", "Gauche"), lang.tr("Right", "Droite")];
+        for (column, heading, entries) in [
+            (0, lang.tr("Before", "Avant"), self.before),
+            (2, lang.tr("After", "Après"), self.after),
+        ] {
+            let header = gtk::Label::new(Some(heading));
+            header.add_css_class("caption-heading");
+            grid.attach(&header, column, 0, 1, 1);
+            let stack = gtk::Box::new(Vertical, 0);
+            stack.set_homogeneous(true);
+            for (side, value) in entries {
+                let cell = gtk::Box::new(Vertical, 2);
+                cell.set_valign(gtk::Align::Center);
+                cell.set_margin_top(6);
+                cell.set_margin_bottom(6);
+                let name = gtk::Label::new(Some(names[side]));
+                name.add_css_class("caption-heading");
+                if side == 0 {
+                    name.add_css_class("accent");
+                }
+                cell.append(&name);
+                let level = gtk::Label::builder()
+                    .label(exact(lang, value))
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::Char)
+                    .justify(gtk::Justification::Center)
+                    .build();
+                cell.append(&level);
+                stack.append(&cell);
+            }
+            let frame = gtk::Frame::new(None);
+            frame.set_child(Some(&stack));
+            grid.attach(&frame, column, 1, 1, 1);
+        }
+        let lines = gtk::DrawingArea::new();
+        lines.add_css_class("accent");
+        let first_side = self.before[0].0;
+        let normal = grid.downgrade();
+        lines.set_draw_func(move |area, cr, width, height| {
+            let Some(grid) = normal.upgrade() else { return };
+            let w = f64::from(width);
+            let h = f64::from(height);
+            let top = h * 0.25;
+            let bottom = h * 0.75;
+            let (left, right) = if first_side == 0 {
+                (top, bottom)
+            } else {
+                (bottom, top)
+            };
+            cr.set_line_width(2.5);
+            for (start, end, color, dash) in [
+                (left, right, area.color(), &[][..]),
+                (right, left, grid.color(), &[6., 3.][..]),
+            ] {
+                cr.set_source_color(&color);
+                cr.set_dash(dash, 0.);
+                cr.move_to(0., start);
+                cr.curve_to(w * 0.44, start, w * 0.56, end, w, end);
+                let _ = cr.stroke();
+            }
+        });
+        grid.attach(&lines, 1, 1, 1, 1);
+        root.append(&grid);
+        let caption = gtk::Label::builder()
+            .label(lang.tr(
+                "Each line connects the same side. Rows follow the received order.",
+                "Chaque trait relie le même côté. Les lignes suivent l’ordre reçu.",
+            ))
+            .wrap(true)
+            .xalign(0.)
+            .build();
+        caption.add_css_class("caption");
+        root.append(&caption);
+        root
+    }
 }
 
 pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
@@ -16,10 +117,27 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
     let positions = tr("Positions changed", "Positions modifiées");
     let sides = [tr("Left", "Gauche"), tr("Right", "Droite")];
     let mut rows = Vec::new();
+    let mut trends = Vec::new();
+    let mut order = None;
+    let trend = |a: f64, b: f64| {
+        use std::cmp::Ordering::*;
+        Some(match b.partial_cmp(&a)? {
+            Greater => tr("↗ Up", "↗ Hausse"),
+            Less => tr("↘ Down", "↘ Baisse"),
+            Equal => tr("Same", "Identique"),
+        })
+    };
     let (title, note) = match (stereo(before), stereo(after)) {
         (Some((old, a)), Some((new, b))) => {
             for (i, side) in sides.iter().enumerate() {
                 rows.push((side.to_string(), exact(lang, old[i]), exact(lang, new[i])));
+                trends.push(trend(old[i], new[i]));
+            }
+            if a != b {
+                order = Some(Order {
+                    before: received(old, a),
+                    after: received(new, b),
+                });
             }
             if a != b && old == new {
                 (
@@ -68,6 +186,7 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
         {
             for (i, side) in sides.iter().enumerate() {
                 rows.push((side.to_string(), "—".into(), exact(lang, new[i])));
+                trends.push(None);
             }
             (
                 if map_changed {
@@ -93,6 +212,12 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
                     value(old),
                     value(new),
                 ));
+                trends.push(match (old.get(i), new.get(i)) {
+                    (Some(a), Some(b)) if before.map.is_some() || after.map.is_none() => {
+                        trend(*a, *b)
+                    }
+                    _ => None,
+                });
             }
             (
                 if map_changed {
@@ -151,6 +276,8 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
         summary,
         note: note.into(),
         rows,
+        trends,
+        order,
     }
 }
 
@@ -163,6 +290,45 @@ mod tests {
             channels: Some(values.to_vec()),
             map: (!map.is_empty()).then(|| map.iter().map(|s| s.to_string()).collect()),
             ..Levels::default()
+        }
+    }
+
+    #[test]
+    fn diagram_follows_received_order_only_for_reversed_stereo() {
+        let a = levels(&[0., 0.5], &["FL", "FR"]);
+        let b = levels(&[0.5, 0.], &["4", "3"]);
+        let c = levels(&[0.5, 0.], &["3", "4"]);
+        let preserved = compare(Lang::Fr, &a, &b);
+        assert_eq!(preserved.trends, [Some("Identique"); 2]);
+        let diagram = preserved.order.unwrap();
+        assert_eq!(diagram.before, [(0, 0.), (1, 0.5)]);
+        assert_eq!(diagram.after, [(1, 0.5), (0, 0.)]);
+        let swapped = compare(Lang::En, &b, &c);
+        assert_eq!(swapped.trends, [Some("↗ Up"), Some("↘ Down")]);
+        let diagram = swapped.order.unwrap();
+        assert_eq!(diagram.before, [(1, 0.5), (0, 0.)]);
+        assert_eq!(diagram.after, [(0, 0.5), (1, 0.)]);
+        let ambiguous = levels(&[0., 1.], &["FR", "4"]);
+        for other in [&c, &ambiguous, &Levels::default()] {
+            assert!(compare(Lang::En, &a, other).order.is_none());
+        }
+    }
+
+    #[test]
+    fn trends_require_comparable_levels_and_no_position_resumption() {
+        let a = levels(&[2., 0., 0.5], &[]);
+        let b = levels(&[10., 0., 0., 1.], &[]);
+        assert_eq!(
+            compare(Lang::Fr, &a, &b).trends,
+            [Some("↗ Hausse"), Some("Identique"), Some("↘ Baisse"), None]
+        );
+        let missing = levels(&[0., 1.], &[]);
+        let known = levels(&[1., 0.], &["FL", "FR"]);
+        for other in [&missing, &Levels::default()] {
+            let resumed = compare(Lang::En, other, &known);
+            assert_eq!(resumed.trends, [None; 2]);
+            assert_eq!(resumed.trends.len(), resumed.rows.len());
+            assert!(resumed.order.is_none());
         }
     }
 

@@ -25,6 +25,8 @@ const FIREFOX: &str = "org.mozilla.firefox";
 const MUSIC: &str = "com.github.th_ch.youtube_music";
 const ARDOUR: &str = "org.ardour.Ardour";
 const ZEN: &str = "app.zen_browser.zen";
+const ZEN_NAME: &str = "Zen";
+const STUDIO: &str = "app.studio";
 const ZEN_STREAMS: [u64; 4] = [6, 7, 8, 9];
 const GAINS: [Option<f64>; 4] = [Some(0.5), Some(0.125), Some(0.), None];
 
@@ -68,6 +70,20 @@ pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<Ref
         "Demo · Fictional data   Ctrl+E\u{a0}Zen   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Ceiling   Ctrl+L\u{a0}Links   Ctrl+O\u{a0}Connection   Ctrl+I\u{a0}Link\u{a0}tracking",
         "Démo · Données fictives   Ctrl+E\u{a0}Zen   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Plafond   Ctrl+L\u{a0}Liaisons   Ctrl+O\u{a0}Connexion   Ctrl+I\u{a0}Suivi\u{a0}des\u{a0}liaisons",
     ));
+    let studio_label = lang.tr(
+        "Add Studio · 22 playbacks (Ctrl+S)",
+        "Ajouter Studio · 22 flux (Ctrl+S)",
+    );
+    banner.set_button_label(Some(studio_label));
+    let add_studio = {
+        let state = state.clone();
+        move |banner: &adw::Banner| {
+            if state.borrow_mut().add_studio() {
+                banner.set_button_label(None);
+            }
+        }
+    };
+    banner.connect_button_clicked(add_studio.clone());
     banner.set_revealed(true);
     panel.root.add_top_bar(&banner);
 
@@ -79,11 +95,16 @@ pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<Ref
         }
         match key.to_lower() {
             gdk::Key::e => state.borrow_mut().advance_example(),
+            gdk::Key::s => add_studio(&banner),
             gdk::Key::g => state.borrow_mut().cycle_gain(),
             gdk::Key::p => state.borrow_mut().toggle_ceiling(),
             gdk::Key::l => state.borrow_mut().cycle_links(),
             gdk::Key::i => state.borrow_mut().toggle_link_tracking(),
-            gdk::Key::o => state.borrow_mut().toggle_connection(),
+            gdk::Key::o => {
+                state.borrow_mut().toggle_connection();
+                let available = state.borrow().can_add_studio();
+                banner.set_button_label(available.then_some(studio_label));
+            }
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
@@ -101,7 +122,8 @@ fn catalog(lang: Lang) -> Catalog {
         ("org.audacityteam.Audacity", "Audacity", false, None),
         ("org.kde.kdenlive", "Kdenlive", false, None),
         ("org.gnome.Podcasts", "Podcasts", false, None),
-        (ZEN, "Zen", false, None),
+        (ZEN, ZEN_NAME, false, None),
+        (STUDIO, "Studio", false, None),
     ]
     .into_iter()
     .map(|(id, name, favorite, target)| ApplicationPreference {
@@ -116,6 +138,7 @@ fn catalog(lang: Lang) -> Catalog {
             label: name.into(),
             criteria: Criteria::new(AudioProperties {
                 app_id: Some(id),
+                name: (id == ZEN).then_some(ZEN_NAME),
                 ..Default::default()
             })
             .unwrap(),
@@ -182,6 +205,27 @@ fn profiles(refreshed: bool) -> ProfileScan {
             1.,
             Some(true),
         ),
+        SavedProfile {
+            key: ProfileKey::AppName(ZEN_NAME.into()),
+            scope: None,
+            gain: Some(if refreshed { 0.75 } else { 0.25 }),
+            mute: Some(false),
+            channels: Some(vec![1., 0.5]),
+        },
+        profile(
+            ProfileKey::AppId(ZEN.into()),
+            None,
+            if refreshed { 0. } else { 0.5 },
+            None,
+        ),
+        // The same text in a different namespace is only a free search hit.
+        SavedProfile {
+            key: ProfileKey::MediaName(ZEN_NAME.into()),
+            scope: None,
+            gain: None,
+            mute: None,
+            channels: Some(vec![0., 1.]),
+        },
     ])
 }
 
@@ -203,6 +247,7 @@ pub struct Demo {
     recent: Recent,
     gain: usize,
     example: u8,
+    studio: bool,
     ceiling: f64,
     saves: u64,
     scanning: bool,
@@ -259,6 +304,7 @@ impl Demo {
             recent: Recent::default(),
             gain: 0,
             example: 41,
+            studio: false,
             ceiling: 10.,
             saves: 0,
             scanning: false,
@@ -369,11 +415,14 @@ impl Demo {
             self.event(Event::Added(stream));
             self.event(Event::Identified(
                 stream,
-                Identity::new(Some(ZEN), None, None, None),
+                Identity::new(Some(ZEN), Some(ZEN_NAME), None, None),
             ));
             self.event(Event::Props(stream, zen_levels(self.example)));
         }
         self.initial_links();
+        if self.studio {
+            self.studio_inventory();
+        }
         self.event(Event::Ready);
     }
 
@@ -474,15 +523,18 @@ impl Demo {
     }
 }
 
-// Synthetic serials: playback streams 1–9, destinations 10–12, ports
+// Synthetic serials: playbacks 1–9 and 13–34, destinations 10–12 and 35, ports
 // starting at 100 and one distinct pair of link serials per stereo route.
 const SPEAKERS: u64 = 10;
 const HEADPHONES: u64 = 11;
 const FILTER: u64 = 12;
+const STUDIO_STREAMS: std::ops::RangeInclusive<u64> = 13..=34;
+const USB_HEADPHONES: u64 = 35;
 const FIRST_SPEAKERS: u64 = 200;
 const SECOND_SPEAKERS: u64 = 202;
 const MUSIC_FILTER: u64 = 204;
 const FIRST_HEADPHONES: u64 = 206;
+const FIRST_STUDIO_LINK: u64 = 208;
 
 fn endpoint(node: GraphId, side: u64) -> Endpoint {
     let port = GraphId {
@@ -576,6 +628,74 @@ impl Demo {
         self.event(Event::Graph(GraphEvent::Ready));
     }
 
+    fn can_add_studio(&self) -> bool {
+        !self.studio && !self.live.disconnected()
+    }
+
+    // Keep the initial example's reception and opening numbers unchanged.
+    fn add_studio(&mut self) -> bool {
+        if !self.can_add_studio() {
+            return false;
+        }
+        self.studio = true;
+        self.studio_inventory();
+        true
+    }
+
+    fn studio_inventory(&mut self) {
+        self.stereo_node(
+            USB_HEADPHONES,
+            NodeKind::Sink,
+            Some(self.lang.tr("USB headphones", "Casque USB")),
+        );
+        for serial in STUDIO_STREAMS {
+            let stream = self.stream(serial);
+            self.event(Event::Added(stream));
+            // Establish the route before attribution, so adding Studio does
+            // not fill the journal with link changes during construction.
+            self.stereo_node(serial, NodeKind::Playback, None);
+            if serial == 33 {
+                self.event(Event::Graph(GraphEvent::SourcePartial(self.object(serial))));
+            } else {
+                let destination = match serial {
+                    22..=24 => USB_HEADPHONES,
+                    _ => SPEAKERS,
+                };
+                let state = if serial == 30 {
+                    LinkState::Paused
+                } else {
+                    LinkState::Active
+                };
+                let first = FIRST_STUDIO_LINK + 2 * (serial - STUDIO_STREAMS.start());
+                self.stereo_links(first, serial, destination, state);
+            }
+            self.event(Event::Identified(
+                stream,
+                Identity::new(Some(STUDIO), None, None, None),
+            ));
+            let mut levels = Levels {
+                gain: Some(1.),
+                ceiling: Some(10.),
+                mute: Some(false),
+                channels: Some(vec![1., 1.]),
+                map: Some(vec!["FL".into(), "FR".into()]),
+                ..Default::default()
+            };
+            match serial {
+                19..=21 => levels.gain = Some(0.5),
+                25 => levels.gain = Some(0.),
+                26 => levels.mute = Some(true),
+                27 => levels.ceiling = Some(2.),
+                28 => levels.map = Some(vec!["FR".into(), "FL".into()]),
+                29 => levels.channels = Some(vec![0.5, 1.]),
+                31 | 32 => levels.gain = None,
+                34 => levels.map = None,
+                _ => {}
+            }
+            self.event(Event::Props(stream, levels));
+        }
+    }
+
     fn cycle_links(&mut self) {
         if self.live.disconnected() {
             return;
@@ -639,6 +759,148 @@ mod tests {
             .iter()
             .find(|a| a.label == "Zen")
             .unwrap()
+    }
+
+    #[test]
+    fn studio_adds_22_comparable_openings_without_changing_zen() {
+        let mut demo = Demo::new(Lang::Fr);
+        let before = demo.take().unwrap();
+        assert!(demo.can_add_studio());
+        assert!(demo.add_studio());
+        let frame = demo.take().unwrap();
+        assert!(!demo.add_studio());
+        assert!(demo.take().is_none());
+        assert_eq!(frame.recent, before.recent);
+        assert_eq!(zen(&frame), zen(&before));
+        let studio = frame
+            .snapshot
+            .apps
+            .iter()
+            .find(|a| a.label == "Studio")
+            .unwrap();
+        let open = studio.open.as_ref().unwrap();
+        assert_eq!(open.len(), 22);
+        let paths = &frame.snapshot.connections;
+        let positions = &frame.snapshot.positions;
+        let speakers = &paths[&open[0].id].destinations[0].node;
+        assert_eq!(speakers.name.as_deref(), Some("Haut-parleurs"));
+        for (i, p) in open.iter().enumerate() {
+            assert_eq!(p.id.0, 13 + i as u64);
+            assert_eq!(p.identity, Some(studio.members[0].identity.id));
+            if i < 6 {
+                assert_eq!(
+                    (p.gain, p.ceiling, p.mute),
+                    (Some(1.), Some(10.), Some(false))
+                );
+                assert_eq!(p.channels.as_deref(), Some([1., 1.].as_slice()));
+                assert_eq!(positions[&p.id], ["FL", "FR"]);
+                let route = &paths[&p.id];
+                assert_eq!(route.coverage, Coverage::Ready);
+                assert_eq!(route.destinations.len(), 1);
+                let dest = &route.destinations[0];
+                assert_eq!(&dest.node, speakers);
+                assert_eq!(dest.links.len(), 2);
+                assert!(
+                    dest.links
+                        .iter()
+                        .all(|link| link.state == LinkState::Active)
+                );
+            }
+        }
+        assert!(open[6..9].iter().all(|p| p.gain == Some(0.5)));
+        for p in &open[9..12] {
+            let dest = &paths[&p.id].destinations[0].node;
+            assert_eq!(dest.name.as_deref(), Some("Casque USB"));
+            assert_ne!(dest.id, speakers.id);
+        }
+        assert_eq!(open[12].gain, Some(0.));
+        assert_eq!(open[13].mute, Some(true));
+        assert_eq!(open[14].ceiling, Some(2.));
+        assert_eq!(positions[&open[15].id], ["FR", "FL"]);
+        assert_eq!(open[16].channels.as_deref(), Some([0.5, 1.].as_slice()));
+        assert_eq!(
+            paths[&open[17].id].destinations[0].links[0].state,
+            LinkState::Paused
+        );
+        assert!(open[18..20].iter().all(|p| p.gain.is_none()));
+        assert_eq!(paths[&open[20].id].coverage, Coverage::Partial);
+        assert!(!positions.contains_key(&open[21].id));
+
+        demo.advance_example();
+        let changed = demo.take().unwrap();
+        assert_eq!(changed.recent[0].opening.0, 11);
+        assert_eq!(changed.recent[0].gain, Some((1., 0.25)));
+        demo.toggle_connection();
+        let offline = demo.take().unwrap();
+        assert!(offline.snapshot.connections.is_empty());
+        demo.toggle_connection();
+        let back = demo.take().unwrap();
+        let reopened = back
+            .snapshot
+            .apps
+            .iter()
+            .find(|a| a.id == studio.id)
+            .unwrap();
+        let next = reopened.open.as_ref().unwrap();
+        assert_eq!(next.len(), 22);
+        assert!(next.iter().all(|p| p.id > open[21].id));
+        assert_eq!(back.recent, changed.recent);
+        assert!(!demo.can_add_studio());
+
+        let mut offline_first = Demo::new(Lang::En);
+        offline_first.toggle_connection();
+        assert!(!offline_first.can_add_studio());
+        assert!(!offline_first.add_studio());
+        offline_first.toggle_connection();
+        assert!(offline_first.can_add_studio());
+    }
+
+    #[test]
+    fn zen_profiles_match_both_supplied_criteria_without_claiming_ownership() {
+        let mut demo = Demo::new(Lang::En);
+        let initial = demo.take().unwrap();
+        let member = &zen(&initial).members[0];
+        let criteria = member.criteria.as_ref().unwrap().properties();
+        assert_eq!(criteria.name, Some("Zen"));
+        assert_eq!(criteria.app_id, Some("app.zen_browser.zen"));
+        assert!(
+            zen(&initial)
+                .open
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|p| p.identity == Some(member.identity.id))
+        );
+
+        demo.send(Command::Refresh);
+        assert!(demo.take().unwrap().scanning);
+        let refreshed = demo.take().unwrap();
+        assert_eq!(zen(&refreshed), zen(&initial));
+        for (frame, by_name, by_id) in [(&initial, 0.25, 0.5), (&refreshed, 0.75, 0.)] {
+            let find = |key| {
+                let (profile, owner) = frame
+                    .snapshot
+                    .profiles
+                    .iter()
+                    .find(|(p, _)| p.key == key)
+                    .unwrap();
+                assert_eq!(*owner, None);
+                profile
+            };
+            let name = find(ProfileKey::AppName(criteria.name.unwrap().into()));
+            assert_eq!(name.gain, Some(by_name));
+            assert_eq!(name.channels, Some(vec![1., 0.5]));
+            let id = find(ProfileKey::AppId(criteria.app_id.unwrap().into()));
+            assert_eq!(id.gain, Some(by_id));
+            assert_eq!(id.mute, None);
+            let media = find(ProfileKey::MediaName("Zen".into()));
+            assert_eq!(media.gain, None);
+            assert_eq!(media.channels, Some(vec![0., 1.]));
+            assert_eq!(
+                find(ProfileKey::SharedNotification).scope,
+                Some(ProfileScope::Shared)
+            );
+        }
     }
 
     #[test]

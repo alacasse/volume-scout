@@ -53,6 +53,13 @@ impl Source {
     }
 }
 
+fn usage(lang: Lang) -> &'static str {
+    lang.tr(
+        "Usage: volume-scout-panel [--demo]\n  --demo  Use fictional data and keep favorites in memory.\n          Ctrl+S adds Studio with 22 playbacks.\n          Ctrl+E advances the Zen example. Ctrl+G changes the gain. Ctrl+P toggles the mixing ceiling between 10× and 0.5×.\n          Ctrl+L changes the first Chromium playback’s links.\n          Speakers → headphones → no visible links → speakers.\n          Ctrl+I switches the first Chromium playback between partial and complete link observation.\n          Ctrl+O disconnects or reconnects.",
+        "Utilisation : volume-scout-panel [--demo]\n  --demo  Utiliser des données fictives et garder les favoris en mémoire.\n          Ctrl+S ajoute Studio avec 22 flux.\n          Ctrl+E avance l’exemple de Zen. Ctrl+G change le gain. Ctrl+P fait alterner le plafond de mixage entre 10× et 0,5×.\n          Ctrl+L change les liaisons de la première lecture de Chromium.\n          Haut-parleurs → casque → aucune liaison visible → haut-parleurs.\n          Ctrl+I alterne entre observation partielle et complète des liaisons de la première lecture de Chromium.\n          Ctrl+O coupe ou rétablit la connexion.",
+    )
+}
+
 fn main() -> glib::ExitCode {
     glib::set_application_name("Volume Scout");
     let lang = Lang::current();
@@ -60,10 +67,7 @@ fn main() -> glib::ExitCode {
     let mode = Mode::parse(std::env::args_os().skip(1));
     #[cfg(test)]
     let mode = Some(Mode::Live); // The test harness consumes its own arguments.
-    let usage = lang.tr(
-        "Usage: volume-scout-panel [--demo]\n  --demo  Use fictional data and keep favorites in memory.\n          Ctrl+E advances the Zen example. Ctrl+G changes the gain. Ctrl+P toggles the mixing ceiling between 10× and 0.5×.\n          Ctrl+L changes the first Chromium playback’s links.\n          Speakers → headphones → no visible links → speakers.\n          Ctrl+I switches the first Chromium playback between partial and complete link observation.\n          Ctrl+O disconnects or reconnects.",
-        "Utilisation : volume-scout-panel [--demo]\n  --demo  Utiliser des données fictives et garder les favoris en mémoire.\n          Ctrl+E avance l’exemple de Zen. Ctrl+G change le gain. Ctrl+P fait alterner le plafond de mixage entre 10× et 0,5×.\n          Ctrl+L change les liaisons de la première lecture de Chromium.\n          Haut-parleurs → casque → aucune liaison visible → haut-parleurs.\n          Ctrl+I alterne entre observation partielle et complète des liaisons de la première lecture de Chromium.\n          Ctrl+O coupe ou rétablit la connexion.",
-    );
+    let usage = usage(lang);
     let Some(mode) = mode else {
         eprintln!("{usage}");
         return glib::ExitCode::FAILURE;
@@ -102,6 +106,7 @@ fn main() -> glib::ExitCode {
         }),
     );
     window.set_content(Some(&panel.root));
+    window.add_controller(panel.navigation_keys());
     if let Ok(source) = &backend
         && let Source::Demo(state) = source.as_ref()
     {
@@ -160,6 +165,19 @@ mod tests;
 #[cfg(test)]
 mod cli {
     use super::*;
+
+    #[test]
+    fn demo_help_lists_the_studio_and_playback_shortcuts_in_both_languages() {
+        for lang in [Lang::Fr, Lang::En] {
+            let help = usage(lang);
+            for key in ["S", "E", "G", "P", "L", "I", "O"] {
+                assert!(help.contains(&format!("Ctrl+{key}")));
+            }
+            assert!(help.lines().any(|line| line.contains("Ctrl+S")
+                && line.contains("Studio")
+                && line.contains("22")));
+        }
+    }
 
     #[test]
     fn only_an_empty_command_line_starts_live_observation() {

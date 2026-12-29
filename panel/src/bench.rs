@@ -123,46 +123,160 @@ fn named<T: IsA<Widget>>(root: &impl IsA<Widget>, name: &str) -> T {
     widget
 }
 
-// The two synthetic openings have different readings. Read both complete
-// columns, including their headings, while the comparison is open.
-fn compare(window: &libadwaita::Window) {
-    let button = named::<ToggleButton>(window, "compare-now");
-    button.emit_clicked();
-    let grid = mapped::<gtk4::Grid>(window)
+// A row keeps its opening ID when the card switches modes or reorders
+// playbacks. Verify the displayed number as well as the widget's identity.
+fn playbacks(window: &libadwaita::Window) -> Vec<gtk4::Box> {
+    let rows: Vec<_> = mapped::<gtk4::Box>(window)
         .into_iter()
-        .find(|grid| {
-            grid.child_at(0, 0)
-                .and_then(|w| w.downcast::<Label>().ok())
-                .is_some_and(|label| label.text() == "Setting")
-        })
-        .expect("missing current comparison");
-    let column = |x| {
-        (0..8)
-            .map(|y| {
-                let label = grid.child_at(x, y).unwrap().downcast::<Label>().unwrap();
-                assert!(label.is_mapped());
-                label.text().to_string()
-            })
-            .collect::<Vec<_>>()
+        .filter(|row| row.widget_name().starts_with("playback-"))
+        .collect();
+    assert!(!rows.is_empty(), "missing mapped playbacks");
+    rows
+}
+
+fn text(row: &gtk4::Box, name: &str) -> String {
+    named::<Label>(row, name).text().to_string()
+}
+
+fn number(row: &gtk4::Box, name: &str) -> String {
+    let hidden = if name == "stream-id" {
+        "compare-"
+    } else {
+        "stream-"
     };
-    assert_eq!(
-        column(0),
-        [
-            "Setting",
-            "Gain",
-            "Ceiling",
-            "Mute",
-            "By side",
-            "Received levels",
-            "Positions",
-            "Destinations"
-        ]
-    );
-    for x in 1..=2 {
-        emit(format!("comparison\t{}", column(x).join("\t")));
+    for label in mapped::<Label>(row) {
+        assert!(
+            !label.widget_name().starts_with(hidden),
+            "mixed playback modes"
+        );
     }
-    button.emit_clicked();
-    assert!(!grid.is_mapped());
+    let id = text(row, name);
+    let n = id.strip_prefix('#').unwrap().parse::<u64>().unwrap();
+    assert_eq!(row.widget_name(), format!("playback-{n}"));
+    id
+}
+
+fn state(row: &gtk4::Box) -> String {
+    let image = named::<Image>(row, "stream-mute");
+    let state = text(row, "stream-state");
+    assert_eq!(image.tooltip_text().as_deref(), Some(state.as_str()));
+    let icon = match state.as_str() {
+        "Muted" => "audio-volume-muted-symbolic",
+        "Unmuted" => "audio-volume-high-symbolic",
+        _ => panic!("missing stereo mute state"),
+    };
+    assert_eq!(image.icon_name().as_deref(), Some(icon));
+    state
+}
+
+fn cards(window: &libadwaita::Window) {
+    for row in playbacks(window) {
+        let id = number(&row, "stream-id");
+        let gain = named::<Label>(&row, "stream-gain");
+        let ceiling = named::<Label>(&row, "stream-ceiling");
+        let destination = named::<Label>(&row, "stream-destination");
+        assert_eq!(
+            gain.tooltip_text().unwrap(),
+            format!("Gain · {}", gain.text())
+        );
+        assert_eq!(
+            ceiling.tooltip_text().unwrap(),
+            format!("Playback {id} · Mixing ceiling {}", ceiling.text())
+        );
+        assert_eq!(destination.tooltip_text().unwrap(), destination.text());
+        let cells = [
+            id,
+            gain.text().to_string(),
+            ceiling.text().to_string(),
+            state(&row),
+            destination.text().to_string(),
+        ];
+        emit(format!("card\t{}", cells.join("\t")));
+    }
+    emit("cards".into());
+}
+
+// The wide layout has one row of sortable headings. Its per-cell captions
+// are hidden, so check the visible titles, tooltips and actual column order.
+const COLUMNS: [(&str, &str, &str); 9] = [
+    ("id", "Playback", "Playback"),
+    ("gain", "Gain", "Gain"),
+    ("ceiling", "Ceiling", "Ceiling"),
+    ("mute", "Mute", "Mute"),
+    ("left", "Left", "Left"),
+    ("right", "Right", "Right"),
+    ("levels", "Levels", "Received levels"),
+    ("positions", "Positions", "Positions"),
+    ("destination", "Destination", "Destinations"),
+];
+
+fn headings(window: &libadwaita::Window, active: &str, arrow: &str) {
+    let header = named::<gtk4::Box>(window, "compare-headings");
+    let buttons = mapped::<Button>(&header);
+    assert_eq!(buttons.len(), COLUMNS.len());
+    for (button, (field, short, title)) in buttons.iter().zip(COLUMNS) {
+        assert_eq!(button.widget_name(), format!("sort-{field}"));
+        assert_eq!(button.tooltip_text().unwrap(), title);
+        let label = button.child().unwrap().downcast::<Label>().unwrap();
+        assert!(label.is_mapped() && button.is_sensitive());
+        let suffix = if field == active { arrow } else { "" };
+        assert_eq!(label.text(), format!("{short}{suffix}"));
+    }
+}
+
+fn sort_gain(window: &libadwaita::Window, descending: bool) {
+    headings(window, "gain", if descending { " ↓" } else { " ↑" });
+    let order: Vec<_> = playbacks(window)
+        .iter()
+        .map(|r| number(r, "compare-id"))
+        .collect();
+    let (event, next) = if descending {
+        ("descending", "sort-id")
+    } else {
+        ("ascending", "sort-gain")
+    };
+    named::<Button>(window, next).emit_clicked();
+    emit(format!("{event}\t{}", order.join("\t")));
+}
+
+fn compare(window: &libadwaita::Window) {
+    assert!(named::<ToggleButton>(window, "compare-now").is_active());
+    headings(window, "id", " ↑");
+    let mut previous = None;
+    for row in playbacks(window) {
+        let id = number(&row, "compare-id");
+        let current = id[1..].parse::<u64>().unwrap();
+        assert!(previous.is_none_or(|n| n < current), "wrong playback order");
+        previous = Some(current);
+        let labels: Vec<_> = mapped::<Label>(&row)
+            .into_iter()
+            .filter(|l| l.widget_name().starts_with("compare-"))
+            .collect();
+        assert_eq!(labels.len(), COLUMNS.len() + 1);
+        for (label, (field, _, _)) in labels.iter().zip(COLUMNS) {
+            assert_eq!(label.widget_name(), format!("compare-{field}"));
+            if field != "id" {
+                assert_eq!(label.tooltip_text().unwrap(), label.text());
+            }
+        }
+        assert_eq!(labels.last().unwrap().widget_name(), "compare-links");
+        let cells: Vec<_> = labels.iter().map(|l| l.text().to_string()).collect();
+        let mute = match cells[3].as_str() {
+            "On" => "Muted",
+            "Off" => "Unmuted",
+            _ => panic!("missing comparison mute state"),
+        };
+        let (a, b) = drawer(&row, true, &cells[1], &cells[2], mute);
+        assert_eq!((&a, &b), (&cells[4], &cells[5]));
+        let journal = named::<Button>(&row, "compare-journal");
+        assert_eq!(
+            journal.tooltip_text().unwrap(),
+            format!("Journal for playback {id}")
+        );
+        emit(format!("comparison\t{}", cells.join("\t")));
+    }
+    named::<ToggleButton>(window, "show-streams").emit_clicked();
+    emit("switched".into());
 }
 
 fn sources(window: &libadwaita::Window) {
@@ -183,75 +297,92 @@ fn sources(window: &libadwaita::Window) {
     button.emit_clicked();
 }
 
-// The isolated stereo scenario checks the rendered controls independently
-// of the worker transcript. Restore each drawer to its original state.
-fn controls(window: &libadwaita::Window) {
-    compare(window);
-    let closed: Vec<_> = mapped::<Button>(window)
-        .into_iter()
-        .filter(|button| {
-            mapped::<Label>(button)
-                .iter()
-                .any(|l| l.text() == "Details")
-                && mapped::<Image>(button)
-                    .iter()
-                    .any(|i| i.icon_name().as_deref() == Some("pan-down-symbolic"))
-        })
+// Both modes must reveal the same readings. In wide Compare only
+// the disclosure arrow is visible, not the Details label.
+fn drawer(
+    row: &gtk4::Box,
+    compact: bool,
+    gain: &str,
+    ceiling: &str,
+    mute: &str,
+) -> (String, String) {
+    let button = named::<ToggleButton>(row, "stream-details");
+    assert!(button.is_sensitive() && !button.is_active());
+    let titles = mapped::<Label>(&button);
+    if compact {
+        assert!(titles.is_empty());
+    } else {
+        assert_eq!(titles.len(), 1);
+        assert_eq!(titles[0].text(), "Details");
+    }
+    let arrow = mapped::<Image>(&button).pop().unwrap();
+    assert_eq!(arrow.icon_name().as_deref(), Some("pan-down-symbolic"));
+    button.emit_clicked();
+    assert_eq!(arrow.icon_name().as_deref(), Some("pan-up-symbolic"));
+    let labels = mapped::<Label>(row);
+    let channels: Vec<_> = labels
+        .iter()
+        .map(Label::text)
+        .filter(|text| text.starts_with("Ch. "))
         .collect();
-    for button in &closed {
-        button.emit_clicked();
-    }
-    let mut states = std::collections::BTreeMap::new();
-    let mut channels = std::collections::BTreeMap::new();
-    for id in mapped::<Label>(window) {
-        let number = id.text();
-        if !number
-            .strip_prefix('#')
-            .is_some_and(|n| n.parse::<u64>().is_ok())
-        {
-            continue;
-        }
-        let line = id.parent().unwrap();
-        if let Some(image) = mapped::<Image>(&line).first() {
-            let state = image.tooltip_text().unwrap();
-            assert!(matches!(state.as_str(), "Muted" | "Unmuted"));
-            let tile = line.ancestor(gtk4::FlowBoxChild::static_type()).unwrap();
-            assert!(mapped::<Label>(&tile).iter().any(|l| l.text() == state));
-            assert!(states.insert(number.to_string(), state).is_none());
-        } else {
-            let values: Vec<_> = mapped::<Label>(&line)
-                .into_iter()
-                .filter_map(|label| {
-                    label
-                        .text()
-                        .split_once(" · ")
-                        .map(|(channel, value)| (channel.to_owned(), value.to_owned()))
-                })
-                .collect();
-            let [(first, a), (second, b)] = values.as_slice() else {
-                panic!("Missing stereo labels for {number}")
-            };
-            assert_eq!((first.as_str(), second.as_str()), ("Ch. 1", "Ch. 2"));
-            let sides = format!("Left {a} · Right {b}\nPositions · 3 · 4");
-            assert!(
-                mapped::<Label>(&line.parent().unwrap())
-                    .iter()
-                    .any(|l| l.text() == sides.as_str())
-            );
-            assert!(
-                channels
-                    .insert(number.to_string(), (a.clone(), b.clone()))
-                    .is_none()
-            );
-        }
-    }
-    for button in closed {
-        button.emit_clicked();
-    }
-    assert!(!states.is_empty() && states.len() == channels.len());
-    for (id, state) in states {
-        let (a, b) = &channels[&id];
-        emit(format!("control\t{id}\t{state}\t{a}\t{b}"));
+    assert_eq!(channels.len(), 2, "expected stereo");
+    let a = channels[0].strip_prefix("Ch. 1 · ").unwrap();
+    let b = channels[1].strip_prefix("Ch. 2 · ").unwrap();
+    let sides = format!("Left {a} · Right {b}\nPositions · 3 · 4");
+    assert!(labels.iter().any(|l| l.text() == sides.as_str()));
+    let exact = format!("Gain {gain}  ·  Ceiling {ceiling}  ·  {mute}");
+    assert!(labels.iter().any(|l| l.text() == exact.as_str()));
+    button.emit_clicked();
+    assert!(!button.is_active());
+    (a.into(), b.into())
+}
+
+fn controls(window: &libadwaita::Window) {
+    assert!(named::<ToggleButton>(window, "show-streams").is_active());
+    let legend = mapped::<Label>(window)
+        .into_iter()
+        .find(|label| label.text() == "Playback")
+        .expect("missing playback legend")
+        .parent()
+        .unwrap();
+    let titles: Vec<_> = mapped::<Label>(&legend)
+        .iter()
+        .map(Label::text)
+        .filter(|text| !text.is_empty())
+        .collect();
+    assert_eq!(
+        titles,
+        ["Playback", "1×", "Gain", "Ceiling", "Mute", "Destination"]
+    );
+    for row in playbacks(window) {
+        let id = number(&row, "stream-id");
+        let line = named::<Label>(&row, "stream-id").parent().unwrap();
+        let columns: Vec<_> = mapped::<Widget>(&line)
+            .into_iter()
+            .filter(|w| w.parent().as_ref() == Some(&line))
+            .filter_map(|w| w.widget_name().strip_prefix("stream-").map(str::to_owned))
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                "id",
+                "gain",
+                "ceiling",
+                "mute",
+                "state",
+                "destination",
+                "details"
+            ]
+        );
+        let mute = state(&row);
+        let (a, b) = drawer(
+            &row,
+            false,
+            &text(&row, "stream-gain"),
+            &text(&row, "stream-ceiling"),
+            &mute,
+        );
+        emit(format!("control\t{id}\t{mute}\t{a}\t{b}"));
     }
     emit("controls".into());
 }
@@ -320,20 +451,21 @@ pub fn before_tick(window: &libadwaita::Window) -> bool {
             }
             "controls" => controls(window),
             "sources" => sources(window),
-            "cards" => {
-                for id in mapped::<Label>(window)
-                    .into_iter()
-                    .filter(|l| l.text().starts_with('#'))
-                {
-                    let line = id.parent().unwrap().parent().unwrap();
-                    let labels = mapped::<Label>(&line)
-                        .iter()
-                        .map(|l| l.text().to_string())
-                        .collect::<Vec<_>>();
-                    emit(format!("card\t{}", labels.join("\t")));
-                }
-                emit("cards".into());
+            "cards" => cards(window),
+            "compare" => {
+                let button = named::<ToggleButton>(window, "compare-now");
+                assert!(!button.is_active());
+                button.emit_clicked();
+                emit("switched".into());
             }
+            "sort-gain" => {
+                headings(window, "id", " ↑");
+                named::<Button>(window, "sort-gain").emit_clicked();
+                emit("switched".into());
+            }
+            "reverse-gain" => sort_gain(window, false),
+            "sort-id" => sort_gain(window, true),
+            "read-comparison" => compare(window),
             "wide" => {
                 // Keep both journal panes visible on the private 1280×900 display.
                 window.set_default_size(1160, 800);
@@ -342,6 +474,14 @@ pub fn before_tick(window: &libadwaita::Window) -> bool {
             "history" => {
                 named::<Button>(window, "app-journal").emit_clicked();
                 emit("opened".into());
+            }
+            "empty-filters" => {
+                let labels = ["map", "tracking", "links"].map(|field| {
+                    let filter = named::<ToggleButton>(window, &format!("history-filter-{field}"));
+                    assert!(!filter.is_sensitive() && !filter.is_active(), "{field}");
+                    filter.label().unwrap().to_string()
+                });
+                emit(format!("empty\t{}", labels.join("\t")));
             }
             name if name.starts_with("filter-") => {
                 let filter = named::<ToggleButton>(window, &format!("history-{name}"));

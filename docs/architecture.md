@@ -393,52 +393,98 @@ separate permission to capture from permission to disclose excerpts.
 
 ## Using the panel
 
-**Home** shows favorites and active applications once each. Choose
-**All** to search known applications, including inactive ones, by name
-or identity criteria. Unattributed playbacks have their own card.
-The panel looks for themed icons matching identity criteria and
-falls back to initials. Choose **Journal** on an application card to inspect
-its recent changes, then use the back arrow to return to the list.
-The filter uses the catalog application ID, not the display name.
-Imported records do not belong to this filtered view.
+The three pages are **Home** (Ctrl+1), **History** (Ctrl+2) and
+**Saved settings** (Ctrl+3). Use the back arrow or Alt+Left after opening
+a journal or a saved setting search from a card. The panel follows the
+system theme and chooses English or French from the user's language
+preferences.
 
-Each playback has its own gain, mixing ceiling and mute state. The gauge shows a gain
-setting, not signal strength. Open **Details** on a playback to see
-channels in backend order.
-**Compare now** puts current readings side by side. These come from one
-snapshot, not necessarily from measurements received at the same time.
-The panel takes channel positions from the visible opening's current
-measurement, not from a destination, a saved profile or an earlier map.
-**Differences** summarizes known values across the application's current
-playbacks. If one differs and at least two others agree, the panel names
-that playback. Otherwise it names just the field. Missing values and
-incomplete destination lists do not count as disagreements. This is
-not a comparison with an earlier reading or a recommendation to change it.
-Playback numbers identify openings for the lifetime of the panel.
-Identity numbers are local to a row. Under **Sources**, check the criteria to
-distinguish applications that share a display name. Each
-identity has its own last live reading, which may belong to a playback
-that already closed. If a gain is missing, the current reading stays
-unknown even when a last reading exists. The panel follows the system
-theme and chooses English or French from the user's language preferences.
+### Current playbacks
 
-Use **Saved preferences** in the header to inspect configured protection
-choices, requested gains and global suspension. Return to the previous
-view with the back arrow. The panel neither activates protection nor
-applies the requested gains.
+On **Home**, **Favorites & active** lists favorites and active applications
+once each. Choose **All** to search known applications, including inactive
+ones, by name or identity criteria. Enter `#11` to find the card containing that open
+playback. Unattributed playbacks have their own card. The panel looks
+for themed icons matching identity criteria and falls back to initials.
 
-**Profiles** shows the last complete visible scan. Use the refresh
-button to read the file again. An incomplete read marks retained data
-as outdated. The panel shows the first blocking problem or, if there
-is none, the first warning. A line diagnostic gives the one-based line
-number and issue. A file read error instead gives the failure category
-when available. Neither diagnostic includes file paths, keys or payloads.
-A successful clean refresh clears the diagnostic. An inactive row can show a labeled saved gain only when
-the catalog links the profile to one of its identities. Current file
-scans cannot prove that link.
+In **Playbacks**, gain gauges share a scale from 0 to 1.5× with a mark
+at 1×. The gauge cannot measure signal strength. Each opening has its
+own gain, mixing ceiling, mute state and direct destinations. Under
+**Details**, check the received channel
+levels, their positions and the individual links. When the positions
+identify a front stereo pair, the panel can show the levels by side even
+if the received order is reversed. A missing position cannot be inferred
+from a destination, saved profile or earlier measurement.
 
-**History** separates imported records from observations on attributed
-playbacks in this window. It retains up to 200 events **per category**:
+**Differences** summarizes disagreements between known current readings
+on an application's card. If one value differs and at least two others
+agree, the summary can name the playback. Missing values and incomplete
+destination lists do not count as disagreements.
+
+With several open playbacks, **Compare** uses the current snapshot.
+Measurements may have arrived at different times. Choose a **Reference**
+or pin a playback to keep it first while sorting the others. The
+[comparison](../panel/src/ui/cards/measurements.rs) uses the underlying
+values, including the received order and the direct connections. Two
+destinations with the same name can still be different nodes. Playback
+numbers identify openings for the lifetime of the panel and do not
+establish a difference in settings.
+
+In a wide window, click a column heading to sort and click again to
+reverse the order. **Levels** shows the received levels in their original
+order. **Destination** lists direct destinations. Hover over a value to
+read the full text or use the row's chevron to open **Details**. In a
+narrower window, each playback has its own field labels. Use **Sort by**
+and the arrow beside it to change the order.
+
+- **Group identical playbacks** combines complete matches. Expand a group
+  to inspect its members. The pinned reference stays separate.
+- **Isolate differences** hides only proven matches to the reference.
+  A known difference can be shown even when another field is missing.
+  A playback with insufficient evidence for either conclusion stays
+  visible for inspection.
+- If the reference disappears, select another explicitly. A different
+  opening of the same application cannot silently take its place.
+
+### Sources and saved settings
+
+Under **Sources**, check the identity criteria to distinguish applications
+with similar names. Identity numbers are local to a row. Each identity
+has its own last gain and ceiling readings, possibly from different or
+closed playbacks. A missing current gain stays unknown.
+
+**Find saved settings** uses the [available criteria](../panel/src/ui/profiles/lookup.rs)
+from **Sources**. Starting from a playback's **Details** narrows the
+criteria to its identified member. Starting from an application with
+several identities lets you choose a criterion. An exact match requires
+the same key type and value. For example, a media name cannot match an
+application name just because both say `Zen`. Free text can find both.
+Use **All settings** to clear the search. A missing identity supplies
+no criterion, and a match cannot identify a sender or prove restoration.
+
+**Saved settings** shows the last complete visible scan. Check whether
+a profile is shared, unattributed or linked by the catalog. An inactive
+card can show a saved gain only for a linked identity. Current file scans
+cannot prove that link. A profile can have a known mute state or channel
+levels even when its gain is unknown.
+
+Use the refresh button to read the file again. An incomplete read marks
+retained data as outdated. The panel shows the first blocking problem
+or, if there is none, the first warning. A line diagnostic gives the
+one-based line number and issue. A file read error instead gives the failure
+category when available. Neither diagnostic includes file paths, keys
+or payloads. A successful clean refresh clears the diagnostic.
+
+### Journal and history
+
+Choose **Journal** on an application card to inspect recent changes
+for that catalog application ID. The same action on a playback also
+fills in its exact opening number. In global **History**, **Window**
+shows observations on attributed playbacks across applications.
+**Imported** shows records read at startup. Each source keeps its own
+search and selection. The application journal excludes imported records.
+
+The window history retains up to 200 events **per category** for
 gain, ceiling, mute, channel values, channel positions, setting tracking,
 direct links and link tracking. Interruptions and resumptions share a
 limit within each kind of tracking. Rapid channel changes cannot evict
@@ -454,7 +500,7 @@ and the counts exclude `#11`. A number without `#` is a text search and
 can also match a time or a reception number. Imported records have no
 opening number here: their titles and keys are always searched as text.
 
-Select a row to see what changed. In a narrow window, use **List** to
+Select a row to see what changed. In a narrow window, use **List & filters** to
 return to the events. The time belongs to the event. **Before** and
 **After** identify measurements by reception number. An identical
 reading can be the next reference without appearing as a new event.
