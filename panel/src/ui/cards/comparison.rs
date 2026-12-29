@@ -32,15 +32,38 @@ const NAMES: [&str; FIELDS] = [
     "positions",
     "destination",
 ];
-const ID_WIDTH: i32 = 100;
+const GAP: i32 = 9;
 
-// Reserve enough room for the translated mute and position labels. The
-// destination takes the remaining width, and longer values wrap in place.
-fn widths(lang: Lang) -> &'static [i32; FIELDS] {
-    match lang {
-        Lang::Fr => &[43, 56, 84, 51, 47, 62, 112, 134],
-        Lang::En => &[48, 59, 54, 46, 47, 62, 90, 134],
+fn headings(lang: Lang) -> [&'static str; FIELDS] {
+    let mut fields = measurements::titles(lang);
+    fields[5] = lang.tr("Levels", "Niveaux");
+    fields[7] = "Destination";
+    fields
+}
+
+fn text_width(widget: &impl IsA<gtk::Widget>, text: &str) -> i32 {
+    widget.create_pango_layout(Some(text)).pixel_size().0
+}
+
+// Start with readable short values. Give each longer field an equal chance
+// to fit on one line before sharing the rest among the variable-length fields.
+fn allocate(mut widths: [i32; FIELDS], wanted: [i32; FIELDS], available: i32) -> [i32; FIELDS] {
+    let mut extra = (available - widths.iter().sum::<i32>()).max(0);
+    let mut order: [usize; FIELDS] = std::array::from_fn(|i| i);
+    order.sort_by_key(|&i| wanted[i] - widths[i]);
+    for (n, i) in order.into_iter().enumerate() {
+        let add = (wanted[i] - widths[i])
+            .max(0)
+            .min(extra / (FIELDS - n) as i32);
+        widths[i] += add;
+        extra -= add;
     }
+    for (i, width) in widths.iter_mut().enumerate().skip(FIELDS - 3) {
+        let add = extra / (FIELDS - i) as i32;
+        *width += add;
+        extra -= add;
+    }
+    widths
 }
 
 pub(super) fn move_to(widget: &impl IsA<gtk::Widget>, parent: &gtk::Box) {
@@ -52,6 +75,7 @@ pub(super) fn move_to(widget: &impl IsA<gtk::Widget>, parent: &gtk::Box) {
 
 pub(super) struct Comparison {
     wide: Cell<bool>,
+    width: Cell<i32>,
     header: gtk::Box,
     contents: gtk::Box,
     parent: gtk::Box,
@@ -59,7 +83,9 @@ pub(super) struct Comparison {
     sort_line: gtk::Box,
     headings: gtk::Box,
     sort_labels: Vec<Label>,
-    mute_width: gtk::SizeGroup,
+    id_width: gtk::SizeGroup,
+    action_width: gtk::SizeGroup,
+    columns: Columns,
     note: Label,
     differences: Label,
     lang: Lang,
@@ -101,11 +127,12 @@ impl Comparison {
     pub fn new(
         lang: Lang,
         parent: &gtk::Box,
-        legend: gtk::Box,
+        columns: &Columns,
         header: &gtk::Box,
         contents: &gtk::Box,
         differences: &Label,
     ) -> Rc<Self> {
+        let legend = columns.legend(lang);
         let modes = gtk::Box::new(Horizontal, 0);
         modes.add_css_class("vs-segments");
         modes.set_homogeneous(true);
@@ -137,6 +164,7 @@ impl Comparison {
         controls.set_margin_bottom(6);
         let (line, reference) =
             selector(lang.tr("Reference", "Référence"), "compare-reference", &[]);
+        reference.set_hexpand(false);
         line.prepend(&gtk::Image::from_icon_name("view-pin-symbolic"));
         let options = gtk::Box::new(Vertical, 10);
         options.append(&line);
@@ -179,31 +207,28 @@ impl Comparison {
             "Même instantané, mesures parfois décalées. Les réglages incomplets restent visibles."));
         controls.append(&note);
         parent.append(&controls);
-        let headings = gtk::Box::new(Horizontal, 3);
+        let titles = headings(lang);
+        let headings = gtk::Box::new(Horizontal, GAP);
         headings.set_widget_name("compare-headings");
         headings.add_css_class("vs-wash");
         headings.add_css_class("vs-muted");
         let mut sort_labels = vec![];
-        let mute_width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        let id_width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        let action_width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
         for (i, title) in sorts.into_iter().enumerate() {
             let button = Button::new();
             let name = if i == 0 { "id" } else { NAMES[i - 1] };
             button.set_widget_name(&format!("sort-{name}"));
-            if name == "mute" {
-                mute_width.add_widget(&button);
+            if i == 0 {
+                id_width.add_widget(&button);
             }
             button.add_css_class("flat");
             button.add_css_class("caption-heading");
-            button.set_width_request(if i == 0 {
-                ID_WIDTH
-            } else {
-                widths(lang)[i - 1]
-            });
             button.set_hexpand(i == FIELDS);
             button.set_tooltip_text(Some(title));
             button.update_property(&[Property::Label(title)]);
-            let label = wrapping();
-            label.set_max_width_chars(1);
+            let label = Label::new(Some(if i == 0 { title } else { titles[i - 1] }));
+            label.set_xalign(0.);
             button.set_child(Some(&label));
             let (by, order) = (sort.clone(), reverse.clone());
             button.connect_clicked(move |_| {
@@ -217,7 +242,7 @@ impl Comparison {
             headings.append(&button);
         }
         let spacer = gtk::Box::new(Horizontal, 0);
-        spacer.set_width_request(76);
+        action_width.add_widget(&spacer);
         headings.append(&spacer);
         parent.append(&headings);
         parent.append(&legend);
@@ -240,6 +265,7 @@ impl Comparison {
         parent.append(&top);
         let view = Rc::new(Self {
             wide: Cell::new(false),
+            width: Cell::default(),
             header: header.clone(),
             contents: contents.clone(),
             parent: parent.clone(),
@@ -247,7 +273,9 @@ impl Comparison {
             sort_line,
             headings,
             sort_labels,
-            mute_width,
+            id_width,
+            action_width,
+            columns: columns.clone(),
             note,
             differences: differences.clone(),
             lang,
@@ -332,9 +360,6 @@ impl Comparison {
         let weak = Rc::downgrade(&view);
         let listening = Cell::new(false);
         header.connect_map(move |parent| {
-            if listening.replace(true) {
-                return;
-            }
             let Some(scroll) = parent
                 .ancestor(gtk::ScrolledWindow::static_type())
                 .and_downcast::<gtk::ScrolledWindow>()
@@ -344,6 +369,7 @@ impl Comparison {
             let page = scroll.hadjustment();
             let weak = weak.clone();
             let queued = Rc::new(Cell::new(false));
+            let owner = weak.clone();
             let resize = move |page: &gtk::Adjustment| {
                 if weak.upgrade().is_some() && !queued.replace(true) {
                     let weak = weak.clone();
@@ -352,13 +378,26 @@ impl Comparison {
                     gtk::glib::idle_add_local_once(move || {
                         queued.set(false);
                         if let Some(view) = weak.upgrade() {
-                            view.resize(page.page_size());
+                            // The content can still be wider than the page while
+                            // shrinking. Subtract that overflow from the live area.
+                            let overflow = (page.upper() - page.page_size()).max(0.) as i32;
+                            view.resize(page.page_size() as i32, view.parent.width() - overflow);
                         }
                     });
                 }
             };
             resize(&page);
+            if listening.replace(true) {
+                return;
+            }
             page.connect_page_size_notify(resize.clone());
+            if let Some(view) = owner.upgrade() {
+                let outer = page.clone();
+                let adjust = resize.clone();
+                view.viewport
+                    .hadjustment()
+                    .connect_page_size_notify(move |_| adjust(&outer));
+            }
             // Recheck after the theme has applied a font or DPI change,
             // even if the viewport did not move. The header owns the
             // connection lifetime, not the display's shared settings.
@@ -367,6 +406,10 @@ impl Comparison {
                 None
             });
             parent.watch_closure(&notify);
+            let style = libadwaita::StyleManager::for_display(&parent.display());
+            for signal in ["notify::dark", "notify::high-contrast"] {
+                style.connect_closure(signal, false, notify.clone());
+            }
             for signal in ["notify::gtk-font-name", "notify::gtk-xft-dpi"] {
                 parent
                     .settings()
@@ -376,24 +419,197 @@ impl Comparison {
         view
     }
 
-    fn resize(&self, width: f64) {
-        // A pixel-only breakpoint crowds the headings and the translated
-        // mute states when the user chooses a larger system font. Measure
-        // the same tabular digits as the readings, in logical pixels.
-        let digits = self.header.create_pango_layout(Some("0123456789"));
-        let digit = f64::from(digits.pixel_size().0) / 10.;
-        let wide = width >= (100. * digit).max(884.);
-        let stacked = width < 40. * digit;
+    // Geometry is independent of reparenting. A resize within a mode and a
+    // new snapshot must both recompute the requests, without moving focus.
+    fn layout_widths(&self) -> bool {
+        let rows = self.rows.borrow();
+        let Some(sample) = rows.values().next() else {
+            return false;
+        };
+        let lang = self.lang;
+        let width = self.width.get();
+        let comparing = self.compare.is_active();
+        // A folded group may be first and have no visible actions. Keep
+        // room for its peers, including a pin and the longest status.
+        let pin = rows
+            .values()
+            .filter_map(|r| r.matrix.journal.as_ref())
+            .find(|b| b.get_visible())
+            .map_or(0, |b| b.measure(Horizontal, -1).1);
+        let status = [
+            lang.tr("Reference", "Référence"),
+            lang.tr("Identical", "Identique"),
+            lang.tr("Different", "Écart"),
+            lang.tr("Check", "À vérifier"),
+        ]
+        .into_iter()
+        .map(|s| text_width(&sample.matrix.status, s))
+        .max()
+        .unwrap();
+        let first = self.sort_labels[0].parent().unwrap();
+        first.set_width_request(pin + sample.matrix.header.spacing() + status);
+        let spacer = self.headings.last_child().unwrap();
+        spacer.set_width_request(2 * pin + 5);
+        let actions = spacer.measure(Horizontal, -1).0;
+        let scrollbar = if comparing && self.wide.get() {
+            (self.viewport.width() - self.viewport.hadjustment().page_size() as i32).max(0)
+        } else {
+            0
+        };
+        self.headings.set_margin_end(scrollbar);
+        self.pinned.set_margin_end(scrollbar);
+        let space = width
+            - scrollbar
+            - first.measure(Horizontal, -1).0
+            - actions
+            - GAP * (FIELDS as i32 + 1);
+        let minimum = self.minimum_widths(&sample.matrix.values);
+        // A long table can introduce its own scrollbar. Reserve its minimum
+        // even while folded so hiding it cannot immediately reopen the table.
+        let reserve = if comparing
+            && rows.len() > 6
+            && !self.viewport.settings().is_gtk_overlay_scrolling()
+        {
+            self.viewport.vscrollbar().measure(Horizontal, -1).0
+        } else {
+            0
+        };
+        if space - (reserve - scrollbar).max(0) < minimum.iter().sum::<i32>() {
+            return false;
+        }
+        if !comparing {
+            self.playback_widths(sample, &rows);
+            return true;
+        }
+        self.comparison_widths(&rows, minimum, space);
+        true
+    }
+
+    // Reserve the sort indicator even on inactive columns. Use the rendered
+    // value font for the localized unknown states, not the smaller headings.
+    fn minimum_widths(&self, fields: &[Label; FIELDS]) -> [i32; FIELDS] {
+        let lang = self.lang;
+        let unknown = lang.tr("Unknown", "Inconnu");
+        let factor = lang.level(None);
+        let short = [
+            factor.as_str(),
+            factor.as_str(),
+            lang.tr("Unknown", "Désactivée"),
+            unknown,
+            unknown,
+            lang.tr("Unknown", "Inconnus"),
+            lang.tr("Unknown", "Inconnues"),
+            "Destination",
+        ];
+        let titles = headings(lang);
+        let mut minimum = std::array::from_fn(|i| {
+            let sorted = format!("{} ↑", titles[i]);
+            // One pixel of horizontal button padding on either side.
+            let heading = text_width(&self.sort_labels[i + 1], &sorted) + 2;
+            heading.max(text_width(&fields[i], short[i]) + 3)
+        });
+        minimum[3] = minimum[3].max(minimum[4]);
+        minimum[4] = minimum[3];
+        minimum
+    }
+
+    fn playback_widths(&self, sample: &Reading, rows: &BTreeMap<PlaybackId, Rc<Reading>>) {
+        let state = [None, Some(true), Some(false)]
+            .into_iter()
+            .map(|v| text_width(&sample.state, super::mute_state(self.lang, v).1))
+            .max()
+            .unwrap()
+            + GAP;
+        // A wrapping label can request different widths at different row
+        // heights. Reserve the longest useful line across all cards before
+        // letting GTK divide the remainder between the meter and destination.
+        let mut fixed = state + self.legend.spacing() * 7;
+        for group in [
+            &self.columns.id,
+            &self.columns.scale,
+            &self.columns.gain,
+            &self.columns.ceiling,
+            &self.columns.mute,
+            &self.columns.details,
+        ] {
+            if let Some(item) = group.widgets().iter().find(|w| w.get_visible()) {
+                fixed += item.measure(Horizontal, -1).1;
+            }
+        }
+        let available = (self.width.get() - fixed).max(0);
+        for row in rows.values() {
+            row.state.set_width_request(state);
+            let text = text_width(&row.destination, &row.destination.text()) + GAP;
+            row.destination.set_width_request(text.min(available));
+        }
+    }
+
+    fn comparison_widths(
+        &self,
+        rows: &BTreeMap<PlaybackId, Rc<Reading>>,
+        minimum: [i32; FIELDS],
+        space: i32,
+    ) {
+        let mut wanted = minimum;
+        for row in rows.values() {
+            if !row.tile.get_visible() {
+                continue;
+            }
+            for (i, label) in row.matrix.values.iter().enumerate() {
+                wanted[i] = wanted[i].max(text_width(label, &label.text()));
+            }
+            let count = &row.matrix.count;
+            wanted[FIELDS - 1] = wanted[FIELDS - 1].max(text_width(count, &count.text()));
+        }
+        wanted[3] = wanted[3].max(wanted[4]);
+        wanted[4] = wanted[3];
+        let widths = allocate(minimum, wanted, space);
+        for (i, w) in widths.into_iter().enumerate() {
+            self.sort_labels[i + 1]
+                .parent()
+                .unwrap()
+                .set_width_request(w);
+            for row in rows.values().filter(|r| r.matrix.wide.get()) {
+                row.matrix.cells[i].set_width_request(w);
+            }
+        }
+    }
+
+    fn resize(&self, page: i32, width: i32) {
+        // Inactive favorites still have a header, but no mapped live area.
+        if !self.header.is_mapped() {
+            return;
+        }
+        let stacked = page < 4 * text_width(&self.header, "0123456789");
         self.header
             .set_orientation(if stacked { Vertical } else { Horizontal });
+        if width <= 0 || !self.parent.is_mapped() {
+            return;
+        }
+        self.width.set(width);
         // The identifier shares its width with every row. Keep room for the
         // entire scale and ceiling even with the longest translated title.
         let id = self.legend.first_child().and_downcast::<Label>().unwrap();
         let title = self.lang.tr("Playback", "Flux");
         id.set_text(if stacked { "#" } else { title });
         id.update_property(&[Property::Label(title)]);
+        let wide = self.layout_widths();
         if self.wide.replace(wide) == wide {
             return;
+        }
+        let focus = self
+            .parent
+            .root()
+            .and_then(|r| r.focus())
+            .filter(|w| w.is_ancestor(&self.parent) || w.is_ancestor(&self.modes));
+        let selection = focus
+            .as_ref()
+            .and_then(|w| w.downcast_ref::<Label>())
+            .and_then(|l| l.selection_bounds());
+        // Detaching a focused descendant schedules a fallback to the scroll
+        // container. Release it before moving it, then focus the same control.
+        if let Some(root) = focus.as_ref().and_then(|w| w.root()) {
+            root.set_focus(None::<&gtk::Widget>);
         }
         if wide {
             move_to(&self.modes, &self.header);
@@ -410,6 +626,22 @@ impl Comparison {
         self.options
             .set_orientation(if wide { Horizontal } else { Vertical });
         self.render();
+        if let Some(widget) = focus {
+            let target = if widget.is_mapped() {
+                widget
+            } else if !wide && widget.is_ancestor(&self.headings) {
+                self.sort.clone().upcast()
+            } else if wide && widget.is_ancestor(&self.sort_line) {
+                self.sort_labels[self.sort.selected() as usize]
+                    .parent()
+                    .unwrap()
+            } else if widget == self.top {
+                self.compare.clone().upcast()
+            } else {
+                return;
+            };
+            super::super::restore_focus(&target, selection);
+        }
     }
 
     fn select(&self, id: Option<PlaybackId>) {
@@ -481,7 +713,8 @@ impl Comparison {
         for p in open {
             let row = rows.entry(p.id).or_insert_with(|| {
                 let row = Reading::new(lang, p.id, columns, app, navigate);
-                self.mute_width.add_widget(&row.matrix.cells[2]);
+                self.id_width.add_widget(&row.matrix.first);
+                self.action_width.add_widget(&row.matrix.actions);
                 let weak = Rc::downgrade(self);
                 let id = p.id;
                 row.matrix.pin.connect_clicked(move |_| {
@@ -540,9 +773,7 @@ impl Comparison {
         }
         if wide && comparing {
             let mut labels = vec![self.lang.tr("Playback", "Flux")];
-            labels.extend(measurements::titles(self.lang));
-            labels[6] = self.lang.tr("Levels", "Niveaux");
-            labels[8] = "Destination";
+            labels.extend(headings(self.lang));
             for (i, (title, label)) in labels.iter().zip(&self.sort_labels).enumerate() {
                 let active = i == self.sort.selected() as usize;
                 let arrow = if !active {
@@ -655,6 +886,7 @@ impl Comparison {
                     }
                     previous = Some(tile.clone().upcast::<gtk::Widget>());
                 }
+                row.matrix.arrange(wide, &row.bottom);
                 row.arrange(wide, comparing);
                 let group = index == 0 && ids.len() > 1;
                 row.individual.set_visible(!group || expanded);
@@ -687,14 +919,20 @@ impl Comparison {
         self.expanded
             .borrow_mut()
             .retain(|ids| ids.iter().all(|id| rows.contains_key(id)));
+        drop(rows);
+        drop(frame);
         self.syncing.set(false);
+        if self.width.get() > 0 {
+            self.layout_widths();
+        }
     }
 }
 
 pub(super) struct Row {
     pub root: gtk::Box,
-    pub line: gtk::Box,
-    widths: &'static [i32; FIELDS],
+    line: gtk::Box,
+    first: gtk::Box,
+    pub actions: gtk::Box,
     wide: Cell<bool>,
     bands: gtk::FlowBox,
     cells: [gtk::Box; FIELDS],
@@ -721,7 +959,12 @@ impl Row {
         group_label.add_css_class("heading");
         pack.set_child(Some(&group_label));
         root.append(&pack);
-        let line = gtk::Box::new(Horizontal, 3);
+        let line = gtk::Box::new(Horizontal, GAP);
+        let first = gtk::Box::new(Vertical, 0);
+        first.set_hexpand(false);
+        let actions = gtk::Box::new(Horizontal, 3);
+        line.append(&first);
+        line.append(&actions);
         root.append(&line);
         let header = gtk::Box::new(Horizontal, 3);
         let pin = Button::new();
@@ -733,6 +976,7 @@ impl Row {
         number.add_css_class("heading");
         number.set_xalign(0.);
         let identity = gtk::Box::new(Horizontal, 4);
+        identity.set_hexpand(true);
         identity.append(&number);
         header.append(&identity);
         let status = wrapping();
@@ -742,7 +986,6 @@ impl Row {
         if let Some(button) = &journal {
             button.add_css_class("vs-accent");
             button.set_halign(gtk::Align::End);
-            button.set_hexpand(true);
             header.append(button);
         }
         root.append(&header);
@@ -815,7 +1058,8 @@ impl Row {
         Self {
             root,
             line,
-            widths: widths(lang),
+            first,
+            actions,
             wide: Cell::default(),
             bands,
             cells,
@@ -834,7 +1078,7 @@ impl Row {
         }
     }
 
-    pub fn arrange(&self, wide: bool, bottom: &gtk::Box) {
+    fn arrange(&self, wide: bool, bottom: &gtk::Box) {
         if self.wide.get() == wide {
             self.line.set_visible(wide);
             return;
@@ -849,16 +1093,15 @@ impl Row {
         self.header.set_hexpand(false);
         self.status.set_hexpand(!wide);
         self.identity.set_valign(gtk::Align::Center);
-        self.header
-            .set_width_request(if wide { ID_WIDTH } else { -1 });
+        self.status.set_max_width_chars(if wide { 1 } else { 48 });
         self.group_label
-            .set_max_width_chars(if wide { 9 } else { 48 });
+            .set_max_width_chars(if wide { 1 } else { 48 });
         if wide {
-            move_to(&self.header, &self.line);
+            move_to(&self.header, &self.first);
         } else {
             // A folded group's button replaces the identity in the wide row.
             // Restore it before using it as a sibling in the narrow layout.
-            if self.pack.parent().as_ref() == Some(self.line.upcast_ref()) {
+            if self.pack.parent().as_ref() == Some(self.first.upcast_ref()) {
                 move_to(&self.pack, &self.root);
                 self.root
                     .reorder_child_after(&self.pack, None::<&gtk::Widget>);
@@ -869,11 +1112,19 @@ impl Row {
         }
         for (i, cell) in self.cells.iter().enumerate() {
             let value = &self.values[i];
-            cell.set_width_request(if wide { self.widths[i] } else { -1 });
             cell.set_valign(gtk::Align::Center);
             cell.set_hexpand(wide && i == FIELDS - 1);
             value.set_max_width_chars(if wide { 1 } else { 22 });
-            move_to(cell, if wide { &self.line } else { &self.slots[i] });
+            if wide {
+                move_to(cell, &self.line);
+            } else {
+                cell.set_width_request(-1);
+                move_to(cell, &self.slots[i]);
+            }
+        }
+        if wide {
+            self.line
+                .reorder_child_after(&self.actions, self.cells.last());
         }
         self.count.set_hexpand(!wide);
         self.count.set_max_width_chars(if wide { 1 } else { 24 });
@@ -886,8 +1137,7 @@ impl Row {
             },
         );
         if let Some(journal) = &self.journal {
-            journal.set_hexpand(!wide);
-            move_to(journal, if wide { &self.line } else { &self.header });
+            move_to(journal, if wide { &self.actions } else { &self.header });
         }
     }
 
@@ -906,7 +1156,7 @@ impl Row {
         let collapsed = !group.is_empty() && !expanded;
         self.header.set_visible(!collapsed);
         let target = if wide && collapsed {
-            &self.line
+            &self.first
         } else {
             &self.root
         };
@@ -914,8 +1164,6 @@ impl Row {
             move_to(&self.pack, target);
             target.reorder_child_after(&self.pack, None::<&gtk::Widget>);
         }
-        self.pack
-            .set_width_request(if wide && collapsed { ID_WIDTH } else { -1 });
         if let Some(journal) = &self.journal {
             journal.set_visible(!collapsed);
         }
@@ -1017,5 +1265,31 @@ impl Row {
                 .map(|n| format!("{} · {n}", lang.tr("Direct links", "Liaisons directes")))
                 .unwrap_or_default(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_columns_preserve_short_values_and_share_surplus() {
+        let minimum = [61, 65, 80, 64, 64, 67, 71, 96];
+        let natural = [61, 65, 80, 64, 64, 73, 107, 210];
+        let full = natural.iter().sum::<i32>();
+        let medium = allocate(minimum, natural, full);
+        assert_eq!(medium, natural);
+        let wide = allocate(minimum, natural, full + 301);
+        assert_eq!(wide.iter().sum::<i32>(), full + 301);
+        assert_eq!(&wide[..5], &medium[..5]);
+        for i in 5..FIELDS {
+            assert!(wide[i] > medium[i]);
+        }
+
+        let mut long = natural;
+        long[7] = 10_000;
+        let small = allocate(minimum, long, full - 40);
+        assert_eq!(small.iter().sum::<i32>(), full - 40);
+        assert_eq!(small[..7], natural[..7]);
     }
 }

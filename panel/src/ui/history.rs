@@ -1733,7 +1733,9 @@ impl View {
             Orientation::Horizontal
         });
         self.scope.set_hexpand(narrow);
-        self.scope.set_max_width_chars(if narrow { -1 } else { 26 });
+        // Let ordinary journal titles request their full width. Bound very
+        // long names only when they share a row with the search entry.
+        self.scope.set_max_width_chars(if narrow { -1 } else { 48 });
         self.stamp.set_orientation(self.top.orientation());
         self.stamp.set_spacing(if narrow { 0 } else { 8 });
         self.stamp.set_hexpand(!narrow);

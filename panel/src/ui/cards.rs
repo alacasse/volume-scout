@@ -496,7 +496,10 @@ fn empty_text(lang: Lang, filter: Filter, query: &str, known: bool) -> &'static 
 }
 
 fn wrapping() -> Label {
+    let attrs = gtk::pango::AttrList::new();
+    attrs.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
     Label::builder()
+        .attributes(&attrs)
         .xalign(0.)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
@@ -840,14 +843,7 @@ impl Card {
         differences.set_tooltip_text(Some(explanation));
         differences.update_property(&[Property::Description(explanation)]);
         live.append(&digest);
-        let comparison = Comparison::new(
-            lang,
-            &live,
-            columns.legend(lang),
-            &header,
-            &contents,
-            &differences,
-        );
+        let comparison = Comparison::new(lang, &live, columns, &header, &contents, &differences);
         live.set_visible(false);
         root.append(&live);
         let actions = gtk::Box::new(Vertical, 6);
@@ -1014,12 +1010,43 @@ fn disclosure(
 
 // Share widths across cards so changing the number of openings does not
 // move the unity mark on just one meter.
+#[derive(Clone)]
 struct Columns {
     id: gtk::SizeGroup,
     gain: gtk::SizeGroup,
     ceiling: gtk::SizeGroup,
     mute: gtk::SizeGroup,
+    scale: gtk::SizeGroup,
+    state: gtk::SizeGroup,
+    destination: gtk::SizeGroup,
+    details: gtk::SizeGroup,
     channel: gtk::SizeGroup,
+}
+
+// A filtered card can still have a wide layout. Only mapped cells belong
+// to the shared columns, or that hidden meter and its full "Playback"
+// heading would set a minimum for every compact row. The tail cells also
+// leave the group when they move to a separate line or to Compare.
+fn share_column(group: &gtk::SizeGroup, widget: &impl IsA<gtk::Widget>, line: Option<&gtk::Box>) {
+    let group = group.clone();
+    let line = line.map(|line| line.upcast_ref::<gtk::Widget>().downgrade());
+    let member = Rc::new(Cell::new(false));
+    let joined = member.clone();
+    let column = group.clone();
+    widget.connect_map(move |widget| {
+        if line
+            .as_ref()
+            .is_none_or(|line| widget.parent() == line.upgrade())
+        {
+            column.add_widget(widget);
+            joined.set(true);
+        }
+    });
+    widget.connect_unmap(move |widget| {
+        if member.replace(false) {
+            group.remove_widget(widget);
+        }
+    });
 }
 
 impl Columns {
@@ -1030,6 +1057,10 @@ impl Columns {
             gain: group(),
             ceiling: group(),
             mute: group(),
+            scale: group(),
+            state: group(),
+            destination: group(),
+            details: group(),
             channel: group(),
         }
     }
@@ -1041,7 +1072,7 @@ impl Columns {
         line.add_css_class("heading");
         line.set_margin_bottom(3);
         let id = Label::new(Some(lang.tr("Playback", "Flux")));
-        self.id.add_widget(&id);
+        share_column(&self.id, &id, None);
         line.append(&id);
         let scale = gtk::Grid::builder()
             .column_homogeneous(true)
@@ -1053,25 +1084,27 @@ impl Columns {
         let unity = Label::new(Some("1×"));
         unity.add_css_class("vs-accent");
         scale.attach(&unity, 1, 0, 2, 1);
+        share_column(&self.scale, &scale, None);
         line.append(&scale);
         let gain = Label::new(Some("Gain"));
-        self.gain.add_widget(&gain);
+        share_column(&self.gain, &gain, None);
         line.append(&gain);
         let ceiling = Label::new(Some(lang.tr("Ceiling", "Plafond")));
-        self.ceiling.add_widget(&ceiling);
+        share_column(&self.ceiling, &ceiling, None);
         line.append(&ceiling);
         let mute = Label::new(Some(""));
         mute.set_width_request(16);
         mute.set_margin_start(8);
-        self.mute.add_widget(&mute);
+        share_column(&self.mute, &mute, None);
         line.append(&mute);
-        for (field, w) in [
-            (lang.tr("Mute", "Sourdine"), STATE_WIDTH),
-            ("Destination", DESTINATION_WIDTH),
-            ("", 104),
+        for (field, group) in [
+            (lang.tr("Mute", "Sourdine"), &self.state),
+            ("Destination", &self.destination),
+            ("", &self.details),
         ] {
             let title = Label::new(Some(field));
-            title.set_width_request(w);
+            share_column(group, &title, None);
+            title.set_hexpand(field == "Destination");
             title.set_xalign(0.);
             line.append(&title);
         }
@@ -1080,8 +1113,6 @@ impl Columns {
 }
 
 const MAX_GAIN: f64 = 1.5;
-const STATE_WIDTH: i32 = 155;
-const DESTINATION_WIDTH: i32 = 245;
 
 fn factor_text(lang: Lang, factor: Option<f64>) -> String {
     match factor {
@@ -1275,12 +1306,13 @@ impl Reading {
         name.set_selectable(true);
         name.add_css_class("heading");
         name.update_property(&[Property::Label(&title)]);
-        columns.id.add_widget(&name);
+        share_column(&columns.id, &name, None);
         levels.append(&name);
         let gauge = DrawingArea::builder()
             .hexpand(true)
             .content_width(28)
             .build();
+        share_column(&columns.scale, &gauge, None);
         gauge.add_css_class("vs-accent");
         gauge.add_css_class("vs-meter");
         let gain = Rc::new(Cell::new(None));
@@ -1289,7 +1321,7 @@ impl Reading {
         value.set_widget_name("stream-gain");
         value.set_valign(Align::Center);
         value.add_css_class("vs-mark");
-        columns.gain.add_widget(&value);
+        share_column(&columns.gain, &value, None);
         let extra = value.clone();
         gauge.set_draw_func(move |area, cr, w, h| {
             let style = libadwaita::StyleManager::for_display(&area.display());
@@ -1308,12 +1340,12 @@ impl Reading {
         ceiling.set_widget_name("stream-ceiling");
         ceiling.set_valign(Align::Center);
         ceiling.add_css_class("vs-mark");
-        columns.ceiling.add_widget(&ceiling);
+        share_column(&columns.ceiling, &ceiling, None);
         levels.append(&ceiling);
         let mute = Image::new();
         mute.set_widget_name("stream-mute");
         mute.set_margin_start(8);
-        columns.mute.add_widget(&mute);
+        share_column(&columns.mute, &mute, None);
         levels.append(&mute);
         let destination = wrapping();
         destination.set_widget_name("stream-destination");
@@ -1324,8 +1356,7 @@ impl Reading {
         state.set_widget_name("stream-state");
         state.set_wrap_mode(gtk::pango::WrapMode::Word);
         state.add_css_class("vs-mark");
-        // The column must not grow selectively on rows with a longer state.
-        state.set_max_width_chars(1);
+
         bottom.append(&state);
         let mirror = gtk::Box::new(Vertical, 8);
         mirror.add_css_class("vs-wash");
@@ -1336,6 +1367,9 @@ impl Reading {
         details.add_css_class("vs-accent");
         let tip = format!("{} · {title}", lang.tr("Details", "Détails"));
         details.update_property(&[Property::Label(&tip)]);
+        share_column(&columns.state, &state, Some(&levels));
+        share_column(&columns.destination, &destination, Some(&levels));
+        share_column(&columns.details, &details, Some(&levels));
         bottom.append(&details);
         tile.insert_child_after(&bottom, Some(&matrix.root));
         individual.append(&mirror);
@@ -1449,27 +1483,26 @@ impl Reading {
             &self.destination,
             if wide { &self.levels } else { &self.normal },
         );
-        self.state
-            .set_width_request(if wide { STATE_WIDTH } else { -1 });
+        if !wide || comparing {
+            self.state.set_width_request(-1);
+            self.destination.set_width_request(-1);
+        }
+        self.state.set_max_width_chars(if wide { 1 } else { 48 });
         self.state.set_hexpand(!wide);
-        self.destination
-            .set_width_request(if wide { DESTINATION_WIDTH } else { -1 });
-        self.destination.set_hexpand(false);
+        self.destination.set_hexpand(wide);
         self.destination
             .set_max_width_chars(if wide { 1 } else { 25 });
-        self.details
-            .set_width_request(if wide && !comparing { 104 } else { -1 });
+        self.gauge.set_content_width(if wide { 96 } else { 28 });
         self.details
             .child()
             .unwrap()
             .first_child()
             .unwrap()
             .set_visible(!(wide && comparing));
-        self.matrix.arrange(wide, &self.bottom);
         comparison::move_to(
             &self.details,
             if comparing && wide {
-                &self.matrix.line
+                &self.matrix.actions
             } else {
                 parent
             },

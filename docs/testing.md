@@ -174,6 +174,51 @@ headings. On **Home**, choose **All**. Type `z`, narrow the
 window, type `e`, widen it and type `n` without clicking the search
 field again. Confirm that the query reads `zen`.
 
+### Resize the same card
+
+1. In French with a dark theme, choose **Comparer** on Chromium. Leave
+   **Référence** at **Aucune**. Try two widths with the headings visible.
+   The four **Inconnu** values for the two sides should each fit on one
+   line with a visible gap. Check that **Niveaux**, **Positions** and
+   **Destination** all grow while the selector stays compact.
+2. Check YouTube Music on the same page. Once there is room, the paused
+   link description through **Égaliseur** fits on one line. Switch Chromium
+   back to **Flux**. Check that each **1×** label lines up with the mark
+   two thirds along the gauge, including after adding Studio and with
+   enlarged text. Open the YouTube Music journal and check that the full
+   application name appears when there is room beside the search field.
+3. Try narrowing and widening the window with the keyboard focus on a
+   collapsed Studio group. Try a short window with the reference details
+   open and narrow it until the search bar moves too. The focused button
+   should stay in view and **Space** should expand that same group. Check
+   both edges of each column against its heading in a pinned row, a folded
+   group and a single playback. On Zen, press **Ctrl+E** several times and
+   check that the columns stay in place. Change the text size within the
+   isolated session without resizing and check the headings again.
+4. With the group focused, reduce just the height, then just the width
+   with the table still visible. Check that the whole button stays visible
+   with and without overlay scrollbars. Repeat with a sort heading focused
+   and narrow until the compact sort selector replaces it.
+5. With enlarged text, filter **All** to YouTube Music. Open **Sources**,
+   press **Tab** then **Shift+Tab** to focus the button. Narrow the window
+   in steps, including two widths in the stacked layout. Check that the
+   button stays visible above the navigation bar and **Space** closes the
+   list. Repeat with a single fast drag across both layout changes, then
+   try pressing **Tab** during the drag. Focus should follow the key press
+   instead of returning to **Sources**. Reopen the list and scroll the button
+   out of view. Neither a demo update nor a resize should pull the page back
+   to the button.
+6. In **Saved settings**, copy the Ardour title. Select the full key, resize
+   across the stacked layout and press **Ctrl+C** without clicking. Paste in
+   the isolated session and check for `application.id:org.ardour.Ardour`.
+   Repeat in the other direction and with a long identifier under **Sources**.
+   Check for added hyphens in wrapped identifiers, including in high contrast.
+   In French with enlarged text, check that Ardour’s **Inconnus** fits
+   under **Niveaux** when the three measurements fit side by side.
+   In English with enlarged text, filter **Home** to YouTube Music before
+   narrowing. **Ceiling**, **Details** and **Sources** should remain reachable
+   without horizontal scrolling.
+
 ### Compare four playbacks
 
 Find Zen on **Home**. Use **Compare** to check the four open
@@ -514,7 +559,10 @@ from 10 to 0.5 and back, mute turns on and off, and the channel values
 go from `[0.625, 0.75]` to `[0.25, 0.5]` and back. B and the links must
 stay unchanged. Before the first change, click **Gain** twice, compare
 both row orders with the gains from the private graph and restore playback
-number order. At each step, switch the application card between
+number order. The driver grows the window while the same comparison is
+visible. It checks that the level, position and destination columns grow,
+that the side values fit on one line and that the cells line up with the
+heading buttons at both widths. At each step, switch the application card between
 **Playbacks** and **Compare**. Check each opening's mapped labels against
 `pw-dump`, including the left and right levels, received order, direct
 destination and link count. Check the wide headings, full tooltips and

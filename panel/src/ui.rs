@@ -300,20 +300,12 @@ fn inset(content: &gtk::Box) {
     content.set_margin_bottom(16);
 }
 
-fn clamp(content: &gtk::Box) -> adw::Clamp {
-    adw::Clamp::builder()
-        .maximum_size(1080)
-        .tightening_threshold(860)
-        .child(content)
-        .build()
-}
-
 fn scroll(content: &gtk::Box) -> gtk::ScrolledWindow {
     inset(content);
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
-        .child(&clamp(content))
+        .child(content)
         .build()
 }
 
@@ -341,28 +333,191 @@ fn scale_help(lang: Lang) -> gtk::MenuButton {
     help
 }
 
-fn preserve_search_focus(root: &adw::BreakpointBin, child: &impl IsA<gtk::Widget>) {
-    // Adwaita temporarily unmaps the page when changing breakpoints.
-    // Restore the entry's focus without selecting the existing query.
-    let editing = Rc::new(glib::WeakRef::<gtk::Text>::new());
-    let pending = editing.clone();
+fn viewports(target: &gtk::Widget) -> impl Iterator<Item = gtk::Viewport> {
+    std::iter::successors(target.parent(), |w| w.parent())
+        .filter_map(|w| w.downcast::<gtk::Viewport>().ok())
+}
+
+// Work outwards, accounting for the inner scroll before GTK reallocates.
+fn reveal_focus(target: &gtk::Widget) {
+    let mut moved = 0.;
+    for viewport in viewports(target) {
+        if let Some(scroll) = viewport.vadjustment()
+            && let Some(bounds) = target.compute_bounds(&viewport)
+        {
+            let old = scroll.value();
+            let top = old + f64::from(bounds.y()) - moved;
+            let bottom = top + f64::from(bounds.height());
+            if top < old {
+                scroll.set_value(top);
+            } else if bottom > old + scroll.page_size() {
+                scroll.set_value(bottom - scroll.page_size());
+            }
+            moved += scroll.value() - old;
+        }
+    }
+}
+
+fn track_resize(bin: &adw::BreakpointBin) {
+    let Some(surface) = bin.native().and_then(|n| n.surface()) else {
+        return;
+    };
+    // Surface notifications precede allocation. At page-size notification
+    // time a previously visible button may already be outside the viewport.
+    let weak = bin.downgrade();
+    // Card reparenting in an idle can schedule a second allocation. Keep
+    // the initial visibility decision until the last resize has settled.
+    let layouts = Rc::new(Cell::new(0));
+    let notify = glib::RustClosure::new_local(move |_| {
+        if layouts.get() > 0 {
+            layouts.set(3);
+            return None;
+        }
+        let page = weak.upgrade()?;
+        let target = page.root()?.focus()?;
+        if !target.is_ancestor(&page) || !target.is_mapped() {
+            return None;
+        }
+        let mut ancestors = viewports(&target).peekable();
+        ancestors.peek()?;
+        if !ancestors.all(|v| {
+            target
+                .compute_bounds(&v)
+                .is_some_and(|b| b.y() + b.height() > 0. && b.y() < v.height() as f32)
+        }) {
+            return None;
+        }
+        layouts.set(3);
+        after_layout(&page, layouts.clone());
+        None
+    });
+    bin.watch_closure(&notify);
+    for signal in ["notify::width", "notify::height"] {
+        surface.connect_closure(signal, false, notify.clone());
+    }
+}
+
+// Wait for both allocation and the idles that restore focus and resize
+// cards. Under load several frame ticks can precede a single idle.
+fn after_layout(page: &adw::BreakpointBin, layouts: Rc<Cell<u8>>) {
+    page.add_tick_callback(move |page, _| {
+        let page = page.downgrade();
+        let layouts = layouts.clone();
+        glib::idle_add_local_once(move || {
+            let Some(page) = page.upgrade() else { return };
+            layouts.set(layouts.get() - 1);
+            // After setting an adjustment, bounds still reflect the old
+            // scroll offset until GTK allocates the viewport once more.
+            if layouts.get() == 1
+                && let Some(target) = page.root().and_then(|r| r.focus())
+                && target.is_ancestor(&page)
+                && target.is_mapped()
+            {
+                // A heading may now be represented by the sort selector.
+                reveal_focus(&target);
+            }
+            if layouts.get() > 0 {
+                after_layout(&page, layouts);
+            }
+        });
+        glib::ControlFlow::Break
+    });
+}
+
+// A programmatic reparent is not keyboard navigation. Avoid GTK scrolling
+// back to a control the user had already scrolled out of view.
+fn restore_focus(target: &gtk::Widget, selection: Option<(i32, i32)>) {
+    let Some(root) = target.root() else { return };
+    let scrolling: Vec<_> = viewports(target)
+        .filter(gtk::Viewport::is_scroll_to_focus)
+        .collect();
+    for viewport in &scrolling {
+        viewport.set_scroll_to_focus(false);
+    }
+    if let Some(text) = target.downcast_ref::<gtk::Text>() {
+        text.grab_focus_without_selecting();
+    } else if let Some(label) = target.downcast_ref::<Label>() {
+        root.set_focus(Some(target));
+        if let Some((start, end)) = selection {
+            label.select_region(start, end);
+        }
+    } else {
+        target.grab_focus();
+    }
+    for viewport in scrolling {
+        viewport.set_scroll_to_focus(true);
+    }
+}
+
+fn preserve_focus(root: &adw::BreakpointBin, child: &impl IsA<gtk::Widget>) {
+    root.connect_realize(track_resize);
+    // Adwaita unmaps the page while changing breakpoints. A selection
+    // can remain highlighted even after the scroll window has taken focus,
+    // leaving Copy disconnected from the selected label.
+    let pending = Rc::new(std::cell::RefCell::new(None));
+    // A key or click can target the window while the page is unmapped.
+    // Let explicit navigation supersede the saved focus, even then.
+    let input = gtk::EventControllerLegacy::new();
+    input.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let cancel = pending.clone();
+    input.connect_event(move |_, event| {
+        use gdk::EventType;
+        if matches!(
+            event.event_type(),
+            EventType::KeyPress | EventType::ButtonPress | EventType::TouchBegin
+        ) {
+            cancel.take();
+        }
+        glib::Propagation::Proceed
+    });
+    let watch = input.clone();
+    root.connect_map(move |bin| {
+        if let Some(window) = bin.root() {
+            window.add_controller(watch.clone());
+        }
+    });
+    let cancel = pending.clone();
+    root.connect_unmap(move |_| {
+        cancel.take();
+        if let Some(window) = input.widget() {
+            window.remove_controller(&input);
+        }
+    });
+
+    let saved = pending.clone();
     root.connect_current_breakpoint_notify(move |bin| {
-        let text = bin
+        // Several breakpoints can be crossed before the first restore idle.
+        // Do not replace the original control with GTK's temporary fallback.
+        if let Some(widget) = bin
             .root()
             .and_then(|r| r.focus())
-            .and_downcast::<gtk::Text>()
-            .filter(|text| text.is_ancestor(bin));
-        pending.set(text.as_ref());
-    });
-    child.connect_map(move |_| {
-        if let Some(text) = editing.upgrade() {
-            editing.set(None);
-            glib::idle_add_local_once(move || {
-                if text.is_mapped() {
-                    text.grab_focus_without_selecting();
-                }
+            .filter(|w| w.is_ancestor(bin))
+        {
+            saved.borrow_mut().get_or_insert_with(|| {
+                let bounds = widget
+                    .downcast_ref::<Label>()
+                    .and_then(|l| l.selection_bounds());
+                (widget.downgrade(), bounds)
             });
         }
+    });
+    child.connect_map(move |child| {
+        if pending.borrow().is_none() {
+            return;
+        }
+        let child = child.downgrade();
+        let pending = pending.clone();
+        // Restore before the card resize idle, which can move the widget
+        // again or replace a heading with the compact sort selector.
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if child.upgrade().is_some_and(|page| page.is_mapped())
+                && let Some((focus, bounds)) = pending.take()
+                && let Some(widget) = focus.upgrade().filter(|w| w.is_mapped())
+            {
+                restore_focus(&widget, bounds);
+            }
+            glib::ControlFlow::Break
+        });
     });
 }
 
@@ -506,7 +661,7 @@ impl Home {
             );
             root.add_breakpoint(narrow);
         }
-        preserve_search_focus(&root, &page);
+        preserve_focus(&root, &page);
         let main_position = scroll.vadjustment();
         let all_position = gtk::Adjustment::default();
         page.append(&scroll);

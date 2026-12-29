@@ -226,6 +226,51 @@ fn headings(window: &libadwaita::Window, active: &str, arrow: &str) {
     }
 }
 
+// Compare actual allocations after GTK has processed the resize. The first
+// control case has two ordinary stereo rows with known sides and short levels.
+fn comparison_widths(window: &libadwaita::Window) -> [i32; 3] {
+    let header = named::<gtk4::Box>(window, "compare-headings");
+    let rows = playbacks(window);
+    for (field, _, _) in &COLUMNS[1..] {
+        let button = named::<Button>(&header, &format!("sort-{field}"));
+        let title = button.compute_bounds(window).unwrap();
+        for row in &rows {
+            let label = named::<Label>(row, &format!("compare-{field}"));
+            let cell = label.compute_bounds(window).unwrap();
+            assert_eq!(
+                (cell.x(), cell.width()),
+                (title.x(), title.width()),
+                "{field}"
+            );
+            if matches!(*field, "left" | "right") {
+                assert_eq!(label.layout().line_count(), 1);
+            }
+        }
+    }
+    ["levels", "positions", "destination"]
+        .map(|field| named::<Button>(&header, &format!("sort-{field}")).width())
+}
+
+fn grow_comparison(window: &libadwaita::Window) {
+    let before = comparison_widths(window);
+    let width = window.width();
+    window.set_default_size(1240, 800);
+    // The X11 configure event and the idle layout pass can span several
+    // frames. Wait for both instead of assuming a particular frame rate.
+    window.add_tick_callback(move |window, _| {
+        if window.width() <= width || named::<Button>(window, "sort-levels").width() <= before[0] {
+            return gtk4::glib::ControlFlow::Continue;
+        }
+        let after = comparison_widths(window);
+        assert!(
+            after.iter().zip(before).all(|(&new, old)| new > old),
+            "comparison did not share extra space: {before:?} -> {after:?}"
+        );
+        emit("resized".into());
+        gtk4::glib::ControlFlow::Break
+    });
+}
+
 fn sort_gain(window: &libadwaita::Window, descending: bool) {
     headings(window, "gain", if descending { " ↓" } else { " ↑" });
     let order: Vec<_> = playbacks(window)
@@ -494,6 +539,7 @@ pub fn before_tick(window: &libadwaita::Window) -> bool {
                 button.emit_clicked();
                 emit("switched".into());
             }
+            "grow-comparison" => grow_comparison(window),
             "sort-gain" => {
                 headings(window, "id", " ↑");
                 named::<Button>(window, "sort-gain").emit_clicked();

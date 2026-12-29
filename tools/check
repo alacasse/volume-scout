@@ -457,6 +457,7 @@ ui::cards::tests::position_order_is_independent_of_level_availability_and_encodi
 ui::cards::tests::only_complete_destination_sets_can_differ_even_with_identical_names
 ui::cards::tests::small_differences_remain_verifiable_in_details
 ui::cards::tests::reading_origin_is_independent_of_activity
+ui::cards::comparison::tests::wide_columns_preserve_short_values_and_share_surplus
 ui::cards::tests::gain_meter_distinguishes_unity_overflow_zero_and_missing
 ui::cards::tests::separate_last_gain_and_ceiling_keep_their_own_sources
 ui::cards::measurements::tests::only_complete_equal_settings_group_and_isolate

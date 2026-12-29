@@ -408,7 +408,9 @@ playback. Unattributed playbacks have their own card. The panel looks
 for themed icons matching identity criteria and falls back to initials.
 
 In **Playbacks**, gain gauges share a scale from 0 to 1.5× with a mark
-at 1×. The gauge cannot measure signal strength. Each opening has its
+at 1×. In a wide window, the cards share column widths so the marks
+line up. As the window grows, both the gauges and the destination
+descriptions gain space. The gauge cannot measure signal strength. Each opening has its
 own gain, mixing ceiling, mute state and direct destinations. Under
 **Details**, check the received channel
 levels, their positions and the individual links. When the positions
@@ -431,7 +433,10 @@ numbers identify openings for the lifetime of the panel and do not
 establish a difference in settings.
 
 In a wide window, click a column heading to sort and click again to
-reverse the order. **Levels** shows the received levels in their original
+reverse the order. Each table sizes its columns to the headings, controls
+and readings. Short values take priority. **Levels**, **Positions** and
+**Destination** share the remaining space, including in the pinned row
+and collapsed groups. **Levels** shows the received levels in their original
 order. **Destination** lists direct destinations. Hover over a value to
 read the full text or use the row's chevron to open **Details**. In a
 narrower window, each playback has its own field labels. Use **Sort by**
@@ -462,7 +467,9 @@ application name just because both say `Zen`. Free text can find both.
 Use **All settings** to clear the search. A missing identity supplies
 no criterion, and a match cannot identify a sender or prove restoration.
 
-**Saved settings** shows the last complete visible scan. Check whether
+**Saved settings** shows the last complete visible scan. The grid can use
+the full window width. Select a key to copy it, including when the display
+wraps it across several lines. Check whether
 a profile is shared, unattributed or linked by the catalog. An inactive
 card can show a saved gain only for a linked identity. Current file scans
 cannot prove that link. A profile can have a known mute state or channel

@@ -146,6 +146,11 @@ fn secondary(text: &str) -> Label {
     label
 }
 
+fn limit_paragraph(label: &Label) {
+    label.set_max_width_chars(80);
+    label.set_halign(Align::Start);
+}
+
 impl Profiles {
     pub(super) fn new(lang: Lang, send: SendCommand) -> Self {
         let root = Box::new(Orientation::Vertical, 0);
@@ -183,6 +188,7 @@ impl Profiles {
             "Votre système audio peut réutiliser un réglage au début d’une lecture. Plusieurs applications peuvent partager le même réglage.",
         ));
         intro.add_css_class("vs-intro");
+        limit_paragraph(&intro);
         tools.attach(&intro, 0, 2, 3, 1);
         let scan = Box::new(Orientation::Horizontal, 8);
         scan.add_css_class("vs-scan");
@@ -190,6 +196,7 @@ impl Profiles {
         scan_icon.set_valign(Align::Start);
         let status = label("");
         status.add_css_class("vs-secondary");
+        limit_paragraph(&status);
         scan.append(&scan_icon);
         scan.append(&status);
         tools.attach(&scan, 0, 3, 3, 1);
@@ -214,6 +221,7 @@ impl Profiles {
         origin.append(&title);
         origin.append(&all);
         let reason = secondary("");
+        limit_paragraph(&reason);
         let choices = FlowBox::builder()
             .selection_mode(SelectionMode::None)
             .min_children_per_line(1)
@@ -262,6 +270,7 @@ impl Profiles {
         hint_icon.add_css_class("vs-muted");
         note.append(&hint_icon);
         let hint = secondary("");
+        limit_paragraph(&hint);
         note.append(&hint);
         let order = lang.tr(
             "Levels follow file order. Channel positions are unknown.",
@@ -293,7 +302,7 @@ impl Profiles {
         breakpoint(620.);
         let phone = breakpoint(475.);
         let small = breakpoint(338.);
-        super::preserve_search_focus(&adaptive, &scroll);
+        super::preserve_focus(&adaptive, &scroll);
         root.append(&adaptive);
         let view = Rc::new(View {
             lang,
@@ -666,8 +675,13 @@ fn matches_query(
 }
 
 fn label(text: &str) -> Label {
+    // Keys and application names can also appear in titles and search criteria.
+    // Allow character breaks without displaying a hyphen absent from the value.
+    let attributes = pango::AttrList::new();
+    attributes.insert(pango::AttrInt::new_insert_hyphens(false));
     Label::builder()
         .label(text)
+        .attributes(&attributes)
         .xalign(0.)
         .wrap(true)
         .wrap_mode(pango::WrapMode::WordChar)
@@ -790,6 +804,7 @@ enum Layout {
     Cards {
         body: Box,
         divider: Separator,
+        cells: Vec<Box>,
     },
     Table {
         grid: Grid,
@@ -821,7 +836,14 @@ impl Row {
             self.rebuild(lang, light);
         }
         match self.layout.as_ref().unwrap() {
-            Layout::Cards { body, divider } => {
+            Layout::Cards {
+                body,
+                divider,
+                cells,
+            } => {
+                for cell in cells {
+                    cell.set_spacing(if narrow { 4 } else { 9 });
+                }
                 divider.set_visible(!narrow);
                 body.set_spacing(if narrow { 10 } else { 14 });
                 body.set_orientation(if narrow {
@@ -928,11 +950,6 @@ impl Row {
                 .vexpand(false)
                 .build();
             grid.add_css_class("vs-record");
-            // A hyphen inserted at a line break could look like part of a key.
-            let attributes = pango::AttrList::new();
-            attributes.insert(pango::AttrInt::new_insert_hyphens(false));
-            title.set_attributes(Some(&attributes));
-            technical.set_attributes(Some(&attributes));
             info.set_vexpand(true);
             info.append(&title);
             info.append(&technical);
@@ -1009,7 +1026,9 @@ impl Row {
         header.append(&link);
         info.append(&header);
         info.append(&technical);
-        info.append(&secondary(why));
+        let explanation = secondary(why);
+        limit_paragraph(&explanation);
+        info.append(&explanation);
         body.append(&info);
 
         let measurements = Box::new(Orientation::Horizontal, 5);
@@ -1019,6 +1038,7 @@ impl Row {
             profile.channels.is_some(),
         ];
         let divider = Separator::new(Orientation::Vertical);
+        let mut cells = Vec::new();
         for (i, (caption, field)) in fields.enumerate() {
             let cell = Box::new(Orientation::Horizontal, 9);
             if i == 0 {
@@ -1046,10 +1066,15 @@ impl Row {
             column.append(&field);
             cell.append(&column);
             measurements.append(&cell);
+            cells.push(cell);
         }
         measurements.set_valign(Align::Center);
         body.append(&measurements);
-        Layout::Cards { body, divider }
+        Layout::Cards {
+            body,
+            divider,
+            cells,
+        }
     }
 }
 

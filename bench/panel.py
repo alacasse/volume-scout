@@ -238,6 +238,7 @@ class Client:
             self.command("sort-gain", "switched")
             self.command("reverse-gain", "ascending")
             self.command("sort-id", "descending")
+            self.command("grow-comparison", "resized")
         self.command("read-comparison", "switched")
         self.command("controls", "controls")
 
