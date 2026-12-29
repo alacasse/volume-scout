@@ -1,5 +1,6 @@
 """Private two-sink graph. Only the driver edits it, one barrier at a time."""
 
+from copy import deepcopy
 from dataclasses import dataclass
 import json
 import subprocess
@@ -153,6 +154,41 @@ def setup(app):
         cli("set-param", graph.nodes[name].global_id, "Props",
             f"{{ volume: {gain} mute: {str(mute).lower()} channelVolumes: {channels} }}")
     return witness(app, expected, graph)
+
+
+def control(app, previous, field, value, *, after_write=None):
+    """Change one setting of A. Require two dumps with every other field unchanged."""
+    expected = deepcopy(previous)
+    if field == "ceiling":
+        expected.ceilings["A"] = value
+        props = f'params: [ "channelmix.max-volume" {value} ]'
+    else:
+        keys = {"gain": "volume", "mute": "mute", "channels": "channelVolumes"}
+        levels = list(expected.levels["A"])
+        levels[list(keys).index(field)] = value
+        expected.levels["A"] = tuple(levels)
+        props = f"{keys[field]}: {json.dumps(value)}"
+    args = ["set-param", str(previous.nodes["A"].global_id), "Props", "{ " + props + " }"]
+    if after_write:
+        with subprocess.Popen(["pw-cli", "-m", *args], stdout=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL) as writer:
+            try:
+                after_write()
+            finally:
+                if writer.poll() is None:
+                    writer.terminate()
+    else:
+        cli(*args)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        graph = Snapshot(app)
+        if vars(graph) == vars(expected):
+            graph.confirm(app)
+            return graph
+        require(vars(graph) == vars(previous),
+                f"unexpected change: {graph.levels} {graph.ceilings} {graph.edges}")
+        time.sleep(.02)
+    raise TimeoutError(f"no {field} stimulus")
 
 
 def move(app, case):

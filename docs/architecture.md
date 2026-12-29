@@ -6,6 +6,8 @@ The [observer](../observer/src/lib.rs) reads files at explicit paths and
 projects playback events onto the catalog. The optional [native backend](../native/src/lib.rs)
 owns a PipeWire connection and feeds those events to the observer.
 Only the caller selects the socket. No library writes to the graph.
+The [panel](#using-the-panel) and [diagnostic CLI](#on-demand-diagnosis)
+share these libraries, not a process, recording or playback ID space.
 
 ## Playback tracking without Volume Scout
 
@@ -270,6 +272,22 @@ received without a gain updates this pair but leaves `last_live` alone.
 The two readings can come from different openings. Neither fills a
 missing field in the current playback.
 
+## Comparing measurements
+
+Use one [ReadingSeries](../observer/src/comparison.rs) per opening in a
+session. Supply successive complete measurements, including repetitions
+and absent fields. A comparison retains the current reading and its
+immediate predecessor, not the last *known* value of each field. An
+unavailable gain can interrupt gain tracking while the ceiling continues
+to change. The next known gain establishes a new baseline. See the
+[worked example](observation-example.md).
+
+Compare channel values in the order reported. A change to their positions
+is separate: the same vector may now refer to different channels. Without
+reliable positions, do not describe a change as specific to a speaker.
+Discard the series on closure, a break in observation or a change of
+attribution context. A graph-only gap does not invalidate measurements.
+
 ## Native PipeWire session
 
 Pass the startup catalog and a connected Unix stream to
@@ -277,13 +295,23 @@ Pass the startup catalog and a connected Unix stream to
 Each `poll()` applies at most one change. On `Some(change)`, read
 `epoch()` and `catalog()` **before the next poll** to see exactly what
 that change did. A poll can return `None` during discovery or while
-waiting for input. Keep polling.
+waiting for input. Keep polling. Even without a product change, check
+`transition()`: a late identification as a reserved player can require
+withdrawing earlier observations of the opening.
 
 Use `Session::transition()` for the values of the audio event just
 processed and `Session::engine()` for the corresponding raw inventory.
 Read both before polling again. Two readers can borrow the same event.
 An idle poll, ignored input or profile reply clears the transition.
 The GTK snapshot is not a record of all events.
+
+For a current product reading use `Session::measurement(playback_id)`
+or `LivePlaybacks::measurement(playback_id)`. These return the original
+reception number and validated fields, even if only channel positions
+are available. They exclude reserved players and readings invalidated
+by conflicting identification, even when the catalog still resolves
+the same member. The raw engine may retain such a reading. A reading
+during discovery does not establish attribution or a complete inventory.
 
 The [connection](../audio-pipewire/src/connection.rs) follows visible
 `Stream/Output/Audio` nodes. Discovery waits for three matching PipeWire
@@ -341,30 +369,63 @@ returns `WouldBlock` while a read is outstanding. Keep polling even after
 reconnecting so a late reply can release the slot without changing the
 new epoch's profiles.
 
+## On-demand diagnosis
+
+The [CLI](../cli/README.md) opens a single connection to an explicit
+socket. It does not read preferences, saved profiles, imported history or
+the panel. Discovery can already contain measurements. The ready signal
+reports inventory readiness and the availability of gain, ceiling, mute,
+channel levels and positions for each visible opening, not the settings
+themselves. A late product exclusion can still remove an opening from
+the finished report. Only an explicit marker identifies a reserved
+player. The native adapter does not infer one from application metadata.
+
+The recorder keeps a bounded observation, not a dump of raw events.
+It omits application names and stores no sender attribution. If conflicting
+identification invalidates a reading, a reset ends that comparison without
+closing the opening. The earlier anonymous measurements remain available.
+Connection loss ends the capture rather than silently starting a new
+epoch. The offline reader uses local opening and reception numbers.
+Check the end reason and coverage **before** interpreting missing evidence.
+A last measurement of 0.25 does not establish that the gain stayed low
+after observation ended. The [agent instructions](../skills/volume-scout-diagnose/SKILL.md)
+separate permission to capture from permission to disclose excerpts.
+
 ## Using the panel
 
 **Home** shows favorites and active applications once each. Choose
 **All** to search known applications, including inactive ones, by name
 or identity criteria. Unattributed playbacks have their own card.
 The panel looks for themed icons matching identity criteria and
-falls back to initials. Use the clock on an application card to inspect
+falls back to initials. Choose **Journal** on an application card to inspect
 its recent changes, then use the back arrow to return to the list.
 The filter uses the catalog application ID, not the display name.
 Imported records do not belong to this filtered view.
 
 Each playback has its own gain, mixing ceiling and mute state. The gauge shows a gain
-setting, not signal strength. Expand a card to see channels in backend order.
+setting, not signal strength. Open **Details** on a playback to see
+channels in backend order.
+**Compare now** puts current readings side by side. These come from one
+snapshot, not necessarily from measurements received at the same time.
+The panel takes channel positions from the visible opening's current
+measurement, not from a destination, a saved profile or an earlier map.
+**Differences** summarizes known values across the application's current
+playbacks. If one differs and at least two others agree, the panel names
+that playback. Otherwise it names just the field. Missing values and
+incomplete destination lists do not count as disagreements. This is
+not a comparison with an earlier reading or a recommendation to change it.
 Playback numbers identify openings for the lifetime of the panel.
-Identity numbers are local to a row. Check the listed criteria to
+Identity numbers are local to a row. Under **Sources**, check the criteria to
 distinguish applications that share a display name. Each
 identity has its own last live reading, which may belong to a playback
 that already closed. If a gain is missing, the current reading stays
 unknown even when a last reading exists. The panel follows the system
 theme and chooses English or French from the user's language preferences.
 
-**Protection** lists configured applications even during global
-suspension. These are saved preferences. The panel neither activates
-protection nor changes audio.
+Use **Saved preferences** in the header to inspect configured protection
+choices, requested gains and global suspension. Return to the previous
+view with the back arrow. The panel neither activates protection nor
+applies the requested gains.
 
 **Profiles** shows the last complete visible scan. Use the refresh
 button to read the file again. An incomplete read marks retained data
@@ -377,15 +438,41 @@ the catalog links the profile to one of its identities. Current file
 scans cannot prove that link.
 
 **History** separates imported records from observations on attributed
-playbacks in this window. The panel retains up to 200 gain changes,
-200 ceiling changes, 200 direct link changes and 200 link tracking markers.
-Interruptions and resumptions share the marker limit. A reception changing
-both gain and ceiling appears once. When one change expires, the other
-stays visible. Use the **Changes** menu to filter by type. Select a row
-to see the playback and reception numbers in the inspector. For example,
-`0.5 → 0.125` tells you which playback changed, not who changed it or
-which value is right. Closing the panel discards these changes. It
-does not update the imported file.
+playbacks in this window. It retains up to 200 events **per category**:
+gain, ceiling, mute, channel values, channel positions, setting tracking,
+direct links and link tracking. Interruptions and resumptions share a
+limit within each kind of tracking. Rapid channel changes cannot evict
+a gain change. One reception changing several fields on an opening
+appears once and can match several filters. If one category expires, the
+row can still support another. Filter counts reflect the application
+scope and search. A mixed event counts once in **All** and once in each
+matching category. Choosing a filter does not split the event.
+
+In **Journal** or **History** for this window, enter a playback number
+such as `#1` by itself to match that opening exactly. Both the results
+and the counts exclude `#11`. A number without `#` is a text search and
+can also match a time or a reception number. Imported records have no
+opening number here: their titles and keys are always searched as text.
+
+Select a row to see what changed. In a narrow window, use **List** to
+return to the events. The time belongs to the event. **Before** and
+**After** identify measurements by reception number. An identical
+reading can be the next reference without appearing as a new event.
+An unchanged ceiling or mute state describes those two readings, not
+the current playback. New observations do not replace a selected event
+that remains in the results. Check **Home** for current settings.
+Expand **Technical readings** to check the raw order, unchanged fields
+and missing values. For an unambiguous front left/right pair, compare
+each side across readings even when the order reverses. Without a
+reliable mapping, a channel index means only its position in the list.
+
+Choose **Settings tracking** to see when measurements stop and resume.
+Choose **Links** to see changes to direct connections and any gaps in
+link tracking.
+
+A gain event such as `0.5 → 0.125` tells you which playback changed,
+not who changed it or which value is right. Closing the panel discards
+these changes. It does not update the imported file.
 
 ### Live files and preferences
 
@@ -420,11 +507,11 @@ reply after reconnection changes neither the data nor the diagnostic.
 The engine processes audio events in order. Graph observations do not
 replace catalog measurements. The worker tracks
 [changes](../panel/src/recent.rs) before updating GTK. It compares
-known gains and ceilings independently for the same opening and
-attributed identity in a complete inventory. A missing field breaks
-continuity for that field only. Lost attribution or disconnection
-breaks both comparisons. The first known value after a break establishes
-a new baseline, not a change.
+[successive measurements](#comparing-measurements) for the same opening
+and attributed identity in a complete inventory. A missing field breaks
+continuity for that field only. Lost attribution or disconnection ends
+the series. The first known value after a break establishes a new
+baseline, not a change.
 
 Path comparisons use port and node incarnations. A label change or link
 negotiation alone leaves the path unchanged. Removing the old links first
@@ -439,7 +526,7 @@ under the same attribution, the resumption row shows the new baseline,
 even if it matches the old one. No link change is inferred across the
 break. Later link changes retain the reception numbers of the latest
 interruption and resumption even when those rows are filtered out or
-expire. Losing link coverage alone leaves gain and ceiling comparisons
+expire. Losing link coverage alone leaves setting comparisons
 intact. Closing the opening, losing attribution or disconnecting ends
 the comparison.
 

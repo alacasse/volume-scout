@@ -419,6 +419,91 @@ fn stereo_history() -> (Catalog, LivePlaybacks, Recent) {
 }
 
 #[test]
+fn identical_evidence_keeps_map_only_baseline_but_conflicting_binary_revokes_it() {
+    let mut catalog = Catalog::new([]).unwrap();
+    let member = catalog
+        .discover(
+            "Radio",
+            AudioProperties {
+                app_id: Some("radio"),
+                ..Default::default()
+            },
+            AppIdScope::Distinct,
+        )
+        .unwrap();
+    let epoch = Epoch(1);
+    let mut live = LivePlaybacks::new(&mut catalog, epoch);
+    let s = stream(A);
+    let identify = |binary| {
+        Event::Identified(
+            s,
+            Identity::new(Some("radio"), Some("Radio"), Some(binary), None),
+        )
+    };
+    let positions = |labels: [&str; 2]| {
+        Event::Props(
+            s,
+            Levels {
+                map: Some(labels.map(str::to_owned).to_vec()),
+                ..Default::default()
+            },
+        )
+    };
+    live.apply(&mut catalog, epoch, &Event::Added(s)).unwrap();
+    let opening = live.playback_id(s).unwrap();
+    let mut recent = Recent::default();
+    for event in [
+        positions(["FL", "FR"]),
+        identify("player"),
+        Event::Ready,
+        identify("player"),
+        positions(["FR", "FL"]),
+        identify("other"),
+        identify("other"),
+        positions(["FL", "FR"]),
+        positions(["FR", "FL"]),
+    ] {
+        let fact = live.apply(&mut catalog, epoch, &event).unwrap();
+        let change = match event {
+            Event::Ready => Change::Ready,
+            Event::Identified(..) => Change::Identified(s.serial, opening),
+            Event::Props(..) => Change::Props(s.serial, opening),
+            _ => unreachable!(),
+        };
+        if fact.received >= 4 {
+            let frame = Snapshot::from(&catalog);
+            assert_eq!(frame.apps.len(), 1);
+            assert_eq!(
+                frame.apps[0].open.as_ref().unwrap()[0].identity,
+                Some(member)
+            );
+        }
+        if matches!(fact.received, 7 | 8) {
+            assert!(live.measurement(opening).is_none());
+            assert!(live.engine().opening(s).unwrap().measurement.is_some());
+        }
+        recent.observe_event(
+            &change,
+            &catalog,
+            epoch,
+            fact.received,
+            |id| live.measurement(id),
+            |id| live.connections(id),
+        );
+    }
+    let rows = recent.entries();
+    assert_eq!(rows.len(), 2);
+    for (row, pair) in rows.iter().zip([(9, 10), (2, 6)]) {
+        assert!(row.settings.map && !row.settings.channels && !row.settings.tracking);
+        let c = row.comparison.as_ref().unwrap();
+        assert_eq!(
+            (c.before.as_ref().unwrap().received, c.after.received),
+            pair
+        );
+    }
+}
+
+#[test]
 fn closing_before_graph_removal_preserves_only_actual_interruptions() {
     use crate::recent::Marker;
     for partial in [false, true] {

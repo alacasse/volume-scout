@@ -205,6 +205,7 @@ impl Worker {
         };
         Update {
             snapshot: Snapshot::from(self.session.catalog())
+                .with_positions(|id| self.session.measurement(id)?.1.map.as_deref())
                 .with_connections(|id| self.session.connections(id)),
             recent: self.recent.entries(),
             status,
@@ -294,10 +295,12 @@ impl Worker {
         // opening. Consume the transition before another poll replaces it.
         if let Some(fact) = self.session.transition() {
             if let Some(change) = &change {
-                self.recent.observe_with_connections(
+                self.recent.observe_event(
                     change,
                     self.session.catalog(),
+                    fact.epoch,
                     fact.received,
+                    |id| self.session.measurement(id),
                     |id| self.session.connections(id),
                 );
             } else if let Some(id) = fact.opening {

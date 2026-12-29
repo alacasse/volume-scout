@@ -7,6 +7,7 @@ import select
 import stat
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 PYTHON = "/usr/bin/python3"
@@ -15,6 +16,7 @@ RELAY = "/run/relay"
 REMOTE = "scout-test"
 LINK_CASES = ("disconnect-first", "connect-first")
 PANEL = "/panel-test"
+DIAGNOSE = "/volume-scout-diagnose"
 X11 = Path("/tmp/.X11-unix")
 GTK_DATA = ("/usr/share/fonts", "/usr/share/icons/Adwaita", "/usr/share/icons/hicolor",
             "/usr/share/glib-2.0/schemas")
@@ -129,6 +131,44 @@ def start_display(stack):
     print("Private Xvfb and nested GTK display verified.", flush=True)
 
 
+def interactive(cmd, witness):
+    # Only pipes enter the sandbox. In particular, don't inherit a host tty
+    # or give the driver a descriptor for the supervisor's evidence file.
+    fd = os.open(witness, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb", buffering=0) as evidence, subprocess.Popen(
+        cmd, env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as child:
+        deadline = time.monotonic() + 420
+        remaining = 4096
+        inputs = [child.stdout, child.stderr, sys.stdin]
+        try:
+            while child.stdout in inputs or child.stderr in inputs:
+                ready, _, _ = select.select(inputs, [], [], max(0, deadline - time.monotonic()))
+                if not ready or time.monotonic() >= deadline:
+                    raise TimeoutError("interactive trial timed out")
+                for source in ready:
+                    data = os.read(source.fileno(), 4096)
+                    if not data:
+                        inputs.remove(source)
+                        if source is sys.stdin:
+                            child.stdin.close()
+                    elif source is sys.stdin:
+                        remaining -= len(data)
+                        if remaining < 0:
+                            raise RuntimeError("trial input limit exceeded")
+                        child.stdin.write(data)
+                        child.stdin.flush()
+                    elif source is child.stdout:
+                        sys.stdout.buffer.write(data)
+                        sys.stdout.buffer.flush()
+                    else:
+                        evidence.write(data)
+            return child.wait(timeout=5)
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -136,13 +176,20 @@ def main():
     mode.add_argument("--self-test", action="store_true", help="exercise the driver alone")
     mode.add_argument("--wireplumber", action="store_true", help="check private persistence alone")
     mode.add_argument("--panel", type=Path, help="run the GTK test executable on private Xvfb")
+    mode.add_argument("--diagnose", type=Path, help="exercise the diagnosis CLI on a private server")
+    parser.add_argument("--trial", choices=("1", "2", "3"), help="interactive diagnosis trial")
+    parser.add_argument("--witness", type=Path, help="new supervisor log for --trial")
     parser.add_argument("--xvfb", type=Path, help="override /usr/bin/Xvfb for --panel")
-    parser.add_argument("--case", choices=("C1", "B0", "R1", *LINK_CASES),
+    parser.add_argument("--case", choices=("C1", "B0", "R1", *LINK_CASES, "diagnosis"),
                         help="run one subscription or direct-link check")
     options = parser.parse_args()
     if options.xvfb and not options.panel:
         parser.error("--xvfb requires --panel")
-    if options.case and not options.binary and not (options.self_test and options.case in LINK_CASES):
+    if (options.trial or options.witness) and not (options.trial and options.witness and options.diagnose):
+        parser.error("use --trial and --witness together with --diagnose")
+    if options.case == "diagnosis" and not options.self_test:
+        parser.error("--case diagnosis requires --self-test")
+    if options.case and not options.binary and not (options.self_test and options.case in (*LINK_CASES, "diagnosis")):
         parser.error("--case requires a client executable")
     system_tree("/usr/lib64")
     cmd = sandbox(SERVER)
@@ -150,6 +197,13 @@ def main():
         cmd.extend(readonly("/usr/bin/" + name))
     for name in ["run.py", "scenario.py", "relay.py", "trace.py", "links.py"]:
         cmd.extend(readonly(HERE / name, "/bench/" + name))
+    if options.diagnose or options.case == "diagnosis":
+        cmd.extend(readonly(HERE / "diagnosis.py", "/bench/diagnosis.py"))
+    if options.diagnose:
+        binary = options.diagnose.resolve()
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            parser.error("expected an executable volume-scout-diagnose file")
+        cmd.extend(readonly(binary, DIAGNOSE))
     if options.panel:
         cmd.extend(readonly(HERE / "panel.py", "/bench/panel.py"))
         for path in (*GTK_DATA, "/usr/share/X11/xkb"):
@@ -175,6 +229,10 @@ def main():
             parser.error("expected an executable scout-bench file")
         cmd.extend(readonly(binary, "/scout-bench"))
     cmd.extend(["--", PYTHON, "-ESB", "/bench/scenario.py", *namespaces()])
+    if options.diagnose:
+        cmd.append("--diagnose")
+        if options.trial:
+            return interactive([*cmd, options.trial], options.witness)
     if options.panel:
         cmd.append("--panel")
     if options.self_test:

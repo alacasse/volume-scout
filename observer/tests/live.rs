@@ -323,11 +323,13 @@ fn inventory_loss_requires_a_new_epoch_and_rejects_stale_events() {
         ],
     );
     let old = active(&catalog)[0].id;
+    assert_eq!(live.measurement(old).unwrap().1.gain, Some(0.125));
     send(
         &mut live,
         &mut catalog,
         [Event::Gap, Event::Removed(s), Event::Ready],
     );
+    assert_eq!(live.measurement(old), None);
     assert_eq!(catalog.unattributed(), None);
     assert_eq!(game(&catalog).activity, Activity::Unknown);
     let next = Epoch(2);
@@ -369,6 +371,80 @@ fn inventory_loss_requires_a_new_epoch_and_rejects_stale_events() {
     live.audio_event(&mut catalog, Epoch(3), &Event::Ready);
     assert_eq!(game(&catalog).activity, Activity::Inactive);
     assert_eq!(last(&catalog, member), 0.5);
+}
+
+#[test]
+fn map_only_measurement_expires_on_conflicting_binary_for_the_same_member() {
+    let mut catalog = start(
+        r#"
+version = 1
+[applications.skyrim]
+[[applications.skyrim.identities]]
+app_id = "shared"
+"#,
+    );
+    let member = game(&catalog).identities[0].id;
+    let mut live = LivePlaybacks::new(&mut catalog, FIRST);
+    let s = stream(1);
+    let positions = Levels {
+        map: Some(vec!["FR".into(), "FL".into()]),
+        ..Levels::default()
+    };
+    send(&mut live, &mut catalog, [Event::Added(s)]);
+    let id = live.playback_id(s).unwrap();
+    assert_eq!(live.measurement(id), None);
+    send(
+        &mut live,
+        &mut catalog,
+        [Event::Props(s, positions.clone())],
+    );
+    assert_eq!(live.measurement(id), Some((2, &positions)));
+    assert_eq!(catalog.unattributed(), None);
+    send(
+        &mut live,
+        &mut catalog,
+        [
+            identify(s, Some(GAME)),
+            Event::Ready,
+            identify(s, Some(GAME)),
+        ],
+    );
+    assert_eq!(active(&catalog)[0].identity, Some(member));
+    assert_eq!(live.measurement(id), Some((2, &positions)));
+
+    for _ in 0..2 {
+        send(&mut live, &mut catalog, [identify(s, Some(LAUNCHER))]);
+        assert_eq!(active(&catalog)[0].id, id);
+        assert_eq!(active(&catalog)[0].identity, Some(member));
+        assert_eq!(live.measurement(id), None);
+    }
+    let raw = live
+        .engine()
+        .opening(s)
+        .unwrap()
+        .measurement
+        .as_ref()
+        .unwrap();
+    assert_eq!((raw.received, &raw.levels), (2, &positions));
+
+    let next = Levels {
+        gain: Some(f64::NAN),
+        ..positions.clone()
+    };
+    send(&mut live, &mut catalog, [Event::Props(s, next)]);
+    let validated = Levels {
+        invalid: true,
+        ..positions
+    };
+    assert_eq!(live.measurement(id), Some((8, &validated)));
+    assert_eq!(catalog.last_live(member), None);
+    send(
+        &mut live,
+        &mut catalog,
+        [Event::Removed(s), Event::Added(s)],
+    );
+    assert_eq!(live.measurement(id), None);
+    assert_eq!(live.measurement(live.playback_id(s).unwrap()), None);
 }
 
 #[test]
@@ -441,6 +517,7 @@ fn reserved_is_sticky_only_in_the_product_and_only_for_one_opening() {
         ],
     );
     let id = live.playback_id(s).unwrap();
+    assert_eq!(live.measurement(id).unwrap().1.ceiling, Some(10.0));
     let reserved = Identity::new(
         Some("shared"),
         Some("Skyrim"),
@@ -470,6 +547,7 @@ fn reserved_is_sticky_only_in_the_product_and_only_for_one_opening() {
         Some(0.0)
     );
     assert_eq!(live.playback_id(s), None);
+    assert_eq!(live.measurement(id), None);
     assert_eq!(game(&catalog).activity, Activity::Inactive);
     assert_eq!(catalog.unattributed(), Some([].as_slice()));
     assert_eq!(catalog.last_live(member), None);

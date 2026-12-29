@@ -101,15 +101,19 @@ impl Attribution {
         }
     }
 
+    fn measurement<'a>(&self, opening: &'a Opening) -> Option<(u64, &'a Levels)> {
+        opening
+            .measurement
+            .as_ref()
+            .filter(|m| m.received > self.discard_through)
+            .map(|m| (m.received, &m.levels))
+    }
+
     fn project(&self, opening: &Opening) -> Option<Playback> {
         if self.reserved() {
             return None;
         }
-        let levels = opening
-            .measurement
-            .as_ref()
-            .filter(|m| m.received > self.discard_through)
-            .map(|m| &m.levels);
+        let levels = self.measurement(opening).map(|(_, levels)| levels);
         Some(self.playback(opening.id, levels.unwrap_or(&Levels::default())))
     }
 }
@@ -128,15 +132,34 @@ impl LivePlaybacks {
         &self.engine
     }
 
+    fn visible(&self, id: OpeningId) -> bool {
+        !self.attribution.get(&id).is_some_and(Attribution::reserved)
+    }
+
+    fn visible_opening(&self, id: PlaybackId) -> Option<&Opening> {
+        self.engine
+            .openings()
+            .iter()
+            .find(|o| o.id.number() == id.0)
+            .filter(|o| self.visible(o.id))
+    }
+
+    /// Current validated Props and their original reception number, even
+    /// during discovery or before attribution. This does not establish a
+    /// complete inventory or identify a sender. Technical players and
+    /// measurements preceding contradictory identification are hidden.
+    pub fn measurement(&self, id: PlaybackId) -> Option<(u64, &Levels)> {
+        let opening = self.visible_opening(id)?;
+        self.attribution
+            .get(&opening.id)
+            .unwrap_or(&Attribution::default())
+            .measurement(opening)
+    }
+
     /// Direct connections for a visible product opening, even before
     /// attribution. Technical players are hidden from this view.
     pub fn connections(&self, id: PlaybackId) -> Option<Connections> {
-        let opening = self
-            .engine
-            .openings()
-            .iter()
-            .find(|o| o.id.number() == id.0)?;
-        self.playback_id(opening.stream)?;
+        let opening = self.visible_opening(id)?;
         let mut view = self.engine.connections(opening.id)?;
         view.destinations.retain(|d| {
             let visible = d.node.stream.is_none_or(|s| self.playback_id(s).is_some());
@@ -151,8 +174,7 @@ impl LivePlaybacks {
     /// Look up a product opening even during discovery. Capture this before removal.
     pub fn playback_id(&self, stream: StreamId) -> Option<PlaybackId> {
         let id = self.engine.opening(stream)?.id;
-        (!self.attribution.get(&id).is_some_and(Attribution::reserved))
-            .then_some(PlaybackId(id.number()))
+        self.visible(id).then_some(PlaybackId(id.number()))
     }
 
     /// A gap, loss or tracker limit requires a fresh connection before Ready.

@@ -9,7 +9,7 @@ use crate::{
     model::Filter,
 };
 use cards::Cards;
-use gtk4::{self as gtk, Label, Orientation, prelude::*};
+use gtk4::{self as gtk, Label, Orientation, glib, prelude::*};
 use history::History;
 use libadwaita as adw;
 use profiles::Profiles;
@@ -205,9 +205,8 @@ impl Protection {
         let heading = gtk::Box::new(Orientation::Vertical, 4);
         let title = label();
         title.add_css_class("title-3");
-        title.set_text(lang.tr("Protection is inactive", "Protection inactive"));
+        title.set_text(lang.saved_preferences());
         let caption = label();
-        caption.add_css_class("dim-label");
         heading.append(&title);
         heading.append(&caption);
         content.append(&heading);
@@ -226,14 +225,18 @@ impl Protection {
                 "Saved preferences are unavailable.",
                 "Les préférences enregistrées sont indisponibles.",
             )
-        } else if update.snapshot.suspended {
-            lang.tr("Global suspension requested. Volume Scout keeps these preferences without applying them.",
-                "Suspension globale demandée. Volume Scout conserve ces préférences sans les appliquer.")
+            .to_owned()
         } else {
-            lang.tr("These are saved preferences. Volume Scout makes no automatic adjustments.",
-                "Voici les préférences enregistrées. Volume Scout n’applique aucune correction automatique.")
+            format!(
+                "{}\n{}",
+                lang.suspension(update.snapshot.suspended),
+                lang.tr(
+                    "Volume Scout does not activate protection or apply requested gains.",
+                    "Volume Scout n’active pas la protection et n’applique pas les gains souhaités."
+                )
+            )
         };
-        self.caption.set_text(message);
+        self.caption.set_text(&message);
         self.cards.update(update, Filter::Protection, "");
     }
 }
@@ -299,6 +302,7 @@ pub struct Panel {
     title: adw::WindowTitle,
     notices: Notices,
     pages: adw::ViewStack,
+    preferences: gtk::Button,
     home: Home,
     protection: Protection,
     profiles: Profiles,
@@ -309,19 +313,21 @@ pub struct Panel {
     current: Option<Update>,
 }
 
+fn use_window_title(title: &adw::WindowTitle) {
+    if let Some(window) = title.root().and_downcast::<gtk::Window>()
+        && let Some(name) = window.title()
+    {
+        title.set_title(&name);
+    }
+}
+
 impl Panel {
     pub fn new(lang: Lang, send: SendCommand) -> Self {
         let root = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
         let title = adw::WindowTitle::new("Volume Scout", lang.loading());
         // Respect the host window's title, including a demo designation.
-        title.connect_root_notify(|title| {
-            if let Some(window) = title.root().and_downcast::<gtk::Window>()
-                && let Some(name) = window.title()
-            {
-                title.set_title(&name);
-            }
-        });
+        title.connect_root_notify(use_window_title);
         header.set_title_widget(Some(&title));
         root.add_top_bar(&header);
 
@@ -350,22 +356,16 @@ impl Panel {
             "go-home-symbolic",
         );
         pages.add_titled_with_icon(
-            &protection.root,
-            Some("protection"),
-            "Protection",
-            "security-high-symbolic",
+            &history.root,
+            Some("history"),
+            lang.tr("History", "Historique"),
+            "document-open-recent-symbolic",
         );
         pages.add_titled_with_icon(
             &profiles.root,
             Some("profiles"),
             lang.tr("Profiles", "Profils"),
             "folder-symbolic",
-        );
-        pages.add_titled_with_icon(
-            &history.root,
-            Some("history"),
-            lang.tr("History", "Historique"),
-            "document-open-recent-symbolic",
         );
         let back = gtk::Button::builder()
             .icon_name("go-previous-symbolic")
@@ -378,8 +378,6 @@ impl Panel {
                 pages.set_visible_child_name("home");
             }
         });
-        header.pack_start(&back);
-
         let redraw = changed.clone();
         let request = history_request.clone();
         pages.connect_visible_child_notify(move |stack| {
@@ -393,10 +391,61 @@ impl Panel {
             .reveal(true)
             .build();
         root.add_bottom_bar(&navigation);
+
+        // Leave the selected tab (including a scoped history) intact while
+        // viewing preferences. Its own back button belongs to that tab.
+        let primary = gtk::Box::new(Orientation::Horizontal, 0);
+        primary.append(&back);
+        let preferences = gtk::Button::builder()
+            .icon_name("preferences-system-symbolic")
+            .tooltip_text(lang.saved_preferences())
+            .build();
+        preferences.update_property(&[gtk::accessible::Property::Label(lang.saved_preferences())]);
+        primary.append(&preferences);
+        header.pack_start(&primary);
+        let return_button = gtk::Button::builder()
+            .icon_name("go-previous-symbolic")
+            .tooltip_text(lang.tr("Back", "Retour"))
+            .visible(false)
+            .build();
+        header.pack_start(&return_button);
+        protection.root.set_visible(false);
+        for (button, show) in [(&preferences, true), (&return_button, false)] {
+            let redraw = changed.clone();
+            let saved = &protection.root;
+            button.connect_clicked(glib::clone!(
+                #[weak]
+                primary,
+                #[weak]
+                return_button,
+                #[weak]
+                preferences,
+                #[weak]
+                pages,
+                #[weak]
+                navigation,
+                #[weak]
+                saved,
+                move |_| {
+                    pages.set_visible(!show);
+                    navigation.set_visible(!show);
+                    primary.set_visible(!show);
+                    return_button.set_visible(show);
+                    saved.set_visible(show);
+                    if show {
+                        return_button.grab_focus();
+                    } else {
+                        preferences.grab_focus();
+                    }
+                    redraw.set(true);
+                }
+            ));
+        }
         let notices = Notices::new();
         let content = gtk::Box::new(Orientation::Vertical, 0);
         content.append(&notices.root);
         content.append(&pages);
+        content.append(&protection.root);
         root.set_content(Some(&content));
         Self {
             root,
@@ -406,6 +455,7 @@ impl Panel {
             demo: false,
             notices,
             pages,
+            preferences,
             home,
             protection,
             profiles,
@@ -426,6 +476,7 @@ impl Panel {
         self.title.set_subtitle("");
         self.notices.show(self.lang.startup(error), "", false);
         self.pages.set_sensitive(false);
+        self.preferences.set_sensitive(false);
     }
 
     pub fn tick(&mut self, incoming: Option<Update>) {
@@ -454,11 +505,15 @@ impl Panel {
         match self.history_request.take() {
             Some(HistoryAction::Open(id, name)) => {
                 self.history.show_app(id, &name);
+                // Make room for Back on narrow displays. The demo banner
+                // and the window manager title still identify the demo.
+                self.title.set_title("Volume Scout");
                 self.back.set_visible(true);
                 self.pages.set_visible_child_name("history");
             }
             Some(HistoryAction::Clear) if self.back.get_visible() => {
                 self.history.clear_app();
+                use_window_title(&self.title);
                 self.back.set_visible(false);
             }
             _ => {}
@@ -494,9 +549,12 @@ impl Panel {
         let blocking = !matches!(update.profile_diagnostic, Some(ProfileDiagnostic::Line(_, problem)) if problem.is_warning());
         self.notices
             .show(&lang.warnings(update), &profile, blocking);
+        if self.protection.root.get_visible() {
+            self.protection.update(lang, update);
+            return;
+        }
         match self.pages.visible_child_name().as_deref() {
             Some("home") => self.home.update(update),
-            Some("protection") => self.protection.update(lang, update),
             Some("profiles") => self.profiles.update(update),
             Some("history") => self.history.update(update),
             _ => {}

@@ -20,6 +20,7 @@ LICENSE
 README.md
 docs/architecture.md
 docs/configuration.md
+docs/observation-example.md
 docs/testing.md
 tools/check
 """.split()
@@ -63,6 +64,7 @@ LIBRARIES = {
     """.split(),
     "observer": """
         Cargo.toml
+        src/comparison.rs
         src/input.rs
         src/lib.rs
         src/live.rs
@@ -86,7 +88,10 @@ LIBRARIES = {
         src/tests.rs
         src/ui.rs
         src/ui/cards.rs
+        src/ui/cards/comparison.rs
         src/ui/history.rs
+        src/ui/history/channels.rs
+        src/ui/history/inspector.rs
         src/ui/profiles.rs
     """.split(),
     "native": """
@@ -94,12 +99,23 @@ LIBRARIES = {
         src/lib.rs
         src/tests.rs
     """.split(),
+    "cli": """
+        Cargo.toml
+        src/capture.rs
+        src/capture/tests.rs
+        src/format.rs
+        src/main.rs
+        src/read.rs
+    """.split(),
 }
 
 DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
-BENCH = {
-    "bench/links.py", "bench/panel.py", "bench/relay.py", "bench/run.py",
-    "bench/scenario.py", "bench/trace.py",
+BINARIES = {"panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
+LIST_ONLY = {
+    "bench/diagnosis.py", "bench/links.py", "bench/panel.py", "bench/relay.py",
+    "bench/run.py", "bench/scenario.py", "bench/trace.py",
+    "cli/README.md", "docs/diagnosis.md", "docs/diagnosis-bench.md",
+    "skills/volume-scout-diagnose/SKILL.md",
 }
 LOCAL = {
     "audio-engine": (),
@@ -109,6 +125,7 @@ LOCAL = {
     "observer": ("audio-engine", "core", "config"),
     "native": ("audio-engine", "audio-pipewire", "core", "observer"),
     "panel": ("core", "config", "observer", "native"),
+    "cli": ("audio-engine", "core", "native", "observer"),
 }
 EXTERNAL = {
     "audio-engine": (),
@@ -118,6 +135,7 @@ EXTERNAL = {
     "observer": ("serde", "serde_json"),
     "native": ("serde_json",),
     "panel": ("gtk4", "libadwaita", "rustix", "tempfile"),
+    "cli": ("rustix", "serde", "serde_json", "tempfile"),
 }
 EXAMPLE = "docs/config.example.toml"
 FIXTURES = {
@@ -128,6 +146,7 @@ FIXTURES = {
     "observer": (EXAMPLE,),
     "native": ("native/examples/scout-bench.rs",),
     "panel": (),
+    "cli": (),
 }
 
 # Each integration suite also names its source file under tests/.
@@ -269,6 +288,13 @@ oversized_input_and_output_are_rejected_without_truncation
 """.split(),
     },
     "observer": {
+        "comparison": """
+zen_receptions_41_to_45_keep_the_ceiling_continuous_across_other_gaps
+ordered_vectors_and_position_changes_are_separate_even_on_permutation
+first_known_is_a_baseline_and_each_field_can_resume_independently
+rejects_unrelated_or_stale_readings_without_replacing_the_reference
+four_same_label_playbacks_stay_separate_through_closure_reuse_and_loss
+""".split(),
         "history": """
 history_load_preserves_choices_and_keeps_ambiguous_records_separate
 history_load_preserves_order_hidden_keys_unknown_mute_and_unbounded_gain
@@ -283,6 +309,7 @@ partial_and_ambiguous_evidence_cannot_bypass_an_excluded_sibling
 missing_levels_and_incomplete_profiles_leave_the_inventory_visible
 inventory_loss_requires_a_new_epoch_and_rejects_stale_events
 raw_transitions_keep_roles_and_positions_across_product_reattribution
+map_only_measurement_expires_on_conflicting_binary_for_the_same_member
 reserved_is_sticky_only_in_the_product_and_only_for_one_opening
 delayed_attribution_keeps_a_past_gain_separate_from_missing_current_levels
 delayed_attribution_preserves_both_readings_without_combining_their_fields
@@ -330,9 +357,27 @@ startup_defaults_missing_files_independently_without_creating_them
     },
     "native": {},
     "panel": {},
+    "cli": {
+        "command": """
+repeatable_offline_output_and_selection
+reject_truncation_invalid_records_and_oversize_even_outside_selection
+capture_requires_explicit_bounds_and_new_files
+""".split(),
+    },
 }
 
 UNIT_TESTS = {
+    "cli": """
+capture::tests::common_example_discovery_through_reopening
+capture::tests::withdraw_before_and_after_ready_even_without_a_change
+capture::tests::breaks_do_not_manufacture_closures_or_ready
+capture::tests::quota_keeps_footer_and_never_overwrites
+capture::tests::summary_omits_only_changes_and_detail_retains_every_measurement
+capture::tests::broken_or_blocked_reader_cannot_hold_the_recorder
+capture::tests::discovery_and_duration_are_independent
+capture::tests::contradictory_identification_resets_only_the_affected_series
+capture::tests::poll_at_deadline_can_withdraw_but_cannot_extend_evidence
+""".split(),
     "audio-engine": """
 tests::exhausted_ids_preserve_openings_and_never_wrap
 tests::counter_exhaustion_reports_loss_without_reusing_numbers
@@ -351,6 +396,9 @@ backend::tests::profile_warnings_errors_and_recovery_are_localized_without_priva
 backend::tests::offline_refresh_masks_forgotten_keys_and_preserves_the_last_complete_read
 backend::tests::absent_socket_keeps_favorites_editable_and_shutdown_drains_saves
 cli::only_an_empty_command_line_starts_live_observation
+demo::tests::zen_example_keeps_every_reading_of_the_third_playback_between_frames
+demo::tests::zen_vectors_and_maps_change_independently_and_repeats_update_the_reference
+demo::tests::current_positions_follow_the_opening_and_disappear_on_gaps
 demo::tests::stable_frame_keeps_openings_last_reading_and_stored_values_separate
 demo::tests::favorite_and_profile_refresh_are_independent_and_session_local
 demo::tests::gain_history_stays_bounded_and_never_bridges_unknown_or_reconnected_openings
@@ -363,7 +411,9 @@ favorites::tests::invalid_preferences_report_the_file_property_and_position_in_b
 favorites::tests::external_edit_preserves_both_the_file_and_unkeyed_discovery
 favorites::tests::first_save_and_removal_keep_the_same_application_on_disk
 i18n::tests::language_priority_plurals_and_levels
+i18n::tests::resumed_link_details_name_a_single_destination_once_and_keep_each_port
 model::tests::graph_projection_queries_only_current_product_openings
+model::tests::stereo_needs_one_left_and_one_right_for_the_same_two_values
 recent::tests::captures_interleaved_openings_before_one_frame_even_if_closed
 recent::tests::unknown_gain_uncertain_identity_and_interruptions_break_continuity
 recent::tests::retains_only_the_newest_two_hundred_changes
@@ -379,7 +429,10 @@ recent::tests::late_reservation_hides_the_destination_without_redacting_the_prev
 recent::tests::late_reservation_redacts_resumed_destinations_before_and_after_marker_eviction
 recent::tests::late_reservation_repairs_older_changes_after_another_gap_and_marker_eviction
 recent::tests::marker_and_measurement_quotas_expire_independently
+recent::tests::channel_bursts_share_readings_and_expire_only_their_changes
+recent::tests::epoch_change_resets_the_series_and_rejects_late_samples
 tests::two_playbacks_removal_loss_and_reconnection
+tests::identical_evidence_keeps_map_only_baseline_but_conflicting_binary_revokes_it
 tests::same_label_retains_distinguishing_criteria
 tests::inactive_gain_requires_a_visible_dedicated_link
 tests::filters_are_independent_and_history_never_creates_apps
@@ -390,15 +443,34 @@ tests::closing_before_graph_removal_preserves_only_actual_interruptions
 tests::stereo_round_trip_records_split_and_duplicated_channels_between_frames
 tests::history_stops_at_the_direct_intermediate_even_with_a_downstream_sink
 ui::cards::tests::distinct_search_results_and_unknown_inventory
+ui::cards::tests::differences_follow_current_fields_and_never_fill_in_missing_values
+ui::cards::tests::position_order_is_independent_of_level_availability_and_encoding
+ui::cards::tests::only_complete_destination_sets_can_differ_even_with_identical_names
+ui::cards::tests::small_differences_remain_verifiable_in_details
 ui::cards::tests::reading_origin_is_independent_of_activity_and_preferences
 ui::cards::tests::gain_meter_distinguishes_unity_overflow_zero_and_missing
 ui::cards::tests::separate_last_gain_and_ceiling_keep_their_own_sources
+ui::cards::comparison::tests::only_complete_identical_playbacks_share_a_column
+ui::cards::comparison::tests::identical_destination_labels_get_distinct_references
+ui::cards::comparison::tests::link_state_alone_never_highlights_a_destination_change
+ui::cards::comparison::tests::reversed_maps_keep_ordered_values_and_missing_maps_keep_only_ranks
 ui::history::tests::inspector_distinguishes_tiny_changes_and_never_infers_mute_or_cause
+ui::history::tests::reference_readings_retain_both_sides_and_distinguish_tracking_from_changes
+ui::history::tests::mixed_reception_counts_once_and_keeps_context_under_each_filter
+ui::history::tests::order_and_position_changes_are_visible_before_expanding_the_readings
+ui::history::tests::order_changes_without_levels_still_name_positions
+ui::history::tests::channel_permutation_keeps_its_meaning_after_position_filter_expiry
 ui::history::tests::imported_rows_keep_typed_keys_separate_from_their_titles
 ui::history::tests::scoped_history_uses_application_ids_even_for_identical_labels
+ui::history::tests::hash_number_matches_only_the_live_opening_in_scope_and_counts
+ui::history::tests::unchanged_settings_refer_to_the_selected_reception
 ui::history::tests::one_reception_can_match_either_filter_then_only_the_surviving_field
 ui::history::tests::simultaneous_path_rows_have_distinct_cache_and_selection_keys
 ui::history::tests::links_keep_the_receipt_and_break_when_search_hides_both_markers
+ui::history::channels::tests::reversed_order_preserves_or_reassigns_levels
+ui::history::channels::tests::positions_resume_without_comparing_across_missing_maps
+ui::history::channels::tests::multi_channel_summary_includes_late_changes
+ui::history::channels::tests::ambiguous_maps_and_missing_vectors_do_not_imply_side_changes
 ui::profiles::tests::typed_keys_preserve_scope_and_do_not_infer_ownership
 ui::tests::close_waits_for_save_and_stays_open_on_failure
 """.split(),
@@ -454,6 +526,7 @@ tests::successful_scan_returning_after_reconnect_cannot_replace_profiles
 tests::failed_scan_returning_after_reconnect_cannot_invalidate_freshness
 tests::wrong_scan_number_is_ignored_and_current_failure_preserves_activity
 tests::unavailable_props_preserve_opening_and_last_live
+tests::session_hides_discarded_props_until_a_new_measurement
 tests::registry_and_connection_errors_still_invalidate_inventory
 tests::removing_a_pending_opening_preserves_other_playbacks
 tests::accepted_scan_prioritizes_errors_and_clears_diagnostics_on_recovery
@@ -487,7 +560,7 @@ def inventory(mode):
         packages = LIBRARIES if mode == "list" else DEFAULT_PACKAGES
         paths = set(PUBLIC).union(*(inputs(package) for package in packages))
         if mode == "list":
-            paths.update(BENCH)
+            paths.update(LIST_ONLY)
     for name in sorted(paths):
         path = Path(name)
         for part in (*reversed(path.parents), path):
@@ -514,6 +587,8 @@ def cargo(package, command, *args, capture=False):
 
 
 def crate_name(package):
+    if package in BINARIES:
+        return BINARIES[package]
     return package if package in ("audio-engine", "audio-pipewire") else f"volume-scout-{package}"
 
 
@@ -588,11 +663,16 @@ dependencies = ["audio-engine", "audio-pipewire"]
 def check(package):
     if package not in ("audio-engine", "core"):
         cargo(package, "fetch", "--locked")
-    if package in ("audio-pipewire", "observer", "native", "panel"):
+    if package in ("audio-pipewire", "observer", "native", "panel", "cli"):
         # Keep the feature and duplicate-version diagnostics for the full dependency graph.
         cargo(package, "tree", "--frozen", "-e", "features")
         cargo(package, "tree", "--frozen", "-d")
-        cargo(package, "metadata", "--frozen", "--format-version", "1", capture=True)
+        metadata = cargo(package, "metadata", "--frozen", "--format-version", "1", capture=True)
+        if package == "cli":
+            desktop = {BINARIES["panel"], "gtk4", "gtk4-sys", "libadwaita", "libadwaita-sys"}
+            for dep in json.loads(metadata)["packages"]:
+                if dep["name"] in desktop:
+                    raise ValueError(f"unexpected desktop dependency for cli: {dep['name']}")
     cargo(package, "fmt", "--all", "--", "--check")
     cargo(package, "build", "--frozen")
     if package == "audio-pipewire":
@@ -600,11 +680,11 @@ def check(package):
         check_client()
     if package == "native":
         cargo(package, "build", "--frozen", "--example", "scout-bench")
-    target = ("--bin", "volume-scout-panel") if package == "panel" else ("--lib",)
+    target = ("--bin", BINARIES[package]) if package in BINARIES else ("--lib",)
     test(package, UNIT_TESTS.get(package, ()), *target)
     for suite, required in TESTS[package].items():
         test(package, required, "--test", suite)
-    if package != "panel":
+    if package not in BINARIES:
         cargo(package, "test", "--frozen", "--all-features", "--doc")
     cargo(package, "clippy", "--frozen", "--all-targets", "--all-features", "--", "-D", "warnings")
     print("OK", package, flush=True)
@@ -614,7 +694,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("list", *LIBRARIES, "all"),
                         help="all checks audio-engine, core, config and observer. "
-                             "audio-pipewire, native and panel need the PipeWire SDK. "
+                             "audio-pipewire, native, cli and panel need the PipeWire SDK. "
                              "Panel also needs GTK and libadwaita.")
     mode = parser.parse_args().mode
     paths = inventory(mode)

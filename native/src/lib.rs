@@ -5,7 +5,7 @@
 //! [Session::catalog] before polling again. Callbacks enqueue evidence.
 //! Profile I/O runs on a worker.
 
-use audio_engine::{Connections, Engine, Epoch, Event, Serial, Transition};
+use audio_engine::{Connections, Engine, Epoch, Event, Levels, Serial, Transition};
 use audio_pipewire::{Connection, Message};
 use std::{
     io,
@@ -248,6 +248,13 @@ impl Session {
     /// Read alongside [Self::catalog] before polling again.
     pub fn engine(&self) -> &Engine {
         self.state.live.engine()
+    }
+
+    /// Original reception number and validated Props visible to the product.
+    /// Available during discovery even without attribution. Read before the
+    /// next poll, checking inventory and attribution separately.
+    pub fn measurement(&self, id: PlaybackId) -> Option<(u64, &Levels)> {
+        self.state.live.measurement(id)
     }
 
     /// Direct links for one current playback, including graph coverage.

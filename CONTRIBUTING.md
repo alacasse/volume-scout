@@ -8,7 +8,11 @@ Neither library depends on Volume Scout. Keep catalog decisions in [core](core/s
 TOML and safe saves in [config](config/src/lib.rs), and read-only adapters
 in [observer](observer/src/lib.rs). The product [session](native/src/lib.rs)
 owns the catalog and orders audio and profile replies. Keep the GTK
-presentation and client actions in [panel](panel/src/main.rs). Each package
+presentation and client actions in [panel](panel/src/main.rs). Keep
+capture limits, the private file format and offline queries in
+[cli](cli/README.md). The [skill](skills/volume-scout-diagnose/SKILL.md)
+guides a user through diagnosis. It neither parses raw captures nor
+requires the desktop client. Each package
 owns its manifest and lockfile. There is no root package or Cargo workspace.
 
 ## Check a change
@@ -27,8 +31,13 @@ separately. Omit personal paths, real history, captures and desktop state.
 Never access a user's audio session or change settings to run a check.
 
 Keep `tools/check all` independent of PipeWire headers and services.
-Run `tools/check audio-pipewire` and `tools/check native` for backend changes
-and `tools/check panel` for the desktop client. Keep `bench::integrated`
+Run `tools/check audio-pipewire` and `tools/check native` for backend changes,
+`tools/check cli` for diagnosis and `tools/check panel` for the desktop
+client. Check both clients against the [same synthetic readings](docs/observation-example.md)
+when changing [comparison rules](observer/src/comparison.rs). A successful
+offline query does not prove a client saw readiness in time to guide
+a reproduction. Use the [diagnosis bench](docs/diagnosis-bench.md)
+to check that exchange. Keep `bench::integrated`
 ignored and its hooks under `#[cfg(test)]`. Only the
 [isolated GTK bench](docs/testing.md#integrated-gtk-panel) may run it.
 Keep the protocol for the

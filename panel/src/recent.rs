@@ -9,7 +9,9 @@ use volume_scout_core::{
     Activity, Application, ApplicationId, Catalog, IdentityId, Playback, PlaybackId,
 };
 use volume_scout_native::Change;
-use volume_scout_observer::{Connections, Coverage, GraphId, StreamId};
+use volume_scout_observer::{
+    Comparison, Connections, Coverage, Epoch, FieldChange, GraphId, Levels, ReadingSeries, StreamId,
+};
 
 const LIMIT: usize = 200;
 
@@ -18,6 +20,29 @@ const LIMIT: usize = 200;
 pub(crate) enum Marker {
     Interrupted,
     Resumed(Connections),
+}
+
+/// Searchable categories expire independently. The supporting pair of
+/// readings stays intact as long as any category retains this reception.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub mute: bool,
+    pub channels: bool,
+    pub map: bool,
+    pub tracking: bool,
+}
+
+impl Settings {
+    fn of(c: &Comparison) -> Self {
+        Self {
+            mute: c.mute == FieldChange::Changed,
+            channels: c.channels == FieldChange::Changed,
+            map: c.map == FieldChange::Changed,
+            tracking: [c.gain, c.ceiling, c.mute, c.channels, c.map]
+                .iter()
+                .any(|change| matches!(change, FieldChange::Interrupted | FieldChange::Resumed)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +55,8 @@ pub(crate) struct Entry {
     /// Independent (previous, current) pairs for changes in this reception.
     pub gain: Option<(f64, f64)>,
     pub ceiling: Option<(f64, f64)>,
+    pub comparison: Option<Arc<Comparison>>,
+    pub settings: Settings,
     pub path: Option<(Connections, Connections)>,
     pub marker: Option<Marker>,
     /// Keep the latest observation break on every subsequent path change.
@@ -39,7 +66,6 @@ pub(crate) struct Entry {
     // Share only the recovery's player addresses among retained path changes.
     // Neither the marker nor the active baseline has to outlive a change.
     resumed_players: Arc<[StreamId]>,
-    pub mute: Option<bool>,
 }
 
 #[derive(Default)]
@@ -47,8 +73,7 @@ struct Baseline {
     // A stream address can be reused. Never redact an earlier incarnation.
     since: u64,
     member: Option<IdentityId>,
-    gain: Option<f64>,
-    ceiling: Option<f64>,
+    series: ReadingSeries,
     path: Option<Connections>,
     interrupted_at: Option<u64>,
     resumed_at: Option<u64>,
@@ -76,18 +101,18 @@ fn players(view: &Connections) -> Arc<[StreamId]> {
         .collect()
 }
 
-fn difference(previous: Option<f64>, current: Option<f64>) -> Option<(f64, f64)> {
-    previous.zip(current).filter(|(a, b)| a != b)
-}
-
-// Iterate newest first. A simultaneous change can outlive one of its two
-// retention windows. Expire only that field, preserving the reception ID.
+// Iterate newest first. Expire only the matching category, never the
+// references or the evidence for a surviving change.
 #[derive(Default)]
 struct Retention {
     gains: usize,
     ceilings: usize,
     paths: usize,
     markers: usize,
+    mutes: usize,
+    channels: usize,
+    maps: usize,
+    tracking: usize,
 }
 
 impl Retention {
@@ -114,12 +139,27 @@ impl Retention {
             self.markers += 1;
             return self.markers <= LIMIT;
         }
-        entry.gain.is_some() || entry.ceiling.is_some() || entry.path.is_some()
+        for (flag, count) in [
+            (&mut entry.settings.mute, &mut self.mutes),
+            (&mut entry.settings.channels, &mut self.channels),
+            (&mut entry.settings.map, &mut self.maps),
+            (&mut entry.settings.tracking, &mut self.tracking),
+        ] {
+            if *flag {
+                *count += 1;
+                *flag = *count <= LIMIT;
+            }
+        }
+        entry.gain.is_some()
+            || entry.ceiling.is_some()
+            || entry.path.is_some()
+            || entry.settings != Settings::default()
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Recent {
+    epoch: Option<Epoch>,
     previous: BTreeMap<PlaybackId, Baseline>,
     changes: VecDeque<Entry>,
 }
@@ -229,6 +269,7 @@ impl Recent {
         self.observe_with_connections(change, catalog, received, |_| None);
     }
 
+    #[cfg(test)]
     pub fn observe_with_connections(
         &mut self,
         change: &Change,
@@ -236,6 +277,58 @@ impl Recent {
         received: u64,
         get: impl Fn(PlaybackId) -> Option<Connections>,
     ) {
+        // Legacy catalog fixtures have no engine or position labels.
+        let readings: BTreeMap<_, _> = catalog
+            .applications()
+            .filter_map(|app| {
+                if let Activity::Active(open) = app.activity {
+                    Some(open)
+                } else {
+                    None
+                }
+            })
+            .flatten()
+            .map(|p| {
+                (
+                    p.id,
+                    Levels {
+                        gain: p.gain,
+                        ceiling: p.ceiling,
+                        mute: p.mute,
+                        channels: p.channels.clone(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        self.observe_event(
+            change,
+            catalog,
+            Epoch(1),
+            received,
+            |id| readings.get(&id).map(|levels| (received, levels)),
+            get,
+        );
+    }
+
+    /// Read the current opening's validated measurement before the next poll.
+    /// Ready may expose an earlier measurement from inventory discovery.
+    pub fn observe_event<'a>(
+        &mut self,
+        change: &Change,
+        catalog: &Catalog,
+        epoch: Epoch,
+        received: u64,
+        reading: impl Fn(PlaybackId) -> Option<(u64, &'a Levels)>,
+        get: impl Fn(PlaybackId) -> Option<Connections>,
+    ) {
+        if self.epoch.is_some_and(|current| current > epoch) {
+            return;
+        }
+        if self.epoch != Some(epoch) {
+            self.disconnect();
+            self.epoch = Some(epoch);
+        }
         let target = match change {
             // One graph reception can affect multiple openings.
             Change::Graph => None,
@@ -268,7 +361,15 @@ impl Recent {
             if let Activity::Active(open) = app.activity {
                 for playback in open {
                     if target.is_none_or(|id| playback.id == id) {
-                        self.sample(playback, app, change, received, &get);
+                        let sample = if matches!(
+                            change,
+                            Change::Ready | Change::Props(..) | Change::Identified(..)
+                        ) {
+                            reading(playback.id)
+                        } else {
+                            None
+                        };
+                        self.sample(playback, app, change, received, sample, &get);
                         if target.is_some() {
                             return;
                         }
@@ -287,6 +388,7 @@ impl Recent {
         app: Application<'_>,
         change: &Change,
         received: u64,
+        reading: Option<(u64, &Levels)>,
         get: &impl Fn(PlaybackId) -> Option<Connections>,
     ) {
         let id = playback.id;
@@ -294,8 +396,10 @@ impl Recent {
             self.clear_readings(id);
             return;
         };
+        let epoch = self.epoch.expect("set by observe_event");
         let previous = self.previous.entry(id).or_default();
-        if previous.member != Some(member) {
+        let new_member = previous.member != Some(member);
+        if new_member {
             *previous = Baseline {
                 member: Some(member),
                 since: previous.since,
@@ -307,13 +411,23 @@ impl Recent {
         let connections = || get(id).filter(|v| v.coverage == Coverage::Ready);
         let mut path = None;
         let mut marker = None;
+        let mut comparison = None;
+        let mut settings = Settings::default();
         let mut gain = None;
         let mut ceiling = None;
         match change {
             Change::Ready | Change::Identified(..) | Change::Graph | Change::Removed(..) => {
                 if matches!(change, Change::Ready | Change::Identified(..)) {
-                    previous.gain = playback.gain;
-                    previous.ceiling = playback.ceiling;
+                    // Product attribution may revoke the measurement even
+                    // when the same member still matches. A filtered-out
+                    // reading differs from an accepted reading with gaps.
+                    match reading {
+                        None => previous.series = ReadingSeries::default(),
+                        Some((number, levels)) if new_member => {
+                            previous.series.observe(epoch, id, number, levels);
+                        }
+                        Some(_) => {} // No new Props on repeated identification.
+                    }
                 }
                 let before = std::mem::replace(&mut previous.path, connections());
                 match (before, &previous.path) {
@@ -337,13 +451,25 @@ impl Recent {
                 }
             }
             Change::Props(..) => {
-                gain = difference(previous.gain, playback.gain);
-                ceiling = difference(previous.ceiling, playback.ceiling);
-                previous.gain = playback.gain;
-                previous.ceiling = playback.ceiling;
-                if gain.is_none() && ceiling.is_none() {
+                let Some((number, levels)) = reading.filter(|(n, _)| *n == received) else {
+                    previous.series = ReadingSeries::default();
+                    return;
+                };
+                let Some(c) = previous.series.observe(epoch, id, number, levels) else {
+                    return;
+                };
+                let Some(before) = &c.before else { return };
+                if c.gain == FieldChange::Changed {
+                    gain = before.levels.gain.zip(c.after.levels.gain);
+                }
+                if c.ceiling == FieldChange::Changed {
+                    ceiling = before.levels.ceiling.zip(c.after.levels.ceiling);
+                }
+                settings = Settings::of(&c);
+                if gain.is_none() && ceiling.is_none() && settings == Settings::default() {
                     return;
                 }
+                comparison = Some(Arc::new(c));
             }
             _ => return,
         }
@@ -356,6 +482,8 @@ impl Recent {
             label: app.label.into(),
             gain,
             ceiling,
+            comparison,
+            settings,
             marker,
             interrupted_at: if links { previous.interrupted_at } else { None },
             resumed_at: if links { previous.resumed_at } else { None },
@@ -364,7 +492,6 @@ impl Recent {
             } else {
                 Arc::default()
             },
-            mute: if links { None } else { playback.mute },
             path,
         });
         if self.changes.len() > LIMIT {
@@ -374,17 +501,55 @@ impl Recent {
     }
 }
 
+impl Entry {
+    pub fn remap_demo_opening(&mut self, opening: PlaybackId) {
+        self.opening = opening;
+        if let Some(c) = &mut self.comparison {
+            let c = Arc::make_mut(c);
+            if let Some(before) = &mut c.before {
+                Arc::make_mut(before).opening = opening;
+            }
+            Arc::make_mut(&mut c.after).opening = opening;
+        }
+    }
+}
+
 /// Called only by the standalone demo. No fixture enters the worker.
 pub(crate) fn demo_entries() -> Vec<Entry> {
     let now = SystemTime::now();
-    let mut gains = [0.5, 0.25, 1.0];
+    let mut series = [(); 3].map(|_| ReadingSeries::default());
+    let levels = |player: usize, gain| Levels {
+        gain: Some(gain),
+        mute: [Some(false), None, Some(true)][player],
+        ..Default::default()
+    };
+    for (i, gain) in [0.5, 0.25, 1.0].into_iter().enumerate() {
+        series[i].observe(
+            Epoch(1),
+            PlaybackId(101 + i as u64),
+            i as u64 + 1,
+            &levels(i, gain),
+        );
+    }
     let mut entries = Vec::new();
     for i in 0..LIMIT {
-        let player = i % gains.len();
+        let player = i % series.len();
         let after = [0.125, 0.5, 0.0, 1.0, 0.25][i % 5];
-        let before = std::mem::replace(&mut gains[player], after);
+        let received = i as u64 + 4;
+        let reading = levels(player, after);
+        let c = series[player]
+            .observe(
+                Epoch(1),
+                PlaybackId(101 + player as u64),
+                received,
+                &reading,
+            )
+            .unwrap();
+        let before = c.before.as_ref().unwrap().levels.gain.unwrap();
         entries.push(Entry {
-            received: i as u64 + 1,
+            received,
+            comparison: Some(Arc::new(c)),
+            settings: Settings::default(),
             at: now - Duration::from_secs((LIMIT - i) as u64 * 7),
             opening: PlaybackId(101 + player as u64),
             app: None,
@@ -396,7 +561,6 @@ pub(crate) fn demo_entries() -> Vec<Entry> {
             interrupted_at: None,
             resumed_at: None,
             resumed_players: Arc::default(),
-            mute: [Some(false), None, Some(true)][i % 3],
         });
     }
     entries.reverse();
@@ -452,7 +616,12 @@ mod tests {
             recent
                 .entries()
                 .iter()
-                .map(|e| (e.received, e.opening.0, e.gain, e.mute))
+                .map(|e| (
+                    e.received,
+                    e.opening.0,
+                    e.gain,
+                    e.comparison.as_ref().unwrap().after.levels.mute
+                ))
                 .collect::<Vec<_>>(),
             [
                 (4, 2, Some((0.25, 1.)), Some(false)),
@@ -471,7 +640,7 @@ mod tests {
         let mut recent = Recent::default();
         let props = Change::Props(Serial(7), PlaybackId(1));
         let identify = Change::Identified(Serial(7), PlaybackId(1));
-        for (change, member, gain) in [
+        for (i, (change, member, gain)) in [
             (&props, Some(1), Some(1.)),
             (&props, Some(1), None),
             (&props, Some(1), Some(0.25)),
@@ -484,14 +653,27 @@ mod tests {
             (&props, Some(2), Some(0.5)),
             (&Change::Removed(Serial(7), PlaybackId(1)), None, None),
             (&props, Some(2), Some(1.)),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let mut p = sample(1, gain);
             p.identity = member.map(IdentityId);
             p.ceiling = gain;
             catalog.replace_playbacks(Some(vec![p])).unwrap();
-            recent.observe(change, &catalog, 1);
+            recent.observe(change, &catalog, i as u64 + 1);
         }
-        assert!(recent.entries().is_empty());
+        let rows = recent.entries();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].received, rows[1].received), (3, 2));
+        for (row, expected) in rows
+            .iter()
+            .zip([FieldChange::Resumed, FieldChange::Interrupted])
+        {
+            let c = row.comparison.as_ref().unwrap();
+            assert_eq!((c.gain, c.ceiling), (expected, expected));
+            assert!(row.settings.tracking && row.gain.is_none() && row.ceiling.is_none());
+        }
     }
 
     #[test]
@@ -572,6 +754,22 @@ mod tests {
         recent.observe(&Change::State(Serial(7), PlaybackId(1)), &catalog, 5);
         props(&mut recent, &mut catalog, 6, Some(0.25), Some(10.));
         props(&mut recent, &mut catalog, 7, Some(0.25), Some(10.));
+        let entries = recent.entries();
+        let gap = entries[2].comparison.as_ref().unwrap();
+        assert_eq!(gap.gain, FieldChange::Interrupted);
+        assert_eq!(gap.ceiling, FieldChange::Resumed);
+        assert!(entries[2].settings.tracking);
+        assert_eq!(
+            entries[0]
+                .comparison
+                .as_ref()
+                .unwrap()
+                .before
+                .as_ref()
+                .unwrap()
+                .received,
+            4
+        );
         assert_eq!(
             recent
                 .entries()
@@ -581,6 +779,7 @@ mod tests {
             [
                 (6, Some((1., 0.25)), Some((0., 10.))),
                 (4, None, Some((0.5, 0.))),
+                (3, None, None),
                 (2, Some((1., 0.)), None)
             ]
         );
@@ -744,15 +943,21 @@ mod tests {
         props(&mut recent, &mut catalog, 12, None, None);
         recent.observe_with_connections(&Change::Graph, &catalog, 13, |_| Some(graph(22)));
         let entries = recent.entries();
-        assert_eq!(entries.len(), 10);
+        assert_eq!(entries.len(), 11);
+        let gap = entries[1].comparison.as_ref().unwrap();
+        assert_eq!(gap.after.received, 12);
+        assert_eq!(gap.gain, FieldChange::Interrupted);
+        assert_eq!(gap.ceiling, FieldChange::Interrupted);
+        assert!(entries[1].settings.tracking);
+        assert!(entries[1].marker.is_none() && entries[1].path.is_none());
         assert_eq!(entries[0].interrupted_at, Some(9));
         assert_eq!(entries[0].resumed_at, Some(10));
         assert_eq!(entries[1].interrupted_at, None);
         assert_eq!(entries[0].path, Some((graph(21), graph(22))));
         assert_eq!(entries[0].gain, None);
-        assert_eq!(entries[1].gain, Some((1., 0.)));
-        assert_eq!(entries[1].ceiling, Some((10., 0.5)));
-        assert_eq!(entries[1].path, None);
+        assert_eq!(entries[2].gain, Some((1., 0.)));
+        assert_eq!(entries[2].ceiling, Some((10., 0.5)));
+        assert_eq!(entries[2].path, None);
     }
 
     #[test]
@@ -1020,6 +1225,97 @@ mod tests {
             Some(graph(25))
         });
         assert_eq!(recent.entries()[0].interrupted_at, Some(8 + LIMIT as u64));
+    }
+
+    #[test]
+    fn channel_bursts_share_readings_and_expire_only_their_changes() {
+        let mut catalog = catalog();
+        catalog
+            .replace_playbacks(Some(vec![sample(1, None)]))
+            .unwrap();
+        let mut recent = Recent::default();
+        let mut levels = Levels {
+            gain: Some(1.),
+            ceiling: Some(10.),
+            mute: Some(false),
+            channels: Some(vec![1.; 64]),
+            map: Some((0..64).map(|i| format!("A{i}")).collect()),
+            ..Default::default()
+        };
+        let observe = |recent: &mut Recent, n, levels: &Levels| {
+            recent.observe_event(
+                &Change::Props(Serial(1), PlaybackId(1)),
+                &catalog,
+                Epoch(3),
+                n,
+                |_| Some((n, levels)),
+                |_| None,
+            );
+        };
+        observe(&mut recent, 1, &levels);
+        levels.gain = Some(0.);
+        levels.ceiling = Some(0.);
+        levels.mute = Some(true);
+        levels.map.as_mut().unwrap().reverse();
+        for n in 2..=202 {
+            levels.channels.as_mut().unwrap()[0] = (n % 2) as f64;
+            observe(&mut recent, n, &levels);
+        }
+        let rows = recent.entries();
+        assert_eq!(rows.len(), 201);
+        assert!(rows[..200].iter().all(|e| e.settings.channels));
+        let first = rows.last().unwrap();
+        assert!(first.settings.map && first.settings.mute && !first.settings.channels);
+        assert!(first.gain.is_some() && first.ceiling.is_some());
+        let pair = first.comparison.as_ref().unwrap();
+        assert_eq!(pair.channels, FieldChange::Changed);
+        assert_eq!(pair.after.levels.channels.as_ref().unwrap().len(), 64);
+        assert!(Arc::ptr_eq(
+            pair,
+            recent
+                .entries()
+                .last()
+                .unwrap()
+                .comparison
+                .as_ref()
+                .unwrap()
+        ));
+        for pair in rows.windows(2) {
+            let newer = pair[0].comparison.as_ref().unwrap();
+            let older = pair[1].comparison.as_ref().unwrap();
+            assert!(Arc::ptr_eq(newer.before.as_ref().unwrap(), &older.after));
+        }
+        recent.withdraw(PlaybackId(1), None);
+        assert!(recent.entries().is_empty());
+    }
+
+    #[test]
+    fn epoch_change_resets_the_series_and_rejects_late_samples() {
+        let mut catalog = catalog();
+        let mut recent = Recent::default();
+        catalog
+            .replace_playbacks(Some(vec![sample(1, None)]))
+            .unwrap();
+        for (epoch, n, gain) in [(1, 41, 1.), (2, 42, 0.), (1, 43, 0.25), (2, 44, 0.5)] {
+            let levels = Levels {
+                gain: Some(gain),
+                ..Default::default()
+            };
+            recent.observe_event(
+                &Change::Props(Serial(7), PlaybackId(1)),
+                &catalog,
+                Epoch(epoch),
+                n,
+                |_| Some((n, &levels)),
+                |_| None,
+            );
+        }
+        let rows = recent.entries();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].gain, Some((0., 0.5)));
+        let c = rows[0].comparison.as_ref().unwrap();
+        assert_eq!(c.before.as_ref().unwrap().received, 42);
+        assert_eq!(c.after.epoch, Epoch(2));
     }
 
     #[test]

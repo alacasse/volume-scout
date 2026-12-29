@@ -405,9 +405,16 @@ if __name__ == "__main__":
     Path("/inputs").mkdir()
     check_client()
     check_rights()
-    print("Private namespaces, client mounts and SCM_RIGHTS verified.", flush=True)
+    diagnosis = sys.argv[7:8] == ["--diagnose"] or sys.argv[7:] == ["--self-test", "diagnosis"]
+    print("Private namespaces, client mounts and SCM_RIGHTS verified.", flush=True,
+          file=sys.stderr if diagnosis else sys.stdout)
     with ExitStack() as stack:
-        if sys.argv[7:] == ["--wireplumber"]:
+        if diagnosis:
+            from diagnosis import run
+
+            stereo_players(stack)
+            run(stack, APP, stop, sys.argv[7:])
+        elif sys.argv[7:] == ["--wireplumber"]:
             persistence(stack)
         elif sys.argv[7:] == ["--panel"]:
             import panel

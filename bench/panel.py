@@ -87,12 +87,23 @@ def check_summary(label, view, nodes):
             len({e.node for e in view[1]}), f"wrong destination count: {label}")
 
 
+def check_opening(row, pid, received):
+    clock, opening, title, caption, inspector, details = row
+    require(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d", clock)
+            and opening == f"Playback #{pid}" and title == "Game"
+            and inspector.startswith(f"Game  ·  {opening}|")
+            and f"  {clock}" in details
+            and f"Playback #{pid}  ·  Reception {received} " in details, f"wrong history key: {row}")
+    return caption, inspector, details
+
+
 def check_row(row, change, nodes):
     """Compare the actual GTK inspector with the matching reception and opening."""
-    _, opening, title, caption, details = row
     received, pid, before, after = change
-    require(opening == f"#{pid}" and title == "Game" and f"Playback #{pid} " in details
-            and f"Reception {received} " in details, f"wrong history key: {row}")
+    caption, inspector, details = check_opening(row, pid, received)
+    # The inspector can also show an explanation below the selected event.
+    body = inspector.partition("|")[2]
+    require((body + "|").startswith(caption + "|"), f"wrong link inspector: {row}")
     if after[0] == "Partial":
         require("interrupted" in caption and "complete set of links is unknown" in details
                 and "Before ·" not in details, "false change at interruption")
@@ -136,9 +147,9 @@ def check_history(rows, changes, nodes):
         elif pid in breaks:
             start, end = breaks[pid]
             require(f"Observation interrupted at {start} · Resumed at {end}|" in row[-1]
-                    and "After resumption" in row[-2], "missing interruption context")
+                    and "After resumption" in row[3], "missing interruption context")
         else:
-            require("After resumption" not in row[-2], "unrelated interruption")
+            require("After resumption" not in row[3], "unrelated interruption")
 
 
 def check_rejections(rows, changes, nodes):
@@ -163,6 +174,9 @@ class Client:
         self.graph = initial
         self.nodes = {ref.serial: name for name, ref in initial.nodes.items()}
         self.cards = {}
+        self.controls = {}
+        self.comparisons = set()
+        self.props = {}
         self.b_changes = False
         self.allow_partial = False
         self.relay = Relay()
@@ -199,8 +213,20 @@ class Client:
         self.process.stdin.flush()
         self.wait(lambda event: event == ack)
 
+    def history(self, field):
+        self.command("filter-" + field, "filtered")
+        self.rows = []
+        self.command("inspect", "inspected")
+        print(f"Journal {field}: {len(self.rows)} rows.", flush=True)
+        return self.rows
+
     def reception(self, epoch, number, change, *players):
         self.received += 1
+        if match := re.fullmatch(r"Some\(Props\(Serial\((\d+)\), PlaybackId\((\d+)\)\)\)", change):
+            serial, pid = match.groups()
+            name = self.names[pid]
+            require(self.graph.nodes[name].serial == int(serial), "wrong measurement source")
+            self.props[name] = self.received
         if change.startswith("node:"):
             self.last_node = int(change.split(":")[1])
         if change.startswith("removed:"):
@@ -264,6 +290,41 @@ class Client:
                     require(not self.frames, "GTK lost inventory")
             elif event in ("held", "released"):
                 self.held = event == "held"
+            elif event == "sources":
+                report, = fields
+                # A last reading can still refer to a closed opening. Only
+                # the current playback blocks must follow the active set.
+                blocks = [s for s in report.split("||") if s.startswith("Playback #")]
+                require(len(blocks) == len(self.active), "wrong number of current sources")
+                for pid, name in self.names.items():
+                    if name in self.active:
+                        gain, mute, (left, right) = self.graph.levels[name]
+                        state = "Muted" if mute else "Unmuted"
+                        require(f"Playback #{pid}   Gain {gain:g}   ·   {state}   ·   Mixing ceiling "
+                                f"{self.graph.ceilings[name]:g}×|Channels  {left:g} · {right:g}" in blocks,
+                                f"wrong source report for {name}: {blocks}")
+            elif event == "comparison":
+                heading, *values, path = fields
+                name = self.names[heading.removeprefix("Playback #")]
+                gain, mute, (left, right) = self.graph.levels[name]
+                require(heading.startswith("Playback #") and name not in self.comparisons
+                        and values == [f"{gain:g}×", f"{self.graph.ceilings[name]:g}×",
+                                       "On" if mute else "Off", f"Left {left:g} · Right {right:g}",
+                                       f"{left:g} · {right:g}", "Left · Right"],
+                        f"wrong current comparison: {fields}")
+                check_summary(path, self.views[name], self.nodes)
+                self.comparisons.add(name)
+            elif event == "control":
+                name = self.names[fields[0][1:]]
+                _, mute, channels = self.graph.levels[name]
+                require(name not in self.controls and fields[1:] ==
+                        ["Muted" if mute else "Unmuted", *(f"{v:g}" for v in channels)],
+                        f"wrong mapped controls: {fields}")
+                self.controls[name] = fields[1:]
+            elif event == "controls":
+                require(self.controls.keys() == self.active, "missing mapped controls")
+                require(self.comparisons == self.active, "missing current comparison")
+                self.comparisons.clear()
             elif event == "card":
                 name = self.names[fields[0][1:]]
                 require(name not in self.cards and fields[1:3] ==
@@ -277,7 +338,8 @@ class Client:
             elif event == "row":
                 self.rows.append(fields)
             else:
-                require(event in ("opened", "filtered", "inspected", "home", "end"), f"unexpected {event}")
+                require(event in ("opened", "filtered", "inspected", "home", "end", "resized"),
+                        f"unexpected {event}")
             if condition(event):
                 return
 
@@ -294,8 +356,7 @@ class Client:
 
     def close_unlinked_player(self, app, stop, player):
         self.command("history", "opened")
-        self.command("filter", "filtered")
-        self.command("inspect", "inspected")
+        self.history("links")
         check_history(self.rows, self.changes, self.nodes)
         check_rejections(self.rows, self.changes, self.nodes)
         before = self.rows
@@ -333,6 +394,7 @@ class Client:
         self.command("home", "home")
         self.cards.clear()
         self.command("cards", "cards")
+        self.command("sources", "sources")
         print(f"Normal close: {len(before)} → {len(self.rows)} identical rows, "
               f"pw-dump and GTK: {self.views}, mapped cards: {self.cards}.", flush=True)
 
@@ -357,6 +419,75 @@ def default(name):
                if entry["subject"] == 0 and entry["key"] == key]
     print("Default metadata:", records, flush=True)
     require(len(records) == 1 and records[0]["value"] == value, "default did not change")
+
+
+def check_control_row(row, pid, field, previous, current, before, after):
+    caption, inspector, details = check_opening(row, pid, current)
+    require(f"Before {previous} · After {current} · Epoch 2" in details
+            and f"|Before {previous}|Reception|After {current}|" in inspector,
+            f"wrong reading references: {row}")
+    a, b = before.levels["A"], after.levels["A"]
+    if field == "channels":
+        pairs = list(zip(("Left", "Right"), a[2], b[2], strict=True))
+    elif field == "mute":
+        pairs = [("Mute", "On" if a[1] else "Off", "On" if b[1] else "Off")]
+    elif field == "ceiling":
+        pairs = [("Ceiling", before.ceilings["A"], after.ceilings["A"])]
+    else:
+        pairs = [("Gain", a[0], b[0])]
+    for label, old, new in pairs:
+        if field == "mute":
+            summary = "Mute turned " + new.lower()
+        else:
+            old, new = f"{old:g}×", f"{new:g}×"
+            summary = f"{label} {old} → {new}"
+        require(summary in caption and f"|{old}|{label}|{new}|" in f"{inspector}|",
+                f"wrong visible {label} comparison: {row}")
+    for side, received, graph in [("Before", previous, before), ("After", current, after)]:
+        gain, mute, channels = graph.levels["A"]
+        state = "Muted" if mute else "Unmuted"
+        levels = " · ".join(f"{v:g}×" for v in channels)
+        require(f"{side} · Reception {received}|Gain {gain:g}× · Ceiling {graph.ceilings['A']:g}×"
+                f" · {state}|Channels  {levels}|Positions  3 · 4" in details, f"wrong {side}: {row}")
+
+
+def control_cases(client, app):
+    """Compare one real widget update and one inspector row per stimulus."""
+    pid, = [k for k, name in client.names.items() if name == "A"]
+    initial = client.graph
+    client.command("controls", "controls")
+    rows = {}
+    for field, low, original in [("gain", 0.125, 0.5), ("ceiling", 0.5, 10.0),
+                                 ("mute", True, False), ("channels", [0.25, 0.5], [0.625, 0.75])]:
+        rows[field] = []
+        for value in (low, original):
+            client.command("hold", "held")
+            before = client.graph
+            previous = client.props["A"]
+            client.graph = links.control(app, before, field, value)
+            client.wait(lambda e: e == "published" and client.published >= client.props["A"] > previous)
+            rows[field].append((previous, client.props["A"], before, client.graph))
+            client.command("release", "released")
+            client.barrier(client.graph)
+            client.controls.clear()
+            client.command("controls", "controls")
+            print(f"pw-dump and widgets match {field} at {client.props['A']}: "
+                  f"{client.graph.levels}, ceilings={client.graph.ceilings}", flush=True)
+    initial.confirm(app)
+    require(not client.changes, "links changed with playback controls")
+    client.command("history", "opened")
+    displayed = []
+    for field, steps in rows.items():
+        filtered = client.history(field)
+        require(len(filtered) == len(steps), f"incorrect number of {field} changes")
+        for row, step in zip(reversed(filtered), steps):
+            check_control_row(row, pid, field, *step)
+            displayed.append(row)
+    for field in ("map", "tracking", "links"):
+        require(not client.history(field), f"unexpected {field} change")
+    require(client.history("all") == displayed[::-1], "unexpected combined control history")
+    client.rows = []
+    client.command("home", "home")
 
 
 def additional_cases(client, app):
@@ -426,7 +557,10 @@ def run(stack, app, config, stop, player_a):
     default("speakers")
     client = Client(stack, stop, initial)
     client.barrier(initial)
+    client.command("wide", "resized")
     client.relay.verify()
+    client.command("sources", "sources")
+    control_cases(client, app)
     default("headphones")
     initial.confirm(app)
     additional_cases(client, app)

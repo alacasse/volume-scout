@@ -7,12 +7,32 @@ use volume_scout_core::{
 };
 use volume_scout_observer::Connections;
 
+/// Resolve a complete front stereo pair in left/right order and indicate
+/// whether its received order was reversed. SPA reports FL and FR as IDs 3 and 4.
+pub(crate) fn stereo(channels: Option<&[f64]>, map: Option<&[String]>) -> Option<([f64; 2], bool)> {
+    let [a, b] = channels? else { return None };
+    let reversed = stereo_reversed(map?)?;
+    Some((if reversed { [*b, *a] } else { [*a, *b] }, reversed))
+}
+
+/// The position order can be compared even when levels are missing.
+pub(crate) fn stereo_reversed(map: &[String]) -> Option<bool> {
+    let [first, second] = map else { return None };
+    match (first.as_str(), second.as_str()) {
+        ("FL" | "3", "FR" | "4") => Some(false),
+        ("FR" | "4", "FL" | "3") => Some(true),
+        _ => None,
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Snapshot {
     pub apps: Vec<App>,
     pub unattributed: Option<Vec<Playback>>,
     /// Missing observations are unknown. Only a ready graph can confirm no links.
     pub connections: BTreeMap<PlaybackId, Connections>,
+    /// Current channel labels in measurement order, never inferred from links.
+    pub positions: BTreeMap<PlaybackId, Vec<String>>,
     pub profiles: Vec<(SavedProfile, Option<IdentityId>)>,
     pub freshness: ProfileStatus,
     pub history: Vec<HistoryEntry>,
@@ -22,13 +42,26 @@ pub struct Snapshot {
 impl Snapshot {
     /// Project only openings published by the product, including unattributed
     /// ones. Neither a prior reading nor a technical player is a current row.
-    pub fn with_connections(mut self, get: impl Fn(PlaybackId) -> Option<Connections>) -> Self {
-        self.connections = self
-            .apps
+    fn visible_ids(&self) -> impl Iterator<Item = PlaybackId> + '_ {
+        self.apps
             .iter()
             .flat_map(|app| app.open.iter().flatten())
             .chain(self.unattributed.iter().flatten())
-            .filter_map(|p| get(p.id).map(|value| (p.id, value)))
+            .map(|p| p.id)
+    }
+
+    pub fn with_connections(mut self, get: impl Fn(PlaybackId) -> Option<Connections>) -> Self {
+        self.connections = self
+            .visible_ids()
+            .filter_map(|id| get(id).map(|value| (id, value)))
+            .collect();
+        self
+    }
+
+    pub fn with_positions<'a>(mut self, get: impl Fn(PlaybackId) -> Option<&'a [String]>) -> Self {
+        self.positions = self
+            .visible_ids()
+            .filter_map(|id| get(id).map(|map| (id, map.to_vec())))
             .collect();
         self
     }
@@ -84,6 +117,7 @@ impl From<&Catalog> for Snapshot {
             apps,
             unattributed: catalog.unattributed().map(<[_]>::to_vec),
             connections: BTreeMap::new(),
+            positions: BTreeMap::new(),
             profiles: catalog
                 .profiles()
                 .map(|(profile, id)| (profile.clone(), id))
@@ -118,6 +152,44 @@ mod tests {
     use volume_scout_observer::{Epoch, Event, Identity, LivePlaybacks, Serial, StreamId};
 
     #[test]
+    fn stereo_needs_one_left_and_one_right_for_the_same_two_values() {
+        let levels = [0., 0.5];
+        for left in ["3", "FL"] {
+            for right in ["4", "FR"] {
+                assert_eq!(
+                    stereo(Some(&levels), Some(&[left.into(), right.into()])),
+                    Some((levels, false))
+                );
+                assert_eq!(
+                    stereo(Some(&levels), Some(&[right.into(), left.into()])),
+                    Some(([0.5, 0.], true))
+                );
+            }
+        }
+        for pair in [
+            ["3", "FL"],
+            ["FR", "4"],
+            ["FL", "FL"],
+            ["0", "FR"],
+            ["FL", ""],
+        ] {
+            assert!(stereo(Some(&levels), Some(&pair.map(String::from))).is_none());
+        }
+        let map = ["FL".into(), "FR".into()];
+        assert!(stereo(Some(&levels), None).is_none());
+        assert!(stereo(None, Some(&map)).is_none());
+        assert!(stereo(Some(&levels[..1]), Some(&map)).is_none());
+        assert!(stereo(Some(&levels), Some(&map[..1])).is_none());
+        assert!(
+            stereo(
+                Some(&[1., 2., 3.]),
+                Some(&["FL".into(), "FR".into(), "FC".into()])
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn graph_projection_queries_only_current_product_openings() {
         let mut catalog = Catalog::new([]).unwrap();
         let epoch = Epoch(1);
@@ -147,9 +219,19 @@ mod tests {
         });
         assert_eq!(frame.connections.len(), 1);
         assert_eq!(frame.connections.get(&id), live.connections(id).as_ref());
+        let map = ["FL".into(), "FR".into()];
+        let frame = frame.with_positions(|opening| {
+            assert_eq!(opening, id);
+            Some(&map)
+        });
+        assert_eq!(frame.positions[&id], map);
+        let frame = frame.with_positions(|_| None);
+        assert!(frame.positions.is_empty());
         assert!(frame.with_connections(|_| None).connections.is_empty());
         live.audio_event(&mut catalog, epoch, &Event::Lost);
-        let offline = Snapshot::from(&catalog).with_connections(|_| panic!("no open inventory"));
+        let offline = Snapshot::from(&catalog)
+            .with_connections(|_| panic!("no open inventory"))
+            .with_positions(|_| panic!("no open inventory"));
         assert!(offline.connections.is_empty());
     }
 }

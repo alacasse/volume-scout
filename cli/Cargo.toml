@@ -1,0 +1,21 @@
+[package]
+name = "volume-scout-diagnose"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+audio-engine = { path = "../audio-engine" }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "stdio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+volume-scout-core = { path = "../core" }
+volume-scout-native = { path = "../native" }
+volume-scout-observer = { path = "../observer" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"

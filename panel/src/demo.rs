@@ -24,12 +24,49 @@ const CHROMIUM: &str = "org.chromium.Chromium";
 const FIREFOX: &str = "org.mozilla.firefox";
 const MUSIC: &str = "com.github.th_ch.youtube_music";
 const ARDOUR: &str = "org.ardour.Ardour";
+const ZEN: &str = "app.zen_browser.zen";
+const ZEN_STREAMS: [u64; 4] = [6, 7, 8, 9];
 const GAINS: [Option<f64>; 4] = [Some(0.5), Some(0.125), Some(0.), None];
+
+// Step numbers follow docs/observation-example.md. The engine assigns
+// independent reception numbers in this interactive session.
+fn zen_levels(step: u8) -> Levels {
+    if step == 44 {
+        return Levels {
+            ceiling: Some(0.5),
+            ..Default::default()
+        };
+    }
+    Levels {
+        gain: Some(match step {
+            42 | 43 => 0.25,
+            52 | 53 => 0.,
+            _ => 1.,
+        }),
+        ceiling: Some(if step >= 52 { 0. } else { 10. }),
+        mute: Some(step == 43 || step >= 52),
+        channels: Some(match step {
+            41..=45 => vec![1., 1.],
+            46 => vec![0., 0.5],
+            47 | 48 => vec![0.5, 0.],
+            49 => vec![0., 0.],
+            50 | 51 => vec![0., 1.],
+            52..=54 => vec![1., 0.],
+            _ => unreachable!(),
+        }),
+        map: match step {
+            47 => Some(vec!["FR".into(), "FL".into()]),
+            49 | 50 => None,
+            _ => Some(vec!["FL".into(), "FR".into()]),
+        },
+        ..Default::default()
+    }
+}
 
 pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<RefCell<Demo>>) {
     let banner = adw::Banner::new(lang.tr(
-        "Demo · Fictional data   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Ceiling   Ctrl+L\u{a0}Links   Ctrl+O\u{a0}Connection   Ctrl+I\u{a0}Link\u{a0}tracking",
-        "Démo · Données fictives   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Plafond   Ctrl+L\u{a0}Liaisons   Ctrl+O\u{a0}Connexion   Ctrl+I\u{a0}Suivi\u{a0}des\u{a0}liaisons",
+        "Demo · Fictional data   Ctrl+E\u{a0}Zen   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Ceiling   Ctrl+L\u{a0}Links   Ctrl+O\u{a0}Connection   Ctrl+I\u{a0}Link\u{a0}tracking",
+        "Démo · Données fictives   Ctrl+E\u{a0}Zen   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Plafond   Ctrl+L\u{a0}Liaisons   Ctrl+O\u{a0}Connexion   Ctrl+I\u{a0}Suivi\u{a0}des\u{a0}liaisons",
     ));
     banner.set_revealed(true);
     panel.root.add_top_bar(&banner);
@@ -41,6 +78,7 @@ pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<Ref
             return glib::Propagation::Proceed;
         }
         match key.to_lower() {
+            gdk::Key::e => state.borrow_mut().advance_example(),
             gdk::Key::g => state.borrow_mut().cycle_gain(),
             gdk::Key::p => state.borrow_mut().toggle_ceiling(),
             gdk::Key::l => state.borrow_mut().cycle_links(),
@@ -63,6 +101,7 @@ fn catalog(lang: Lang) -> Catalog {
         ("org.audacityteam.Audacity", "Audacity", false, None),
         ("org.kde.kdenlive", "Kdenlive", false, None),
         ("org.gnome.Podcasts", "Podcasts", false, None),
+        (ZEN, "Zen", false, None),
     ]
     .into_iter()
     .map(|(id, name, favorite, target)| ApplicationPreference {
@@ -163,6 +202,7 @@ pub struct Demo {
     seed: Vec<Entry>,
     recent: Recent,
     gain: usize,
+    example: u8,
     ceiling: f64,
     saves: u64,
     scanning: bool,
@@ -197,7 +237,7 @@ impl Demo {
                 103 => Some(firefox),
                 _ => None,
             };
-            entry.opening = *retired.entry(entry.opening).or_insert_with(|| {
+            let opening = *retired.entry(entry.opening).or_insert_with(|| {
                 let stream = StreamId {
                     epoch,
                     serial: Serial(entry.opening.0),
@@ -207,6 +247,7 @@ impl Demo {
                 live.audio_event(&mut catalog, epoch, &Event::Removed(stream));
                 id
             });
+            entry.remap_demo_opening(opening);
         }
         let mut demo = Self {
             lang,
@@ -217,6 +258,7 @@ impl Demo {
             seed,
             recent: Recent::default(),
             gain: 0,
+            example: 41,
             ceiling: 10.,
             saves: 0,
             scanning: false,
@@ -248,10 +290,16 @@ impl Demo {
             _ => return,
         };
         let offset = self.seed.first().map_or(0, |entry| entry.received);
-        self.recent.observe_with_connections(
+        self.recent.observe_event(
             &change,
             &self.catalog,
+            fact.epoch,
             offset + fact.received,
+            |id| {
+                self.live
+                    .measurement(id)
+                    .map(|(n, levels)| (offset + n, levels))
+            },
             |id| self.live.connections(id),
         );
     }
@@ -315,8 +363,32 @@ impl Demo {
         ));
         self.measure(closed, Some(0.75), None, false, [1., 1.]);
         self.event(Event::Removed(closed));
+        self.example = 41;
+        for serial in ZEN_STREAMS {
+            let stream = self.stream(serial);
+            self.event(Event::Added(stream));
+            self.event(Event::Identified(
+                stream,
+                Identity::new(Some(ZEN), None, None, None),
+            ));
+            self.event(Event::Props(stream, zen_levels(self.example)));
+        }
         self.initial_links();
         self.event(Event::Ready);
+    }
+
+    fn advance_example(&mut self) {
+        if !self.live.disconnected() {
+            self.example = if self.example == 54 {
+                41
+            } else {
+                self.example + 1
+            };
+            self.event(Event::Props(
+                self.stream(ZEN_STREAMS[2]),
+                zen_levels(self.example),
+            ));
+        }
     }
 
     fn cycle_gain(&mut self) {
@@ -375,6 +447,7 @@ impl Demo {
         }
         let update = Update {
             snapshot: Snapshot::from(&self.catalog)
+                .with_positions(|id| self.live.measurement(id)?.1.map.as_deref())
                 .with_connections(|id| self.live.connections(id)),
             recent: self.recent.entries_with_seed(&self.seed),
             status: if self.live.disconnected() {
@@ -401,7 +474,7 @@ impl Demo {
     }
 }
 
-// Synthetic serials: playback streams 1–4, destinations 10–12, ports
+// Synthetic serials: playback streams 1–9, destinations 10–12, ports
 // starting at 100 and one distinct pair of link serials per stereo route.
 const SPEAKERS: u64 = 10;
 const HEADPHONES: u64 = 11;
@@ -484,7 +557,7 @@ impl Demo {
     fn initial_links(&mut self) {
         self.step = Step::Speakers;
         self.generation = 1;
-        for serial in 1..=4 {
+        for serial in (1..=4).chain(ZEN_STREAMS) {
             self.stereo_node(serial, NodeKind::Playback, None);
         }
         self.stereo_node(
@@ -548,7 +621,7 @@ impl Demo {
 mod tests {
     use super::*;
     use crate::model::App;
-    use volume_scout_observer::Coverage;
+    use volume_scout_observer::{Coverage, FieldChange};
 
     fn chromium(frame: &Update) -> &App {
         frame
@@ -557,6 +630,162 @@ mod tests {
             .iter()
             .find(|a| a.label == "Chromium")
             .unwrap()
+    }
+
+    fn zen(frame: &Update) -> &App {
+        frame
+            .snapshot
+            .apps
+            .iter()
+            .find(|a| a.label == "Zen")
+            .unwrap()
+    }
+
+    #[test]
+    fn zen_example_keeps_every_reading_of_the_third_playback_between_frames() {
+        use FieldChange::{Changed, Interrupted, Resumed, Unchanged};
+        let mut demo = Demo::new(Lang::En);
+        let initial = demo.take().unwrap();
+        let open = zen(&initial).open.as_ref().unwrap();
+        assert_eq!(open.len(), 4);
+        let third = open[2].id;
+        assert_eq!(
+            Some(third),
+            demo.live.playback_id(demo.stream(ZEN_STREAMS[2]))
+        );
+        assert!(
+            open.iter()
+                .all(|p| p.gain == Some(1.) && p.mute == Some(false))
+        );
+        assert!(
+            initial
+                .recent
+                .iter()
+                .all(|e| e.app != Some(zen(&initial).id))
+        );
+
+        demo.advance_example(); // 42
+        demo.advance_example(); // 43
+        let muted = demo.take().unwrap();
+        let observed = zen(&muted).open.as_ref().unwrap();
+        assert_eq!(
+            (observed[2].gain, observed[2].mute),
+            (Some(0.25), Some(true))
+        );
+        assert_eq!(observed[..2], open[..2]);
+        assert_eq!(observed[3], open[3]);
+        assert_eq!(chromium(&muted), chromium(&initial));
+
+        demo.advance_example(); // 44
+        demo.advance_example(); // 45
+        let back = demo.take().unwrap();
+        assert_eq!(zen(&back).open.as_ref().unwrap(), open);
+        assert_eq!(back.snapshot.connections, initial.snapshot.connections);
+        let changes: Vec<_> = back
+            .recent
+            .iter()
+            .rev()
+            .filter(|e| e.app == Some(zen(&initial).id))
+            .map(|entry| {
+                let comparison = entry.comparison.as_ref().unwrap();
+                assert_eq!(entry.opening, third);
+                assert_eq!(comparison.after.opening, third);
+                assert_eq!(comparison.after.received, entry.received);
+                comparison
+            })
+            .collect();
+        assert_eq!(changes.len(), 4);
+        for pair in changes.windows(2) {
+            assert_eq!(pair[1].before.as_ref(), Some(&pair[0].after));
+        }
+        let first = changes[0].before.as_ref().unwrap();
+        assert!(first.received < changes[0].after.received);
+        assert_eq!(first.opening, third);
+        assert_eq!(first.levels.gain, Some(1.));
+        assert_eq!(first.levels.channels, Some(vec![1., 1.]));
+        assert_eq!(first.levels.map, Some(vec!["FL".into(), "FR".into()]));
+        assert_eq!(changes[0].gain, Changed);
+        assert_eq!(changes[0].channels, Unchanged);
+        assert_eq!(changes[1].gain, Unchanged);
+        assert_eq!(changes[1].mute, Changed);
+        assert_eq!(
+            changes[2].after.levels,
+            Levels {
+                ceiling: Some(0.5),
+                ..Default::default()
+            }
+        );
+        assert_eq!(changes[3].after.levels, first.levels);
+        for (c, expected) in [(changes[2], Interrupted), (changes[3], Resumed)] {
+            assert_eq!(c.ceiling, Changed);
+            assert_eq!([c.gain, c.mute, c.channels, c.map], [expected; 4]);
+        }
+    }
+
+    #[test]
+    fn current_positions_follow_the_opening_and_disappear_on_gaps() {
+        let mut demo = Demo::new(Lang::En);
+        let frame = demo.take().unwrap();
+        let ids: Vec<_> = zen(&frame).open.iter().flatten().map(|p| p.id).collect();
+        for step in 42..=51 {
+            demo.advance_example();
+            let frame = demo.take().unwrap();
+            for (index, id) in ids.iter().enumerate() {
+                let expected = zen_levels(if index == 2 { step } else { 41 });
+                assert_eq!(frame.snapshot.positions.get(id), expected.map.as_ref());
+            }
+        }
+        demo.toggle_connection();
+        assert!(demo.take().unwrap().snapshot.positions.is_empty());
+        demo.toggle_connection();
+        let reconnected = demo.take().unwrap();
+        assert!(
+            ids.iter()
+                .all(|id| !reconnected.snapshot.positions.contains_key(id))
+        );
+    }
+
+    #[test]
+    fn zen_vectors_and_maps_change_independently_and_repeats_update_the_reference() {
+        use FieldChange::{Changed, Interrupted, Resumed, Unchanged, Unknown};
+        let mut demo = Demo::new(Lang::Fr);
+        for _ in 42..=45 {
+            demo.advance_example();
+        }
+        for (channels, map) in [
+            (Changed, Unchanged), // 46
+            (Changed, Changed),
+            (Unchanged, Changed),
+            (Changed, Interrupted),
+            (Changed, Unknown),
+            (Unchanged, Resumed),
+            (Changed, Unchanged), // 52
+        ] {
+            demo.advance_example();
+            let frame = demo.take().unwrap();
+            let c = frame.recent[0].comparison.as_ref().unwrap();
+            assert_eq!((c.channels, c.map), (channels, map));
+        }
+        demo.advance_example(); // 53
+        let repeat = demo.take().unwrap();
+        let previous = repeat.recent[0].received;
+        demo.advance_example(); // 54
+        let last = demo.take().unwrap();
+        let c = last.recent[0].comparison.as_ref().unwrap();
+        assert_eq!(last.recent[0].gain, Some((0., 1.)));
+        assert_eq!(c.before.as_ref().unwrap().received, previous + 1);
+        assert_eq!(c.after.received, previous + 2);
+        demo.toggle_connection();
+        let offline = demo.take().unwrap();
+        demo.advance_example();
+        assert!(demo.take().is_none());
+        demo.toggle_connection();
+        let connected = demo.take().unwrap();
+        assert_eq!(connected.recent, offline.recent);
+        demo.advance_example();
+        let restarted = demo.take().unwrap();
+        assert_ne!(restarted.recent[0].opening, last.recent[0].opening);
+        assert_eq!(restarted.recent[0].gain, Some((1., 0.25)));
     }
 
     #[test]
@@ -875,6 +1104,10 @@ mod tests {
                 name => panic!("unexpected demo application {name}"),
             };
             assert_eq!(entry.app, Some(owner.id));
+            let c = entry.comparison.as_ref().unwrap();
+            assert_eq!(c.after.opening, entry.opening);
+            assert_eq!(c.before.as_ref().unwrap().opening, entry.opening);
+            assert_eq!(c.after.received, entry.received);
         }
         let open = chromium(&initial).open.as_ref().unwrap();
         demo.cycle_gain();
@@ -898,9 +1131,20 @@ mod tests {
         demo.cycle_gain();
         let unknown = demo.take().unwrap();
         assert_eq!(chromium(&unknown).open.as_ref().unwrap()[0].gain, None);
-        assert_eq!(unknown.recent, zero.recent);
+        assert_eq!(unknown.recent[0].gain, None);
+        assert_eq!(
+            unknown.recent[0].comparison.as_ref().unwrap().gain,
+            FieldChange::Interrupted
+        );
+        assert_eq!(unknown.recent[1..], zero.recent);
         demo.cycle_gain();
-        assert_eq!(demo.take().unwrap().recent, zero.recent);
+        let resumed = demo.take().unwrap();
+        assert_eq!(resumed.recent[0].gain, None);
+        assert_eq!(
+            resumed.recent[0].comparison.as_ref().unwrap().gain,
+            FieldChange::Resumed
+        );
+        assert_eq!(resumed.recent[1..], unknown.recent);
 
         demo.toggle_connection();
         let offline = demo.take().unwrap();
@@ -911,7 +1155,7 @@ mod tests {
         demo.toggle_connection();
         let back = demo.take().unwrap();
         assert_eq!(back.status, ConnectionStatus::Ready);
-        assert_eq!(back.recent, zero.recent);
+        assert_eq!(back.recent, resumed.recent);
         let id = chromium(&back).open.as_ref().unwrap()[0].id;
         assert_ne!(id, open[0].id);
         demo.cycle_gain();
@@ -920,7 +1164,8 @@ mod tests {
             demo.cycle_gain();
         }
         let full = demo.take().unwrap();
-        assert_eq!(full.recent.len(), 200);
+        assert_eq!(full.recent.len(), 400);
+        assert_eq!(full.recent.iter().filter(|e| e.gain.is_some()).count(), 200);
         assert!(
             full.recent
                 .windows(2)

@@ -2,8 +2,8 @@
 
 Run [tools/check](../tools/check) from the repository root as a regular
 user. Package checks use synthetic data and temporary files. None needs
-a display or a running audio server. The `audio-pipewire`, `native` and
-`panel` checks need PipeWire development files. Only the panel
+a display or a running audio server. The `audio-pipewire`, `native`,
+`cli` and `panel` checks need PipeWire development files. Only the panel
 check needs GTK. The [isolated bench](#isolated-pipewire-bench)
 is a separate, explicit step.
 
@@ -17,7 +17,7 @@ is a separate, explicit step.
   Configuration storage tests need advisory directory locks and hard links.
 - Keep [config.example.toml](config.example.toml) available. Both the
   configuration and observer tests include it at compile time.
-- For `audio-pipewire` and `native`, supply a C compiler, `pkg-config`, the
+- For `audio-pipewire`, `native` and `cli`, supply a C compiler, `pkg-config`, the
   headers and link libraries for PipeWire and SPA, and libclang with its
   resource headers for bindgen. Check both modules with
   `pkg-config --modversion libpipewire-0.3 libspa-0.2`.
@@ -36,18 +36,20 @@ tools/check observer
 ```
 
 `list` validates the full public inventory, including the native backend,
-the panel, the examples and the bench scripts, and prints it in sorted order.
+the panel, the CLI, the diagnostic skill, the examples and the bench
+scripts, and prints it in sorted order.
 It does not build anything. A package check copies the selected inputs
 and local library dependencies to a temporary tree, including uncommitted
 changes. Missing inputs or symlinks in their paths fail the check. Extra
 files are ignored. Use `tools/check all` to run `audio-engine`, `core`,
 `config` and `observer` from one copy without PipeWire, GTK or the bench.
 
-With the native prerequisites, run both checks.
+With the native prerequisites, run these checks separately.
 
 ```sh
 tools/check audio-pipewire
 tools/check native
+tools/check cli
 ```
 
 The `audio-pipewire` check copies only the two audio packages and the
@@ -60,7 +62,26 @@ resolved graph. It also prints the client's normal dependency tree.
 Build tools such as `system-deps` can use TOML during compilation.
 
 The `native` check builds the [scout-bench example](../native/examples/scout-bench.rs).
-Neither check runs an example or opens an audio connection.
+The adapter and native checks build their examples without running them
+or opening an audio connection.
+
+`tools/check cli` builds and tests [volume-scout-diagnose](../cli/README.md)
+using its own lockfile. The temporary source tree excludes the panel and
+the check rejects GTK or libadwaita in the resolved dependency graph.
+The [command tests](../cli/tests/command.rs) run the executable against
+disposable files and an absent socket. They check repeatable offline
+output, rejection of incomplete or oversized inputs and explicit capture
+limits. The [recorder tests](../cli/src/capture/tests.rs) supply synthetic
+events, including measurements before inventory readiness and late
+technical exclusions.
+
+Check the [offline report](../cli/README.md#read-offline) when identity
+evidence contradicts an earlier reading. Only the affected opening should
+show `last_reset`. Its first subsequent reading should cite that reception
+in `reset_before` and have `before: null`. Both reset fields are omitted
+in ordinary observations. A missing gain alone interrupts only that
+field's comparison. At the capture deadline, a late exclusion may still
+withdraw evidence, but a new reading must not extend the capture.
 
 With the panel prerequisites, run `tools/check panel`. It builds the
 standalone executable and tests the worker, file handling, projections,
@@ -87,11 +108,13 @@ as errors. Run each package separately to exercise its own test suites.
 | [config](../config/tests) | TOML diagnostics, round trips, safe saves and external edits |
 | [observer](../observer/tests) | File reads, startup, direct connections and ordered updates to the catalog |
 | [native](../native/src/tests.rs) | Discovery, ordered playback and graph changes, and reconnection with a pending scan |
+| [cli](../cli/src/main.rs) | Bounded capture, stop conditions and offline inspection |
 
 The observer suites cover [history](../observer/tests/history.rs),
 [startup](../observer/tests/startup.rs),
 [single readings](../observer/tests/observation.rs),
 [ordered events](../observer/tests/live.rs),
+[measurement comparisons](../observer/tests/comparison.rs),
 [saved profiles](../observer/tests/profiles.rs) and
 [simulated gain decisions](../observer/tests/simulation.rs).
 The simulations report what would be restored on synthetic traces without
@@ -144,30 +167,78 @@ cargo build --locked --manifest-path panel/Cargo.toml --target-dir "$out"
 ```
 
 Confirm the demo banner before interacting. Try English and French, light
-and dark system themes, and a narrow window as well as the default size.
+and dark system themes, and a 360-pixel-wide window as well as the default size.
 
+### Compare four playbacks
+
+Find Zen on **Home**. Use **Compare now** to check the four open
+playbacks, then **Journal** to follow changes over time. A fresh demo starts
+at step 41 of the [observation example](observation-example.md).
+Press **Ctrl+E** once per step. Only the third playback should change.
+Use its actual opening and reception numbers in the inspector. The
+example numbers identify steps in the fixture, not IDs shared by clients.
+
+1. Advance to 42 and 43. Check the gain change from 1 to 0.25, then
+   the mute-only change. Use **Technical readings** to inspect each pair of
+   readings, including the unchanged channels.
+2. Advance to 44 and 45. The ceiling goes from 10 to 0.5 and back.
+   Gain, mute, channel values and positions become unknown at 44.
+   Their return establishes new references. Check that history shows
+   no gain change from 0.25 to 1 across the interruption.
+3. At 47, the order reverses but each side keeps its level. At 48, the
+   same vector now maps to different sides. At 49 and 50, check values
+   by index, not by speaker. At 51, positions return without a comparison
+   to the old map.
+4. At 52, check that **Gain**, **Ceiling**, **Mute** and **Channels**
+   each find the same row. Even under **Gain**, all four changes must
+   remain visible. Step 53 repeats the reading without adding a row or
+   changing the counts. At 54, select the new gain change from 0 to 1.
+   Check that the reference is the repeated reading. Mute and the zero
+   ceiling must be visible without expanding the technical readings.
+5. Search by playback number (for example, `#11`). Reverse the sort and
+   check that the same event stays selected. Try the keyboard and the
+   **List** button in a narrow window. Widen the window to see both
+   panes. Return to **Home** and compare the current readings again.
+
+Check that a burst of channel changes cannot evict the gain history.
+The [retention tests](../panel/src/recent.rs) exercise the quotas with
+synthetic events. The demo does not require a running diagnostic CLI.
+
+### Check the other demo controls
+
+- In a fresh demo, press **Ctrl+E** once. In **History** for this window,
+  search for `#1`. Check that the rows and counts cover only Chromium
+  playback #1, not Zen #11. Search for `#11` to find the Zen change.
+  Remove the `#` to try a text search instead.
+- In a fresh demo, open Chromium's **Journal** and search for `#4`.
+  Expect no changes yet. Press **Ctrl+G**, choose **Gain** and open the
+  event. Press **Ctrl+P** without leaving the inspector. The ceiling
+  count should rise, but the selected gain event should still describe
+  the 10× ceiling at that reception. Go back to **Home** and verify
+  that #4 now has a ceiling of 0.5×.
 - On **Home**, expand Chromium. Check that each playback has its own
   gain, mute and channel readings. Use **Ctrl+G** repeatedly to see
   the first gain change, reach zero and become unknown. The second playback
   should stay muted at its own gain.
 - Press **Ctrl+P** twice. The first Chromium playback's mixing ceiling
   changes from 10 to 0.5 and back. Its gain, mute and channel settings
-  stay unchanged. Use the clock to verify both ceiling changes in the
+  stay unchanged. Use **Journal** to verify both ceiling changes in the
   inspector. A missing gain must not hide a known ceiling.
 - In a fresh demo, press **Ctrl+L** three times. Playback #4 moves from
   speakers to headphones, loses its visible links, then returns to the
   speakers. Playback #5 stays on the speakers. Check that neither gain
   nor ceiling changes. Press **Ctrl+L** once more to repeat the move in
   the opposite link order.
-- Use Chromium's clock and choose **Links** in the changes filter. Check
+- Open Chromium's **Journal** and choose **Links**. Check
   the inspector for intermediate steps on #4. The first move briefly
   shows two destinations. The second briefly shows no visible links.
   Return to **Home** and verify both playbacks again.
 - In a fresh demo, press **Ctrl+I**. Only #4 should show partial link
   coverage. Press **Ctrl+L** to move it to the headphones, then **Ctrl+I**
   to resume tracking. The **Links** filter should show an interruption
-  and a resumption for #4. The inspector should show the headphones on
-  resumption without inventing a change from the speakers. Playback #5
+  and a resumption for #4. Neither counts under **Settings tracking**.
+  The inspector should list the headphones once on resumption, with
+  both links, without inventing a change from the speakers. Playback #5
   keeps its complete view. Press **Ctrl+L** again and check that the next
   link change still identifies both marker receptions.
 - Select **All**, search for an inactive application and mark it as a
@@ -177,8 +248,9 @@ and dark system themes, and a narrow window as well as the default size.
   are absent. Go back and verify the filter, scroll position and expanded
   details on **Home**.
 - Use **Ctrl+O** to disconnect and reconnect. Lost visibility must not
-  imply that all playbacks closed. Check that **Protection** shows saved
-  choices without claiming active protection. Search for `Music` in
+  imply that all playbacks closed. Open **Saved preferences** from the
+  header and check that stored choices and suspension do not imply
+  active protection. Return to the previous view. Search for `Music` in
   **Profiles** and refresh. The saved gain should change independently
   of the live readings.
 - In **History**, search, change the sort order and select a row. Scroll
@@ -187,6 +259,25 @@ and dark system themes, and a narrow window as well as the default size.
 
 The demo uses fictional data. It cannot validate a real connection,
 desktop audio changes or persistence of user preferences.
+
+## Check a diagnosis end to end
+
+Use the [isolated diagnostic bench](diagnosis-bench.md) for the live
+CLI checks. Verify that the ready signal arrives while capture is
+running, before the stimulus. Record the independent graph readings,
+the stop reason and the opening and reception numbers used to verify
+the report. A missing stimulus invalidates that trial. Check a gain
+change on one playback, a ceiling round trip at constant gain and a
+loss of observation separately.
+
+To test the [diagnostic skill](../skills/volume-scout-diagnose/SKILL.md),
+give a fresh agent the symptom and access only to the isolated
+demonstration. Keep the expected results and the witness trace separate.
+Follow the [permission and disclosure steps](diagnosis.md). Confirm
+that the agent invokes the CLI, waits for readiness, continues through
+a user reply and reads back the cited measurements. Report offline
+inspection alone separately if the client cannot keep capture running.
+Never substitute desktop audio or a personal capture.
 
 ## Isolated PipeWire bench
 
@@ -345,8 +436,18 @@ print(binary)
 
 The [driver](../bench/panel.py) compares the private graph with worker
 receptions, snapshots consumed by GTK and the displayed cards and history.
-Two playbacks of the same application must keep distinct IDs and stable
-gain, mute, channel levels and mixing ceilings throughout the run.
+Two playbacks of the same application must keep distinct IDs.
+
+First the driver changes one setting on A at a time, restoring it before
+moving to the next. Gain goes from 0.5 to 0.125 and back, the ceiling
+from 10 to 0.5 and back, mute turns on and off, and the channel values
+go from `[0.625, 0.75]` to `[0.25, 0.5]` and back. B and the links must
+stay unchanged. For each step, compare the widgets with `pw-dump`.
+Each setting filter must yield two rows for A. Check the inspector's
+before and after readings and reception numbers against the worker trace.
+
+During the following link scenarios, gain, mute, channel levels and
+mixing ceilings must remain stable on both playbacks.
 
 | Action in the private graph | Required evidence |
 | --- | --- |
@@ -400,8 +501,8 @@ diff -u "$out/tracked" "$out/inputs"
 tools/check all
 ```
 
-For backend changes, also run `tools/check audio-pipewire` and
-`tools/check native` inside that export.
+For backend changes, also run `tools/check audio-pipewire`,
+`tools/check native` and `tools/check cli` inside that export.
 For desktop changes, run `tools/check panel` there as well.
 Report the isolated bench separately from package checks.
 

@@ -4,7 +4,7 @@ mod readings;
 
 use crate::backend::{ConnectionStatus, StartError, Update};
 use std::collections::BTreeMap;
-use volume_scout_observer::{Connections, Port};
+use volume_scout_observer::{Connections, Coverage, Port};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -117,8 +117,13 @@ impl Lang {
             }
         };
         for (when, view) in views {
+            // For one complete recovery the summary already names the sole
+            // destination and includes the aggregate state of its links.
+            let single = N == 1 && view.coverage == Coverage::Ready && view.destinations.len() == 1;
             for destination in &view.destinations {
-                lines.push(format!("{when} · {}", self.destination(destination)));
+                if !single {
+                    lines.push(format!("{when} · {}", self.destination(destination)));
+                }
                 for link in &destination.links {
                     lines.push(format!(
                         "  {} → {}  ·  {}",
@@ -211,18 +216,21 @@ impl Lang {
             "Aucune application dans cette vue.",
         )
     }
-    pub fn choices(self, suspended: bool) -> &'static str {
+    pub fn saved_preferences(self) -> &'static str {
+        self.tr("Saved preferences", "Préférences enregistrées")
+    }
+    pub fn suspension(self, suspended: bool) -> &'static str {
         if suspended {
-            self.tr(
-                "Saved choices · Global suspension requested",
-                "Choix enregistrés · Suspension globale demandée",
-            )
+            self.tr("Global suspension requested", "Suspension globale demandée")
         } else {
             self.tr(
-                "Saved choices · Rule status unknown",
-                "Choix enregistrés · État des règles inconnu",
+                "Global suspension not requested",
+                "Suspension globale non demandée",
             )
         }
+    }
+    pub fn not_applied(self) -> &'static str {
+        self.tr("Not applied", "Non appliqué")
     }
 }
 
@@ -238,6 +246,57 @@ impl Lang {
 mod tests {
     use super::Lang;
     use super::Lang::*;
+    #[test]
+    fn resumed_link_details_name_a_single_destination_once_and_keep_each_port() {
+        use crate::demo::Demo;
+        use volume_scout_observer::{Coverage, LinkState, NodeKind};
+        let frame = Demo::new(En).take().unwrap();
+        let initial = frame.snapshot.connections.values().find(|view| {
+            matches!(view.destinations.as_slice(), [d] if d.node.kind == NodeKind::Sink && d.links.len() == 2)
+        }).unwrap();
+        for (lang, name, heading, active, unknown) in [
+            (
+                En,
+                "Headphones",
+                "Observed · Logical output · Headphones",
+                "Active",
+                "State unknown",
+            ),
+            (
+                Fr,
+                "Casque",
+                "Observé · Sortie logique · Casque",
+                "Active",
+                "État inconnu",
+            ),
+        ] {
+            let mut view = initial.clone();
+            view.destinations[0].node.name = Some(name.into());
+            let text = lang.history_resumed(&view);
+            assert_eq!(text.matches(heading).count(), 1);
+            assert_eq!(text.matches(active).count(), 2);
+            assert!(text.contains("FL [1] → FL [2]") && text.contains("FR [3] → FR [4]"));
+            view.destinations[0].links[0].state = LinkState::Unknown;
+            let text = lang.history_resumed(&view);
+            assert!(text.contains(unknown) && text.contains(active));
+            assert_eq!(text.matches(name).count(), 1);
+            let mut other = view.destinations[0].clone();
+            other.node.id.generation += 1;
+            other.node.name = None;
+            view.destinations.push(other);
+            let text = lang.history_resumed(&view);
+            assert!(
+                text.contains("2 destinations") && text.contains(lang.tr("Unnamed", "Sans nom"))
+            );
+            assert_eq!(text.matches('→').count(), 4);
+            view.destinations.clear();
+            view.coverage = Coverage::Lost;
+            assert!(
+                lang.history_resumed(&view)
+                    .contains(lang.tr("Links unknown", "Liaisons inconnues"))
+            );
+        }
+    }
     #[test]
     fn language_priority_plurals_and_levels() {
         assert_eq!(Lang::select(["de", "fr_CA.UTF-8", "en"]), Fr);

@@ -5,6 +5,7 @@
 //! All paths and ordered events come from the caller. No audio connection
 //! is opened, no settings are applied and no files are written.
 
+mod comparison;
 mod input;
 mod live;
 mod observation;
@@ -16,6 +17,7 @@ pub use audio_engine::{
     Connection, Connections, Coverage, Destination, Direction, Endpoint, GraphEvent, GraphId, Link,
     LinkState, Node, NodeKind, Port,
 };
+pub use comparison::{Comparison, FieldChange, Reading, ReadingSeries};
 pub use input::{Epoch, Event, Identity, Levels, NodeState, Serial, StreamId};
 pub use live::LivePlaybacks;
 pub use observation::{PlaybackIds, PlaybackObservation};

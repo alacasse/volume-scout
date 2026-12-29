@@ -1,5 +1,5 @@
 use super::*;
-use audio_engine::{Identity, Inventory, Levels, StreamId};
+use audio_engine::{Identity, Inventory, StreamId};
 use std::time::Instant;
 use volume_scout_core::{Activity, ProfileKey, ProfileStatus};
 use volume_scout_observer::{ProfileEntry, Scan};
@@ -387,6 +387,46 @@ fn accepted_scan_prioritizes_errors_and_clears_diagnostics_on_recovery() {
     s.state.profiles(ticket, profile(0.));
     assert_eq!(s.profile_diagnostic(), None);
     assert_eq!(s.catalog().profile_status(), ProfileStatus::Current);
+}
+
+#[test]
+fn session_hides_discarded_props_until_a_new_measurement() {
+    let mut session = session();
+    let s = stream(1, 45);
+    let send = enqueue(session.send.clone());
+    let map = Levels {
+        map: Some(vec!["MONO".into()]),
+        ..Levels::default()
+    };
+    for event in [
+        Event::Added(s),
+        Event::Props(s, map.clone()),
+        identify(s),
+        Event::Ready,
+        Event::Identified(
+            s,
+            Identity::new(Some("game"), Some("Game"), Some("other"), None),
+        ),
+        measure(s, 0.0),
+        Event::Removed(s),
+    ] {
+        send(Message::Audio(s.epoch, event));
+    }
+    let Some(Change::Added(_, id)) = session.poll() else {
+        panic!()
+    };
+    assert_eq!(session.poll(), Some(Change::Props(s.serial, id)));
+    assert_eq!(session.measurement(id), Some((2, &map)));
+    assert_eq!(session.poll(), Some(Change::Identified(s.serial, id)));
+    assert_eq!(session.poll(), Some(Change::Ready));
+    assert_eq!(session.measurement(id), Some((2, &map)));
+    assert_eq!(session.poll(), Some(Change::Identified(s.serial, id)));
+    assert_eq!(session.measurement(id), None);
+    assert_eq!(session.poll(), Some(Change::Props(s.serial, id)));
+    let (received, levels) = session.measurement(id).unwrap();
+    assert_eq!((received, levels.gain), (6, Some(0.0)));
+    assert_eq!(session.poll(), Some(Change::Removed(s.serial, id)));
+    assert_eq!(session.measurement(id), None);
 }
 
 #[test]

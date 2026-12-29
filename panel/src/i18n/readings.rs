@@ -127,15 +127,19 @@ impl Lang {
         };
         let values = channels
             .iter()
-            .map(|&n| self.level(Some(n)))
+            .map(|&n| self.exact_level(n))
             .collect::<Vec<_>>()
             .join(" · ");
         format!("{}  {values}", self.tr("Channels", "Canaux"))
     }
 
+    pub(crate) fn exact_level(self, value: f64) -> String {
+        value.to_string().replace('.', self.tr(".", ","))
+    }
+
     pub(crate) fn exact_factor(self, value: Option<f64>) -> String {
         match value {
-            Some(v) => format!("{v}×").replace('.', self.tr(".", ",")),
+            Some(v) => format!("{}×", self.exact_level(v)),
             None => self.level(None),
         }
     }
@@ -145,7 +149,8 @@ impl Lang {
             "#{}   {} {}   ·   {}",
             p.id.0,
             self.tr("Gain", "Gain"),
-            self.level(p.gain),
+            p.gain
+                .map_or_else(|| self.level(None), |v| self.exact_level(v)),
             self.mute(p.mute)
         )
     }
@@ -287,28 +292,32 @@ impl Lang {
                 );
             } else if let Some(gain) = app.protection.requested_gain(member.identity.inheritance) {
                 lines.push(format!(
-                    "{} {}",
+                    "{} {}× · {}",
                     self.tr("Requested gain", "Gain souhaité"),
-                    self.level(Some(gain))
+                    self.level(Some(gain)),
+                    self.not_applied()
                 ));
             }
             blocks.push(lines.join("\n"));
         }
-        let mut prefs = vec![
-            if app.protection.enabled {
-                self.choices(snapshot.suspended)
-            } else {
-                self.tr("Protection not requested", "Protection non demandée")
-            }
-            .to_owned(),
-        ];
+        let mut prefs = vec![if app.protection.enabled {
+            format!(
+                "{} · {}",
+                self.tr("Protection requested", "Protection demandée"),
+                self.suspension(snapshot.suspended)
+            )
+        } else {
+            self.tr("Protection not requested", "Protection non demandée")
+                .to_owned()
+        }];
         if !app.protection.enabled
             && let Some(gain) = app.protection.custom_gain
         {
             prefs.push(format!(
-                "{} {}",
-                self.tr("Custom preference", "Préférence personnalisée"),
-                self.level(Some(gain))
+                "{} {}× · {}",
+                self.tr("Custom gain", "Gain personnalisé"),
+                self.level(Some(gain)),
+                self.not_applied()
             ));
         }
         blocks.push(prefs.join("\n"));
