@@ -500,17 +500,33 @@ and the counts exclude `#11`. A number without `#` is a text search and
 can also match a time or a reception number. Imported records have no
 opening number here: their titles and keys are always searched as text.
 
-Select a row to see what changed. In a narrow window, use **List & filters** to
-return to the events. The time belongs to the event. **Before** and
-**After** identify measurements by reception number. An identical
-reading can be the next reference without appearing as a new event.
-An unchanged ceiling or mute state describes those two readings, not
-the current playback. New observations do not replace a selected event
-that remains in the results. Check **Home** for current settings.
-Expand **Technical readings** to check the raw order, unchanged fields
-and missing values. For an unambiguous front left/right pair, compare
-each side across readings even when the order reverses. Without a
-reliable mapping, a channel index means only its position in the list.
+Select a settings event to compare the previous reading (**Before**) with
+the event reading (**After**) for that playback. The time belongs to the
+event. The table highlights changes, lists unchanged settings once and
+separates missing information. For example, when only the ceiling drops,
+you can see the gain and mute state that held across those two readings.
+Check **Home** for current settings.
+
+Expand **Reception details** to identify the previous and event readings,
+the local event date and the audio connection. The window numbers observations
+across all playbacks in arrival order. A break in the line marks nonconsecutive
+numbers. It does not indicate elapsed time or a loss of tracking. An identical
+reading can become the next reference without appearing as a new event.
+
+The disclosure adds only information missing from the table, such as position
+codes in received order, a volume floor or lock, software mute and software
+channel levels. A shared value appears once. When values differ, each is
+labelled with its reading number, including any unknown value. If a change
+expires from one category but another keeps the event, you can still inspect
+the retained measurements without restoring the expired search or filter match.
+For an unambiguous front left/right pair, compare each side across readings
+even when the order reverses. Without a reliable mapping, a channel index
+means only its position in the list.
+
+New observations do not replace a selected event that remains in the
+results. Use **Find selection** to bring the selected row back into view.
+When the panes no longer fit side by side, use **List** or
+**List & filters** to return to the events.
 
 Choose **Settings tracking** to see when measurements stop and resume.
 Choose **Links** to see changes to direct connections and any gaps in

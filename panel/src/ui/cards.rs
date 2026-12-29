@@ -7,7 +7,7 @@ use super::{Destination, Navigate, Save, SendCommand};
 use crate::{
     backend::{Command, Update},
     i18n::Lang,
-    model::{App, Filter, Snapshot, stereo},
+    model::{App, Filter, Member, Snapshot, stereo},
 };
 use comparison::Comparison;
 use gtk4::{
@@ -18,7 +18,7 @@ use gtk4::{
 };
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use volume_scout_core::{ApplicationId, Playback, PlaybackId};
-use volume_scout_observer::Coverage;
+use volume_scout_observer::{Connections, Coverage, LinkState};
 
 pub(super) struct Cards {
     navigate: Navigate,
@@ -34,13 +34,123 @@ pub(super) struct Cards {
 
 impl Cards {
     pub(super) fn new(lang: Lang, send: SendCommand, save: Save, navigate: Navigate) -> Self {
-        let root = gtk::Box::new(Vertical, 12);
+        let root = gtk::Box::new(Vertical, 0);
         let css = gtk::CssProvider::new();
         css.load_from_data(r#"
-            .vs-cards #compare-headings { background: alpha(@accent_bg_color, 0.08); border-radius: 6px; }
+            .vs-panel:not(.vs-light) .vs-cards { border-spacing: 12px; }
+            .vs-cards .vs-app-head { margin: 12px 8px 10px 14px; }
+            .vs-cards .vs-app-live { margin: 0 10px 12px; }
+            .vs-cards .vs-app-foot { margin: 0 16px 7px; }
+            .vs-panel.vs-light .vs-cards .card {
+                background: #fcfcfb; color: #212528; border-radius: 0;
+                box-shadow: none; border-bottom: 1px solid #9ca2a1;
+            }
+            .vs-panel.vs-light .vs-cards .card:nth-child(even) { background: #f6f7f6; }
+            .vs-panel.vs-light .vs-cards .vs-app-head { margin: 9px 0 8px; }
+            .vs-panel.vs-light .vs-cards .vs-app-head .title-3 {
+                font-size: 1.3em; font-weight: 735; letter-spacing: -0.35px;
+            }
+            .vs-panel.vs-light .vs-cards avatar {
+                background: #303535; border-radius: 3px; color: white; font-family: monospace;
+            }
+            .vs-panel.vs-light .vs-cards .vs-app-live { margin: 0; border-bottom: 1px solid #c8cbca; }
+            .vs-panel.vs-light .vs-cards .vs-app-foot { margin: 0; }
+            .vs-panel.vs-light .vs-cards separator { background: #c8cbca; }
+            .vs-panel.vs-light .vs-cards #app-journal {
+                border-radius: 4px; box-shadow: inset 0 0 0 1px #c8cbca; padding: 6px 11px;
+                background: #fcfcfb; color: #212528;
+            }
+            .vs-panel.vs-light .vs-cards #app-journal:hover,
+            .vs-panel.vs-light .vs-cards #app-journal:focus-visible {
+                background: #353a3c; color: white;
+            }
+            .vs-panel.vs-light .vs-cards button:focus-visible {
+                outline: 2px solid #1e599f; outline-offset: -2px;
+            }
+            .vs-panel.vs-light .vs-cards #app-journal:focus-visible {
+                outline-color: white; outline-offset: -3px;
+            }
+            .vs-panel.vs-light .vs-cards .vs-favorite { color: #616966; }
+            .vs-panel.vs-light .vs-cards .vs-digest {
+                border-radius: 0; border-left: 3px solid #ef510f; padding: 4px 8px;
+                background: #eceeed; color: #353b3c;
+            }
+            .vs-panel.vs-light .vs-cards .vs-legend { font-weight: 620; min-height: 23px; }
+            .vs-panel.vs-light .vs-cards .vs-legend > label:first-child,
+            .vs-panel.vs-light .vs-cards #stream-id { padding-right: 8px; }
+            .vs-panel.vs-light .vs-cards .vs-legend .vs-accent,
+            .vs-panel.vs-light .vs-cards #stream-gain.vs-accent,
+            .vs-panel.vs-light .vs-cards #compare-gain.vs-accent { color: #212528; }
+            .vs-panel.vs-light .vs-cards .vs-meter { color: #51585a; }
+            .vs-panel.vs-light .vs-cards .vs-left { color: #de490f; }
+            .vs-panel.vs-light .vs-cards #stream-gain.vs-amber,
+            .vs-panel.vs-light .vs-cards #stream-ceiling.vs-amber {
+                background: transparent; color: #a73509; font-weight: 700;
+            }
+            .vs-panel.vs-light .vs-cards #stream-state.vs-amber,
+            .vs-panel.vs-light .vs-cards #stream-mute.vs-amber { background: transparent; color: #93282c; }
+            .vs-panel.vs-light .vs-cards button.flat.vs-accent { color: #545b60; border-radius: 3px; }
+            .vs-panel.vs-light .vs-cards button.flat.vs-accent:checked {
+                background: #e6e8e7; color: #212528; box-shadow: inset 0 -2px #ef510f;
+            }
+            .vs-panel.vs-light .vs-cards .vs-app-foot > box > button.flat { padding: 3px 5px; }
+            .vs-panel.vs-light .vs-cards .vs-drawer {
+                border-radius: 0; border-top: 2px solid #303538; border-bottom: 1px solid #c8cbca;
+            }
+            .vs-panel.vs-light .vs-cards .vs-section {
+                border-radius: 0; background: #fcfcfb; border-bottom: 1px solid #c8cbca;
+            }
+            .vs-panel.vs-light .vs-cards .vs-section image { color: #545b60; }
+            .vs-panel.vs-light .vs-cards .vs-drawer button,
+            .vs-panel.vs-light .vs-cards dropdown button,
+            .vs-panel.vs-light .vs-cards #compare-pack,
+            .vs-panel.vs-light .vs-cards #compare-reverse { border-radius: 4px; }
+            .vs-panel.vs-light .vs-cards #compare-headings {
+                border-radius: 0; border-top: 2px solid #303538;
+            }
+            .vs-panel.vs-light .vs-cards .vs-reference {
+                background: #e6e8e7; color: #212528; box-shadow: inset 3px 0 #ef510f;
+            }
+            .vs-panel.vs-light .vs-cards .vs-mark { border-radius: 2px; }
+            .vs-panel.vs-light .vs-cards .vs-cell.vs-amber {
+                background: #faede6; color: #a73509;
+            }
+            .vs-panel.vs-light .vs-cards #compare-mute.vs-amber { color: #93282c; }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .card { background: #27282d; color: #f4f4f6; }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards #app-journal {
+                background: #303238; color: #f4f4f6; box-shadow: inset 0 0 0 1px #51545d;
+            }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-digest { background: #303238; color: #e1e3ea; }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards button.flat.vs-accent,
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards #stream-details { color: #d8dbe4; }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards #stream-gain.vs-accent,
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards #compare-gain.vs-accent { color: #f4f4f6; }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-meter { color: #b4bfd4; }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-left { color: #84dbc0; }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-reference { background: #304563; color: #f4f4f6; }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards button:focus-visible {
+                outline: 2px solid #94bdff; outline-offset: -2px;
+            }
+            .vs-panel:not(.vs-high-contrast) .vs-cards #app-journal:hover { filter: brightness(1.12); }
+            .vs-panel:not(.vs-high-contrast) .vs-cards #app-journal:active { filter: brightness(0.9); }
+            .vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-favorite { color: #ffd184; }
+            .vs-cards .vs-digest { border-radius: 8px; padding: 7px 10px; font-weight: 500; }
+            .vs-cards .vs-drawer { border-radius: 10px; padding: 10px; }
+            .vs-cards .vs-section { padding: 9px; border-radius: 8px; background-color: @card_bg_color; }
+            .vs-cards .vs-mark { border-radius: 5px; }
+            .vs-cards #stream-state.vs-amber, .vs-cards #stream-mute.vs-amber { background: transparent; }
+            .vs-cards #compare-headings { border-radius: 6px; }
             .vs-cards #compare-headings button { padding: 2px 1px; min-height: 26px; min-width: 0; }
             .vs-cards #compare-pack { padding: 2px 4px; font-size: 0.90em; }
-            .vs-cards .vs-pinned { background: alpha(@accent_bg_color, 0.10); }
+            .vs-cards #compare-journal, .vs-cards #compare-pin { min-width: 24px; min-height: 24px; padding: 3px; }
+            .vs-cards #stream-details { min-width: 20px; min-height: 26px; padding: 3px 6px; }
+            .vs-cards #stream-state { font-weight: 500; }
+            .vs-cards #stream-state.vs-amber { font-weight: 650; }
+            .vs-cards #stream-gain { font-weight: 750; }
+            .vs-cards #compare-gain { font-weight: 650; }
+            .vs-cards #compare-headings button { font-size: 0.86em; }
+            .vs-cards .vs-cell.vs-amber { font-weight: 700; }
+            .vs-high-contrast .vs-cards .vs-cell.vs-amber { text-decoration-line: underline; }
         "#);
         root.add_css_class("vs-cards");
         gtk::style_context_add_provider_for_display(
@@ -51,7 +161,7 @@ impl Cards {
         let empty = wrapping();
         empty.set_xalign(0.5);
         empty.set_margin_top(32);
-        empty.add_css_class("dim-label");
+        empty.add_css_class("vs-muted");
         root.append(&empty);
         let columns = Columns::new();
         let unattributed = Card::new(lang, None, navigate.clone(), &columns);
@@ -131,9 +241,9 @@ impl Cards {
                 card.star
                     .update_property(&[Property::Label(lang.star(app.favorite))]);
                 if app.favorite {
-                    card.star.add_css_class("accent")
+                    card.star.add_css_class("vs-favorite")
                 } else {
-                    card.star.remove_css_class("accent")
+                    card.star.remove_css_class("vs-favorite")
                 }
             }
             card.readings(
@@ -146,7 +256,14 @@ impl Cards {
             if app.open.as_ref().is_none_or(Vec::is_empty) {
                 show(&card.status, &lang.app_summary(app, data));
             }
-            show(&card.last, &last_readings(lang, app, data));
+            if app.open.is_none() {
+                card.status.add_css_class("vs-amber");
+                card.status.add_css_class("vs-pill");
+            } else {
+                card.status.remove_css_class("vs-amber");
+                card.status.remove_css_class("vs-pill");
+            }
+            card.sources.update(lang, app, data);
             show(&card.report, &lang.details(app, data));
         }
         if any {
@@ -326,6 +443,38 @@ fn differences(lang: Lang, open: &[Playback], data: &Snapshot) -> String {
     text
 }
 
+// Call out observed extremes without inferring intent, playback state or
+// audibility. Group by opening so mute and a zero ceiling stay distinct.
+fn highlights(lang: Lang, open: &[Playback]) -> String {
+    let mut items = Vec::new();
+    for p in open {
+        if p.gain != Some(0.) && p.ceiling != Some(0.) && p.mute != Some(true) {
+            continue;
+        }
+        let mut facts = Vec::new();
+        if p.mute == Some(true) {
+            facts.push(lang.tr("muted", "en sourdine").into());
+        }
+        if let Some(gain) = p.gain {
+            facts.push(if gain == 0. && p.mute == Some(false) {
+                lang.tr("zero gain without mute", "gain nul sans sourdine")
+                    .into()
+            } else {
+                format!("gain {}", factor_text(lang, Some(gain)))
+            });
+        }
+        if p.ceiling == Some(0.) {
+            facts.push(lang.tr("ceiling 0×", "plafond 0×").into());
+        }
+        items.push(format!("#{} {}", p.id.0, facts.join(", ")));
+    }
+    if items.len() > 2 {
+        items.truncate(2);
+        items.push(lang.tr("and others", "et d’autres flux").into());
+    }
+    items.join("  ·  ")
+}
+
 fn empty_text(lang: Lang, filter: Filter, query: &str, known: bool) -> &'static str {
     if !query.is_empty() {
         return lang.tr(
@@ -382,56 +531,190 @@ fn show(label: &Label, text: &str) {
     label.set_visible(!text.is_empty());
 }
 
-fn last_readings(lang: Lang, app: &App, data: &Snapshot) -> String {
+fn last_readings(lang: Lang, member: &Member, data: &Snapshot) -> String {
     let mut lines = Vec::new();
-    for (index, member) in app.members.iter().enumerate() {
-        let identity = if app.members.len() > 1 {
-            format!(" · {} #{}", lang.tr("Identity", "Identité"), index + 1)
-        } else {
-            String::new()
+    let gain = member.last.as_ref().and_then(|p| p.gain.map(|v| (p.id, v)));
+    for (title, reading) in [
+        (lang.tr("Last gain", "Dernier gain"), gain),
+        (
+            lang.tr("Last ceiling", "Dernier plafond"),
+            member.last_ceiling,
+        ),
+    ] {
+        let Some((opening, value)) = reading else {
+            lines.push(format!("{title} · {}", lang.tr("None", "Aucun")));
+            continue;
         };
-        let gain = member.last.as_ref().and_then(|p| p.gain.map(|v| (p.id, v)));
-        for (title, reading) in [
-            (lang.tr("Last gain", "Dernier gain"), gain),
-            (
-                lang.tr("Last ceiling", "Dernier plafond"),
-                member.last_ceiling,
-            ),
-        ] {
-            let Some((opening, value)) = reading else {
-                lines.push(format!("{title}{identity} · {}", lang.tr("None", "Aucun")));
-                continue;
-            };
-            let origin = match &data.unattributed {
-                None => lang.tr("activity unknown", "activité inconnue"),
-                Some(unassigned)
-                    if unassigned
-                        .iter()
-                        .chain(data.apps.iter().flat_map(|a| a.open.iter().flatten()))
-                        .any(|now| now.id == opening) =>
-                {
-                    lang.tr("open playback", "lecture ouverte")
-                }
-                Some(_) => lang.tr("closed playback", "lecture fermée"),
-            };
-            lines.push(format!(
-                "{title}{identity} · {} · {origin} #{}",
-                factor_text(lang, Some(value)),
-                opening.0
-            ));
-        }
-    }
-    if !data
-        .profiles
-        .iter()
-        .any(|(_, owner)| app.members.iter().any(|m| Some(m.identity.id) == *owner))
-    {
-        lines.push(
-            lang.tr("No linked saved profile", "Aucun profil mémorisé attribué")
-                .into(),
-        );
+        let origin = match &data.unattributed {
+            None => lang.tr("activity unknown", "activité inconnue"),
+            Some(unassigned)
+                if unassigned
+                    .iter()
+                    .chain(data.apps.iter().flat_map(|a| a.open.iter().flatten()))
+                    .any(|now| now.id == opening) =>
+            {
+                lang.tr("open playback", "lecture ouverte")
+            }
+            Some(_) => lang.tr("closed playback", "lecture fermée"),
+        };
+        lines.push(format!(
+            "{title} · {} · {origin} #{}",
+            lang.exact_factor(Some(value)),
+            opening.0
+        ));
     }
     lines.join("\n")
+}
+
+fn section(title: &str, icon: &str) -> (gtk::Box, Label) {
+    let root = gtk::Box::new(Vertical, 6);
+    root.add_css_class("vs-section");
+    let heading = gtk::Box::new(Horizontal, 6);
+    let image = Image::from_icon_name(icon);
+    image.add_css_class("vs-accent");
+    heading.append(&image);
+    let caption = wrapping();
+    caption.set_text(title);
+    caption.add_css_class("heading");
+    heading.append(&caption);
+    root.append(&heading);
+    (root, caption)
+}
+
+fn saved_reading(lang: Lang, gain: Option<f64>, mute: Option<bool>) -> String {
+    format!(
+        "{} {} · {}",
+        lang.tr("Saved gain", "Gain mémorisé"),
+        lang.exact_factor(gain),
+        mute_state(lang, mute).1
+    )
+}
+
+struct Source {
+    root: gtk::Box,
+    identity: Label,
+    criteria: Label,
+    readings: Label,
+    saved: Label,
+}
+
+impl Source {
+    fn new(lang: Lang) -> Self {
+        let root = gtk::Box::new(Vertical, 6);
+        let identity = wrapping();
+        identity.set_selectable(true);
+        identity.add_css_class("heading");
+        root.append(&identity);
+        let grid = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .min_children_per_line(1)
+            .max_children_per_line(3)
+            .column_spacing(4)
+            .row_spacing(4)
+            .build();
+        root.append(&grid);
+        let field = |title, icon| {
+            let (panel, _) = section(title, icon);
+            panel.set_width_request(220);
+            let label = wrapping();
+            label.set_max_width_chars(27);
+            label.set_selectable(true);
+            panel.append(&label);
+            let child = gtk::FlowBoxChild::builder()
+                .child(&panel)
+                .focusable(false)
+                .build();
+            grid.insert(&child, -1);
+            label
+        };
+        let criteria = field(
+            lang.tr("Identity criteria", "Critères d’identité"),
+            "system-search-symbolic",
+        );
+        let readings = field(
+            lang.tr("Last readings", "Dernières mesures"),
+            "document-open-recent-symbolic",
+        );
+        let saved = field(
+            lang.tr("Saved settings", "Réglages mémorisés"),
+            "document-save-symbolic",
+        );
+        Self {
+            root,
+            identity,
+            criteria,
+            readings,
+            saved,
+        }
+    }
+
+    fn update(&self, lang: Lang, index: usize, member: &Member, data: &Snapshot) {
+        show(
+            &self.identity,
+            &format!(
+                "{} #{}  ·  {}",
+                lang.tr("Identity", "Identité"),
+                index + 1,
+                member.identity.label
+            ),
+        );
+        let mut fields = Vec::new();
+        if let Some(criteria) = &member.criteria {
+            let props = criteria.properties();
+            for (title, value) in [
+                (lang.tr("Name", "Nom"), props.name),
+                (lang.tr("Identifier", "Identifiant"), props.app_id),
+                (lang.tr("Binary", "Exécutable"), props.binary),
+            ] {
+                if let Some(v) = value {
+                    fields.push(format!("{title} · {v:?}"));
+                }
+            }
+        }
+        if fields.is_empty() {
+            fields.push(
+                lang.tr("No criteria available", "Aucun critère disponible")
+                    .into(),
+            );
+        }
+        show(&self.criteria, &fields.join("\n"));
+        show(&self.readings, &last_readings(lang, member, data));
+        let mut saved = data
+            .profiles
+            .iter()
+            .filter(|(_, owner)| *owner == Some(member.identity.id))
+            .map(|(profile, _)| saved_reading(lang, profile.gain, profile.mute))
+            .collect::<Vec<_>>();
+        if saved.is_empty() {
+            saved.push(
+                lang.tr("No linked saved profile", "Aucun profil mémorisé attribué")
+                    .into(),
+            );
+        }
+        saved.push(lang.freshness(data.freshness).into());
+        show(&self.saved, &saved.join("\n"));
+    }
+}
+
+struct Sources {
+    root: gtk::Box,
+    sections: Vec<Source>,
+}
+
+impl Sources {
+    fn update(&mut self, lang: Lang, app: &App, data: &Snapshot) {
+        while self.sections.len() > app.members.len() {
+            self.root.remove(&self.sections.pop().unwrap().root);
+        }
+        for (i, member) in app.members.iter().enumerate() {
+            if i == self.sections.len() {
+                let section = Source::new(lang);
+                self.root.append(&section.root);
+                self.sections.push(section);
+            }
+            self.sections[i].update(lang, i, member, data);
+        }
+    }
 }
 
 fn app_icon(root: &gtk::Box, app: &App, label: &str) -> gtk::Widget {
@@ -465,7 +748,7 @@ struct Card {
     live: gtk::Box,
     differences: Label,
     comparison: Rc<Comparison>,
-    last: Label,
+    sources: Sources,
     report: Label,
 }
 
@@ -474,10 +757,7 @@ impl Card {
         let root = gtk::Box::new(Vertical, 0);
         root.add_css_class("card");
         let header = gtk::Box::new(Horizontal, 3);
-        header.set_margin_start(14);
-        header.set_margin_end(8);
-        header.set_margin_top(12);
-        header.set_margin_bottom(10);
+        header.add_css_class("vs-app-head");
         root.append(&header);
         let contents = gtk::Box::new(Horizontal, 9);
         let name = app
@@ -499,27 +779,19 @@ impl Card {
         contents.append(&icon);
         let info = gtk::Box::new(Vertical, 2);
         info.set_hexpand(true);
-        let title = Label::builder()
-            .label(&name)
-            .xalign(0.)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
+        let title = wrapping();
+        title.set_text(&name);
         title.add_css_class("title-3");
-        title.set_has_tooltip(true);
-        title.connect_query_tooltip(|label, _, _, _, tooltip| {
-            if !label.layout().is_ellipsized() {
-                return false;
-            }
-            tooltip.set_text(Some(&label.text()));
-            true
-        });
         info.append(&title);
         let status = wrapping();
-        status.add_css_class("caption");
-        status.add_css_class("dim-label");
+        status.set_halign(Align::Start);
+        status.add_css_class("vs-muted");
         info.append(&status);
         contents.append(&info);
         header.append(&contents);
+        let actions = gtk::Box::new(Horizontal, 3);
+        actions.set_visible(app.is_some());
+        header.append(&actions);
         if let Some(app) = app {
             let history = Button::builder().valign(Align::Center).build();
             history.set_widget_name("app-journal");
@@ -537,7 +809,7 @@ impl Card {
             let id = app.id;
             let open = navigate.clone();
             history.connect_clicked(move |_| open(Destination::Journal(id, name.clone(), None)));
-            header.append(&history);
+            actions.append(&history);
         }
         let star = Button::builder()
             .valign(Align::Center)
@@ -545,23 +817,29 @@ impl Card {
             .build();
         star.add_css_class("flat");
         star.add_css_class("circular");
-        header.append(&star);
+        actions.append(&star);
 
-        let live = inset(3);
-        live.set_margin_start(10);
-        live.set_margin_end(10);
+        let live = gtk::Box::new(Vertical, 3);
+        live.add_css_class("vs-app-live");
         let differences = wrapping();
-        differences.add_css_class("caption-heading");
-        differences.add_css_class("accent");
-        differences.set_margin_start(6);
-        differences.set_margin_bottom(4);
+        differences.set_hexpand(true);
+        let digest = gtk::Box::new(Horizontal, 7);
+        digest.add_css_class("vs-digest");
+        digest.add_css_class(if app.is_some() { "vs-mint" } else { "vs-lilac" });
+        digest.set_margin_bottom(4);
+        digest.append(&Image::from_icon_name("dialog-information-symbolic"));
+        digest.append(&differences);
+        differences
+            .bind_property("visible", &digest, "visible")
+            .sync_create()
+            .build();
         let explanation = lang.tr(
-            "Only known readings are compared. A number identifies the one playback that differs from the others.",
-            "Seules les mesures connues sont comparées. Un numéro indique le seul flux qui diffère des autres."
+            "Only known readings are compared. These settings do not establish audibility.",
+            "Seules les mesures connues sont comparées. Ces réglages ne permettent pas de savoir ce qu’on entend."
         );
         differences.set_tooltip_text(Some(explanation));
         differences.update_property(&[Property::Description(explanation)]);
-        live.append(&differences);
+        live.append(&digest);
         let comparison = Comparison::new(
             lang,
             &live,
@@ -572,15 +850,19 @@ impl Card {
         );
         live.set_visible(false);
         root.append(&live);
-        let actions = inset(6);
+        let actions = gtk::Box::new(Vertical, 6);
+        actions.add_css_class("vs-app-foot");
         let controls = gtk::Box::new(Horizontal, 8);
         let drawer = gtk::Box::new(Vertical, 9);
-        let sources = disclosure("Sources", &drawer);
+        drawer.add_css_class("vs-wash");
+        drawer.add_css_class("vs-drawer");
+        let sources = disclosure("Sources", &drawer, Some("view-list-symbolic"));
         sources.set_tooltip_text(Some(lang.tr(
             "Last readings, identities and sources",
             "Dernières mesures, identités et sources",
         )));
         sources.add_css_class("flat");
+        sources.add_css_class("vs-accent");
         controls.append(&sources);
         actions.append(&controls);
 
@@ -588,20 +870,21 @@ impl Card {
         actions.set_visible(app.is_some());
         root.append(&actions);
 
-        let last = wrapping();
-        last.set_selectable(true);
-        last.set_visible(false);
-        drawer.append(&last);
+        let sources = Sources {
+            root: gtk::Box::new(Vertical, 10),
+            sections: Vec::new(),
+        };
+        drawer.append(&sources.root);
         let report = wrapping();
         report.set_selectable(true);
         report.add_css_class("caption");
         report.set_margin_top(8);
-        let sources = gtk::Expander::builder()
+        let technical = gtk::Expander::builder()
             .label(lang.tr("Identities and sources", "Identités et sources"))
             .child(&report)
             .visible(app.is_some())
             .build();
-        drawer.append(&sources);
+        drawer.append(&technical);
         drawer.append(&lookup(lang, app, None, &navigate));
 
         Self {
@@ -613,7 +896,7 @@ impl Card {
             live,
             differences,
             comparison,
-            last,
+            sources,
             report,
         }
     }
@@ -629,11 +912,22 @@ impl Card {
         if !open.is_empty() {
             show(&self.status, &summary(lang, open));
         }
-        if app.is_none() {
-            self.differences.set_visible(false);
+        let digest = if app.is_none() {
+            lang.tr(
+                "No confirmed identity. Each playback is listed separately.",
+                "Aucune identité confirmée. Chaque flux est présenté séparément.",
+            )
+            .into()
         } else {
-            show(&self.differences, &differences(lang, open, data));
-        }
+            let notes = highlights(lang, open);
+            let fields = differences(lang, open, data);
+            [notes, fields]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("   ·   ")
+        };
+        show(&self.differences, &digest);
         self.live.set_visible(!open.is_empty());
         self.comparison
             .update(open, app, data, columns, &self.navigate);
@@ -686,11 +980,18 @@ fn journal(lang: Lang, app: &App, id: PlaybackId, navigate: &Navigate, compact: 
     button
 }
 
-fn disclosure(title: &str, content: &impl IsA<gtk::Widget>) -> gtk::ToggleButton {
+fn disclosure(
+    title: &str,
+    content: &impl IsA<gtk::Widget>,
+    icon: Option<&str>,
+) -> gtk::ToggleButton {
     let face = gtk::Box::new(Horizontal, 5);
     face.set_halign(Align::Center);
+    if let Some(icon) = icon {
+        face.append(&Image::from_icon_name(icon));
+    }
     let label = Label::new(Some(title));
-    label.add_css_class("caption-heading");
+    label.add_css_class("heading");
     face.append(&label);
     let arrow = Image::from_icon_name("pan-down-symbolic");
     face.append(&arrow);
@@ -709,16 +1010,6 @@ fn disclosure(title: &str, content: &impl IsA<gtk::Widget>) -> gtk::ToggleButton
         button.update_state(&[State::Expanded(Some(expanded))]);
     });
     toggle
-}
-
-fn inset(spacing: i32) -> gtk::Box {
-    gtk::Box::builder()
-        .orientation(Vertical)
-        .spacing(spacing)
-        .margin_start(16)
-        .margin_end(16)
-        .margin_bottom(12)
-        .build()
 }
 
 // Share widths across cards so changing the number of openings does not
@@ -745,8 +1036,10 @@ impl Columns {
 
     fn legend(&self, lang: Lang) -> gtk::Box {
         let line = gtk::Box::new(Horizontal, 4);
-        line.add_css_class("caption");
-        line.add_css_class("dim-label");
+        line.add_css_class("vs-legend");
+        line.add_css_class("vs-muted");
+        line.add_css_class("heading");
+        line.set_margin_bottom(3);
         let id = Label::new(Some(lang.tr("Playback", "Flux")));
         self.id.add_widget(&id);
         line.append(&id);
@@ -754,10 +1047,12 @@ impl Columns {
             .column_homogeneous(true)
             .hexpand(true)
             .build();
-        // Center 1× on column boundary 4 of 6, as in draw_gain.
-        scale.attach(&Label::new(None), 0, 0, 3, 1);
-        scale.attach(&Label::new(Some("1×")), 3, 0, 2, 1);
-        scale.attach(&Label::new(None), 5, 0, 1, 1);
+        // Span the last two thirds to center 1× at the same point as
+        // draw_gain, with room for a larger font on a narrow screen.
+        scale.attach(&Label::new(None), 0, 0, 1, 1);
+        let unity = Label::new(Some("1×"));
+        unity.add_css_class("vs-accent");
+        scale.attach(&unity, 1, 0, 2, 1);
         line.append(&scale);
         let gain = Label::new(Some("Gain"));
         self.gain.add_widget(&gain);
@@ -767,11 +1062,12 @@ impl Columns {
         line.append(&ceiling);
         let mute = Label::new(Some(""));
         mute.set_width_request(16);
+        mute.set_margin_start(8);
         self.mute.add_widget(&mute);
         line.append(&mute);
         for (field, w) in [
-            (lang.tr("Mute", "Sourdine"), 132),
-            ("Destination", 189),
+            (lang.tr("Mute", "Sourdine"), STATE_WIDTH),
+            ("Destination", DESTINATION_WIDTH),
             ("", 104),
         ] {
             let title = Label::new(Some(field));
@@ -784,6 +1080,8 @@ impl Columns {
 }
 
 const MAX_GAIN: f64 = 1.5;
+const STATE_WIDTH: i32 = 155;
+const DESTINATION_WIDTH: i32 = 245;
 
 fn factor_text(lang: Lang, factor: Option<f64>) -> String {
     match factor {
@@ -816,6 +1114,107 @@ fn mute_state(lang: Lang, mute: Option<bool>) -> (&'static str, &'static str) {
     }
 }
 
+// Qualify non-active states in the one-line table, where "Paused" alone
+// could otherwise be mistaken for a playback transport state.
+fn connection_summary(lang: Lang, view: Option<&Connections>) -> String {
+    let text = lang.connections(view);
+    if view.is_some_and(|v| {
+        v.coverage != Coverage::Lost
+            && v.destinations
+                .iter()
+                .flat_map(|d| &d.links)
+                .any(|l| l.state != LinkState::Active)
+    }) {
+        format!("{} · {text}", lang.tr("Links", "Liaisons"))
+    } else {
+        text
+    }
+}
+
+struct LinkRows {
+    root: gtk::Box,
+    coverage: Label,
+    rows: std::cell::RefCell<Vec<(Label, Label)>>,
+}
+
+impl LinkRows {
+    fn new(lang: Lang) -> Self {
+        let (root, _) = section(
+            lang.tr("Direct links", "Liaisons directes"),
+            "network-wired-symbolic",
+        );
+        let coverage = wrapping();
+        coverage.set_selectable(true);
+        coverage.add_css_class("vs-muted");
+        root.append(&coverage);
+        Self {
+            root,
+            coverage,
+            rows: Default::default(),
+        }
+    }
+
+    fn update(&self, lang: Lang, number: u64, view: Option<&Connections>) {
+        let known = view.filter(|v| v.coverage != Coverage::Lost && !v.destinations.is_empty());
+        let coverage = match known {
+            None => lang.connections(view),
+            Some(v) if v.coverage != Coverage::Ready => {
+                lang.tr("Incomplete view", "Vue incomplète").into()
+            }
+            Some(_) => String::new(),
+        };
+        show(&self.coverage, &coverage);
+        let destinations = known.map_or(&[][..], |v| v.destinations.as_slice());
+        let mut rows = self.rows.borrow_mut();
+        while rows.len() > destinations.len() {
+            let (title, links) = rows.pop().unwrap();
+            self.root.remove(&title);
+            self.root.remove(&links);
+        }
+        for (index, dest) in destinations.iter().enumerate() {
+            if index == rows.len() {
+                let title = wrapping();
+                title.set_selectable(true);
+                title.add_css_class("vs-accent");
+                title.add_css_class("heading");
+                self.root.append(&title);
+                let links = wrapping();
+                links.set_selectable(true);
+                self.root.append(&links);
+                rows.push((title, links));
+            }
+            let (route, links) = &rows[index];
+            let title = lang.destination(dest);
+            let text = if destinations.len() > 1 {
+                format!("{}. #{number} → {title}", index + 1)
+            } else {
+                format!("#{number} → {title}")
+            };
+            show(route, &text);
+            let mut lines = Vec::new();
+            let channel = |name: &Option<String>| {
+                name.as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("?")
+                    .replace(char::is_control, " ")
+            };
+            for link in &dest.links {
+                lines.push(format!(
+                    "{} → {}   ·   {} · {}",
+                    channel(&link.output.channel),
+                    channel(&link.input.channel),
+                    lang.tr("Link", "Liaison"),
+                    lang.link_state(link.state)
+                ));
+            }
+            show(links, &lines.join("\n"));
+        }
+        self.root
+            .set_tooltip_text(Some(&lang.connection_details(number, view)));
+    }
+}
+
 struct Reading {
     tile: gtk::Box,
     normal: gtk::Box,
@@ -830,7 +1229,10 @@ struct Reading {
     state: Label,
     positions: Label,
     destination: Label,
-    links: Label,
+    mirror_header: gtk::Box,
+    panels: gtk::Box,
+    footer: gtk::Box,
+    links: LinkRows,
     value: Label,
     ceiling: Label,
     ceiling_value: Cell<Option<f64>>,
@@ -864,7 +1266,7 @@ impl Reading {
         let individual = gtk::Box::new(Vertical, 2);
         tile.append(&individual);
         let levels = gtk::Box::new(Horizontal, 4);
-        levels.set_height_request(28);
+        levels.set_height_request(39);
         normal.append(&levels);
         let number = format!("#{}", id.0);
         let name = Label::new(Some(&number));
@@ -879,73 +1281,81 @@ impl Reading {
             .hexpand(true)
             .content_width(28)
             .build();
-        gauge.add_css_class("accent");
+        gauge.add_css_class("vs-accent");
+        gauge.add_css_class("vs-meter");
         let gain = Rc::new(Cell::new(None));
         let current = gain.clone();
         let value = Label::builder().width_chars(5).selectable(true).build();
         value.set_widget_name("stream-gain");
-        value.add_css_class("caption-heading");
+        value.set_valign(Align::Center);
+        value.add_css_class("vs-mark");
         columns.gain.add_widget(&value);
         let extra = value.clone();
         gauge.set_draw_func(move |area, cr, w, h| {
+            let style = libadwaita::StyleManager::for_display(&area.display());
             draw_gain(
                 cr,
                 w,
                 h,
                 current.get(),
-                area.color(),
-                extra.color(),
-                name.color(),
+                [area.color(), extra.color(), name.color()],
+                !style.is_dark() && !style.is_high_contrast(),
             )
         });
         levels.append(&gauge);
         levels.append(&value);
         let ceiling = Label::builder().width_chars(5).selectable(true).build();
         ceiling.set_widget_name("stream-ceiling");
-        ceiling.add_css_class("caption");
+        ceiling.set_valign(Align::Center);
+        ceiling.add_css_class("vs-mark");
         columns.ceiling.add_widget(&ceiling);
         levels.append(&ceiling);
         let mute = Image::new();
         mute.set_widget_name("stream-mute");
+        mute.set_margin_start(8);
         columns.mute.add_widget(&mute);
         levels.append(&mute);
-        let destination = Label::builder()
-            .xalign(0.)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(25)
-            .build();
-        destination.add_css_class("caption");
+        let destination = wrapping();
         destination.set_widget_name("stream-destination");
         let bottom = gtk::Box::new(Horizontal, 6);
-        bottom.append(&destination);
+        normal.append(&destination);
         bottom.append(&matrix.count);
         let state = wrapping();
         state.set_widget_name("stream-state");
         state.set_wrap_mode(gtk::pango::WrapMode::Word);
-        state.add_css_class("caption-heading");
-        state.set_max_width_chars(16);
+        state.add_css_class("vs-mark");
+        // The column must not grow selectively on rows with a longer state.
+        state.set_max_width_chars(1);
         bottom.append(&state);
-        let mirror = gtk::Box::new(Vertical, 4);
-        let details = disclosure(lang.tr("Details", "Détails"), &mirror);
+        let mirror = gtk::Box::new(Vertical, 8);
+        mirror.add_css_class("vs-wash");
+        mirror.add_css_class("vs-drawer");
+        let details = disclosure(lang.tr("Details", "Détails"), &mirror, None);
         details.set_widget_name("stream-details");
         details.add_css_class("flat");
+        details.add_css_class("vs-accent");
         let tip = format!("{} · {title}", lang.tr("Details", "Détails"));
         details.update_property(&[Property::Label(&tip)]);
         bottom.append(&details);
         tile.insert_child_after(&bottom, Some(&matrix.root));
         individual.append(&mirror);
         mirror.set_margin_bottom(10);
-        if let Some(app) = app {
-            mirror.append(&journal(lang, app, id, navigate, false));
-        }
+        let mirror_header = gtk::Box::new(Vertical, 6);
+        mirror.append(&mirror_header);
         let exact = wrapping();
         exact.set_selectable(true);
-        exact.add_css_class("caption");
-        mirror.append(&exact);
-        let caption = wrapping();
-        caption.add_css_class("caption-heading");
-        mirror.append(&caption);
+        exact.set_hexpand(true);
+        exact.add_css_class("heading");
+        mirror_header.append(&exact);
+        if let Some(app) = app {
+            let log = journal(lang, app, id, navigate, false);
+            log.add_css_class("vs-accent");
+            mirror_header.append(&log);
+        }
+        let panels = gtk::Box::new(Vertical, 8);
+        mirror.append(&panels);
+        let (channels, caption) = section("", "audio-volume-high-symbolic");
+        panels.append(&channels);
         let pair = gtk::Box::new(Horizontal, 9);
         let first = Channel::new(true);
         let second = Channel::new(false);
@@ -954,24 +1364,27 @@ impl Reading {
         pair.append(&first.root);
         pair.append(&Label::new(Some(&number)));
         pair.append(&second.root);
-        mirror.append(&pair);
+        channels.append(&pair);
         let other = wrapping();
-        other.set_max_width_chars(26);
         other.set_selectable(true);
-        other.add_css_class("caption");
-        mirror.append(&other);
+        other.add_css_class("vs-muted");
+        channels.append(&other);
         let positions = wrapping();
-        positions.add_css_class("caption");
         positions.set_selectable(true);
-        positions.set_max_width_chars(26);
-        mirror.append(&positions);
-        let links = wrapping();
-        links.set_max_width_chars(26);
-        links.add_css_class("caption");
-        links.set_selectable(true);
-        links.set_margin_top(4);
-        mirror.append(&links);
-        mirror.append(&lookup(lang, app, Some(id), navigate));
+        channels.append(&positions);
+        let links = LinkRows::new(lang);
+        panels.append(&links.root);
+        let footer = gtk::Box::new(Vertical, 8);
+        let note = wrapping();
+        note.add_css_class("vs-muted");
+        note.set_hexpand(true);
+        note.set_text(lang.tr(
+            "Link states and settings do not tell us what is audible.",
+            "L’état des liaisons et les réglages ne permettent pas de savoir ce qu’on entend.",
+        ));
+        footer.append(&note);
+        footer.append(&lookup(lang, app, Some(id), navigate));
+        mirror.append(&footer);
         Self {
             tile,
             normal,
@@ -986,6 +1399,9 @@ impl Reading {
             state,
             positions,
             destination,
+            mirror_header,
+            panels,
+            footer,
             links,
             value,
             ceiling,
@@ -1005,18 +1421,40 @@ impl Reading {
             return;
         }
         self.normal.set_visible(!comparing);
+        self.tile.set_spacing(if wide && comparing { 0 } else { 2 });
+        for line in [&self.mirror_header, &self.panels, &self.footer] {
+            line.set_orientation(if wide { Horizontal } else { Vertical });
+        }
+        self.panels.set_homogeneous(wide);
+        // On a narrow display the two channel captions can consume the
+        // entire line. Stack each caption above its half of the meter.
+        for channel in [&self.first, &self.second] {
+            channel
+                .root
+                .set_orientation(if wide { Horizontal } else { Vertical });
+        }
+        self.second
+            .root
+            .reorder_child_after(&self.second.text, wide.then_some(&self.second.bar));
         self.matrix.root.set_visible(comparing);
         self.bottom.set_visible(!wide);
         self.destination.set_visible(!comparing);
         self.state.set_visible(!comparing);
+        self.mute.set_visible(!comparing);
         let parent = if wide { &self.levels } else { &self.bottom };
+        comparison::move_to(&self.mute, parent);
+        self.mute.set_margin_start(if wide { 8 } else { 0 });
         comparison::move_to(&self.state, parent);
-        comparison::move_to(&self.destination, parent);
-        self.state.set_width_request(if wide { 132 } else { -1 });
-        self.state.set_hexpand(false);
+        comparison::move_to(
+            &self.destination,
+            if wide { &self.levels } else { &self.normal },
+        );
+        self.state
+            .set_width_request(if wide { STATE_WIDTH } else { -1 });
+        self.state.set_hexpand(!wide);
         self.destination
-            .set_width_request(if wide { 189 } else { -1 });
-        self.destination.set_hexpand(!wide);
+            .set_width_request(if wide { DESTINATION_WIDTH } else { -1 });
+        self.destination.set_hexpand(false);
         self.destination
             .set_max_width_chars(if wide { 1 } else { 25 });
         self.details
@@ -1043,7 +1481,7 @@ impl Reading {
 
     fn update(&self, lang: Lang, p: &Playback, data: &Snapshot) {
         let connections = data.connections.get(&p.id);
-        let summary = lang.connections(connections);
+        let summary = connection_summary(lang, connections);
         if self.destination.text() != summary {
             show(&self.destination, &summary);
             self.destination.set_visible(self.normal.get_visible());
@@ -1052,16 +1490,19 @@ impl Reading {
             self.destination
                 .update_property(&[Property::Label(&description)]);
         }
-        show(&self.links, &lang.connection_details(p.id.0, connections));
+        self.links.update(lang, p.id.0, connections);
         if self.gain.replace(p.gain) != p.gain || self.value.text().is_empty() {
             let text = factor_text(lang, p.gain);
             show(&self.value, &text);
-            self.value.remove_css_class("warning");
-            self.value.remove_css_class("accent");
+            self.value.remove_css_class("vs-amber");
+            self.value.remove_css_class("vs-accent");
+            self.value.remove_css_class("vs-muted");
             if p.gain.is_some_and(|v| v > 1.) {
-                self.value.add_css_class("warning");
+                self.value.add_css_class("vs-amber");
             } else if p.gain.is_some() {
-                self.value.add_css_class("accent");
+                self.value.add_css_class("vs-accent");
+            } else {
+                self.value.add_css_class("vs-muted");
             }
             let exact = lang.exact_factor(p.gain);
             let tooltip = if p.gain.is_some_and(|v| v > MAX_GAIN) {
@@ -1088,6 +1529,11 @@ impl Reading {
                 lang.exact_factor(p.ceiling)
             );
             show(&self.ceiling, &factor_text(lang, p.ceiling));
+            if p.ceiling == Some(0.) {
+                self.ceiling.add_css_class("vs-amber");
+            } else {
+                self.ceiling.remove_css_class("vs-amber");
+            }
             self.ceiling.set_tooltip_text(Some(&description));
             self.ceiling
                 .update_property(&[Property::Label(&description)]);
@@ -1100,11 +1546,11 @@ impl Reading {
             self.mute.set_tooltip_text(Some(title));
             self.mute.update_property(&[Property::Label(title)]);
             if p.mute == Some(true) {
-                self.state.add_css_class("warning");
-                self.mute.add_css_class("warning")
+                self.state.add_css_class("vs-amber");
+                self.mute.add_css_class("vs-amber")
             } else {
-                self.state.remove_css_class("warning");
-                self.mute.remove_css_class("warning")
+                self.state.remove_css_class("vs-amber");
+                self.mute.remove_css_class("vs-amber")
             }
         }
 
@@ -1131,6 +1577,11 @@ impl Reading {
         );
         if let Some([a, b]) = p.channels.as_deref() {
             self.pair.set_visible(true);
+            if pair.is_some() {
+                self.first.bar.add_css_class("vs-left");
+            } else {
+                self.first.bar.remove_css_class("vs-left");
+            }
             let ([left, right], rev) = pair.unwrap_or(([*a, *b], false));
             self.first.update(lang, if rev { 2 } else { 1 }, left);
             self.second.update(lang, if rev { 1 } else { 2 }, right);
@@ -1146,53 +1597,94 @@ fn draw_gain(
     w: i32,
     h: i32,
     gain: Option<f64>,
-    accent: gtk::gdk::RGBA,
-    extra: gtk::gdk::RGBA,
-    ink: gtk::gdk::RGBA,
+    [accent, extra, ink]: [gtk::gdk::RGBA; 3],
+    segmented: bool,
 ) {
     let width = f64::from(w);
     let y = f64::from(h / 2);
     let unity = (width / MAX_GAIN).round();
-    let mut faint = ink;
-    faint.set_alpha(0.16);
-    cr.set_source_color(&faint);
-    cr.set_line_width(6.);
-    cr.set_line_cap(gtk::cairo::LineCap::Round);
-    if gain.is_none() {
-        cr.set_dash(&[1., 9.], 0.);
-    }
-    cr.move_to(3., y);
-    cr.line_to(width - 3., y);
-    let _ = cr.stroke();
-    if let Some(v) = gain {
-        let end = width * (v / MAX_GAIN).min(1.);
-        if end > 0. {
-            let radius = (end / 2.).min(3.);
+    let height = if segmented { 8. } else { 7. };
+    let top = y - height / 2.;
+    let bar = |end: f64| {
+        if segmented {
+            cr.rectangle(0., top, end, height);
+            let _ = cr.fill();
+        } else {
+            let radius = end.min(height) / 2.;
             cr.set_line_width(2. * radius);
-            cr.set_source_color(&accent);
+            cr.set_line_cap(gtk::cairo::LineCap::Round);
             cr.move_to(radius, y);
             cr.line_to(end - radius, y);
             let _ = cr.stroke();
+        }
+    };
+    let mut faint = ink;
+    if segmented {
+        // Thirty divisions at normal width. Keep the thirds exact when
+        // the available space calls for fewer, wider segments. Clip a
+        // continuous fill so a reading is never rounded to a whole step.
+        let count = (w / 9).clamp(1, 10) * 3;
+        let edge = |i| (f64::from(i) * width / f64::from(count)).round();
+        let _ = cr.save();
+        for i in 0..count {
+            let start = edge(i);
+            cr.rectangle(start, top, edge(i + 1) - start - 1., height);
+        }
+        cr.clip();
+        cr.set_source_rgb(199. / 255., 204. / 255., 202. / 255.);
+    } else {
+        faint.set_alpha(0.16);
+        cr.set_source_color(&faint);
+    }
+    bar(width);
+    if let Some(v) = gain {
+        let end = width * (v / MAX_GAIN).min(1.);
+        if end > 0. {
+            cr.set_source_color(&accent);
+            bar(end);
             if end > unity {
                 let _ = cr.save();
-                cr.rectangle(unity, y - 3., end - unity, 6.);
+                cr.rectangle(unity, top, end - unity, height);
                 cr.clip();
                 cr.set_source_color(&extra);
-                cr.move_to(radius, y);
-                cr.line_to(end - radius, y);
-                let _ = cr.stroke();
+                bar(end);
                 let _ = cr.restore();
             }
         }
+    }
+    if segmented {
+        let _ = cr.restore();
+    }
+    if let Some(v) = gain {
+        if v == 0. {
+            cr.set_source_color(&accent);
+            cr.rectangle(0., y - 4.5, 3., 9.);
+            let _ = cr.fill();
+        }
         if v > MAX_GAIN {
+            cr.set_source_color(&extra);
             cr.move_to(width - 5., y - 7.);
             cr.line_to(width, y);
             cr.line_to(width - 5., y + 7.);
             let _ = cr.fill();
         }
+    } else {
+        let _ = cr.save();
+        cr.rectangle(0., y - 3., width, 6.);
+        cr.clip();
+        faint.set_alpha(0.45);
+        cr.set_source_color(&faint);
+        cr.set_line_width(1.5);
+        for x in (0..w).step_by(8) {
+            cr.move_to(f64::from(x) - 3., y + 3.);
+            cr.line_to(f64::from(x) + 3., y - 3.);
+        }
+        let _ = cr.stroke();
+        let _ = cr.restore();
     }
     cr.set_source_color(&ink);
-    cr.rectangle(unity - 1., y - 7., 2., 14.);
+    let half = if segmented { 10. } else { 7. };
+    cr.rectangle(unity - 1., y - half, 2., 2. * half);
     let _ = cr.fill();
 }
 
@@ -1206,13 +1698,17 @@ struct Channel {
 impl Channel {
     fn new(reverse: bool) -> Self {
         let root = gtk::Box::new(Horizontal, 6);
-        let text = Label::builder().width_chars(9).selectable(true).build();
+        let text = wrapping();
+        text.set_xalign(0.5);
+        text.set_selectable(true);
         text.add_css_class("caption-heading");
         let bar = DrawingArea::builder()
             .hexpand(true)
+            .content_width(50)
             .content_height(18)
             .build();
-        bar.add_css_class("accent");
+        bar.add_css_class("vs-accent");
+        bar.add_css_class("vs-meter");
         let level = Rc::new(Cell::new(0_f64));
         let current = level.clone();
         bar.set_draw_func(move |widget, cr, w, h| {
@@ -1341,6 +1837,13 @@ mod tests {
             "Différences · #1 · Gain · Canaux"
         );
         assert!(differences(En, &open[..1], &data).is_empty());
+        assert!(highlights(Fr, &open).contains("#3 gain nul sans sourdine"));
+        open[0].mute = None;
+        open[0].ceiling = Some(0.);
+        assert_eq!(highlights(En, &open[..1]), "#3 gain 0×, ceiling 0×");
+        open[0].mute = Some(true);
+        open[0].gain = None;
+        assert_eq!(highlights(Fr, &open[..1]), "#3 en sourdine, plafond 0×");
     }
 
     #[test]
@@ -1471,7 +1974,7 @@ mod tests {
         c.record_live(1, &p);
         let origin = |c: &Catalog| {
             let data = Snapshot::from(c);
-            last_readings(En, &data.apps[0], &data)
+            last_readings(En, &data.apps[0].members[0], &data)
         };
         assert!(origin(&c).contains("activity unknown"));
         p.identity = None;
@@ -1505,26 +2008,46 @@ mod tests {
         c.record_live(2, &ceiling);
         c.replace_playbacks(Some(vec![gain])).unwrap();
         let data = Snapshot::from(&c);
-        let text = last_readings(Fr, &data.apps[0], &data);
+        let text = last_readings(Fr, &data.apps[0].members[0], &data);
         assert!(text.contains("Dernier gain · 0,25× · lecture ouverte #7"));
         assert!(text.contains("Dernier plafond · 0,5× · lecture fermée #8"));
         assert_eq!(factor_text(Fr, Some(10.)), "10×");
         assert_eq!(Fr.exact_factor(Some(0.50001)), "0,50001×");
         assert_eq!(En.exact_factor(None), "unknown");
+        assert_eq!(
+            saved_reading(Fr, Some(0.99999), Some(false)),
+            "Gain mémorisé 0,99999× · Sourdine désactivée"
+        );
+        assert_eq!(
+            saved_reading(En, Some(1.00001), None),
+            "Saved gain 1.00001× · Mute unknown"
+        );
+        assert_eq!(
+            saved_reading(En, None, Some(true)),
+            "Saved gain unknown · Muted"
+        );
     }
 
     #[test]
     fn gain_meter_distinguishes_unity_overflow_zero_and_missing() {
         // Exercise the real Cairo renderer without initializing GTK or a display.
-        let pixel = |gain, x: usize| {
+        let sample = |gain, x: usize, segmented| {
             let mut image = ImageSurface::create(Format::ARgb32, 150, 20).unwrap();
             let cr = Context::new(&image).unwrap();
-            draw_gain(&cr, 150, 20, gain, RGBA::RED, RGBA::GREEN, RGBA::BLUE);
+            draw_gain(
+                &cr,
+                150,
+                20,
+                gain,
+                [RGBA::RED, RGBA::GREEN, RGBA::BLUE],
+                segmented,
+            );
             drop(cr);
             let offset = image.stride() as usize * 10 + 4 * x;
             let data = image.data().unwrap();
             u32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap())
         };
+        let pixel = |gain, x| sample(gain, x, false);
         assert_eq!(pixel(Some(0.5), 40), 0xffff0000);
         assert_ne!(pixel(Some(0.5), 60), 0xffff0000);
         assert_eq!(pixel(None, 100), 0xff0000ff);
@@ -1532,6 +2055,20 @@ mod tests {
         assert_eq!(pixel(Some(1.25), 120), 0xff00ff00);
         assert_eq!(pixel(Some(2.), 140), 0xff00ff00);
         assert_ne!(pixel(None, 8), pixel(Some(0.), 8));
+        assert_eq!(pixel(Some(0.), 1), 0xffff0000);
+        assert_ne!(pixel(None, 1), 0xffff0000);
+        let segment = |gain, x| sample(gain, x, true);
+        assert_eq!(segment(Some(0.5), 43), 0xffff0000);
+        assert_eq!(segment(Some(0.5), 44), 0);
+        assert_eq!(segment(Some(0.5), 50), 0xffc7ccca);
+        assert_eq!(segment(Some(0.52), 51), 0xffff0000);
+        assert_eq!(segment(Some(0.52), 52), 0xffc7ccca);
+        assert_eq!(segment(Some(1.25), 100), 0xff0000ff);
+        assert_eq!(segment(Some(1.25), 120), 0xff00ff00);
+        assert_eq!(segment(Some(2.), 148), 0xff00ff00);
+        assert_eq!(segment(Some(0.), 1), 0xffff0000);
+        assert_ne!(segment(None, 1), 0xffff0000);
+        assert_ne!(segment(None, 8), segment(Some(0.), 8));
         assert_eq!(factor_text(Fr, Some(0.)), "0×");
         assert_eq!(factor_text(Fr, None), "inconnu");
         assert_eq!(factor_text(En, Some(1.00001)), ">1×");

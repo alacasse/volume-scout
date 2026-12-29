@@ -87,25 +87,27 @@ def check_summary(label, view, nodes):
             len({e.node for e in view[1]}), f"wrong destination count: {label}")
 
 
-def check_opening(row, pid, received):
+def check_opening(row, pid):
     clock, opening, title, caption, inspector, details = row
     require(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d", clock)
             and opening == f"Playback #{pid}" and title == "Game"
-            and inspector.startswith(f"Game  ·  {opening}|")
-            and f"  {clock}" in details
-            and f"Playback #{pid}  ·  Reception {received} " in details, f"wrong history key: {row}")
+            and inspector.startswith(f"Game  ·  {opening}|"), f"wrong history key: {row}")
     return caption, inspector, details
 
 
 def check_row(row, change, nodes):
     """Compare the actual GTK inspector with the matching reception and opening."""
     received, pid, before, after = change
-    caption, inspector, details = check_opening(row, pid, received)
+    caption, inspector, details = check_opening(row, pid)
+    require(f"  {row[0]}" in details and f"Playback #{pid}  ·  Reception {received} " in details,
+            f"wrong link reception: {row}")
     # The inspector can also show an explanation below the selected event.
     body = inspector.partition("|")[2]
     require((body + "|").startswith(caption + "|"), f"wrong link inspector: {row}")
+    visible = body.removeprefix(caption + "|").split("|")
     if after[0] == "Partial":
         require("interrupted" in caption and "complete set of links is unknown" in details
+                and visible[0] == "The complete set of links is unknown."
                 and "Before ·" not in details, "false change at interruption")
         return
     if before[0] == "Partial":
@@ -117,7 +119,12 @@ def check_row(row, change, nodes):
         views = [("Before", before), ("After", after)]
     lines = details.split("|")
     pairs, wanted = [], []
-    for side, view in views:
+    for index, (side, view) in enumerate(views):
+        heading = "Observed at resumption" if side == "Observed" else side
+        offset = 2 * index
+        require(len(visible) > offset + 1 and visible[offset] == heading,
+                f"wrong visible link heading: {row}")
+        check_summary(visible[offset + 1], view, nodes)
         summary = next(s for s in lines if s.startswith(side + " · "))
         check_summary(summary, view, nodes)
         for edge in view[1]:
@@ -155,6 +162,8 @@ def check_history(rows, changes, nodes):
 def check_rejections(rows, changes, nodes):
     # Mutate the captured synthetic inspector text, keeping valid rows as a control.
     bad = [rows[:-1], [rows[1], rows[0], *rows[2:]]]
+    # A correct technical transcript must not conceal an incorrect summary.
+    bad.append([row[:4] + [row[4].replace("headphones", "speakers"), row[5]] for row in rows])
     for old, new in [("Playback #", "Playback #0"), ("Reception ", "Reception 0"),
                      ("Active", "Paused"), ("FL [", "FR ["), ("headphones", "speakers"),
                      ("After resumption", "Unknown"), ("No visible links", "Partial view")]:
@@ -356,11 +365,18 @@ class Client:
                     check_summary(label, self.views[name], self.nodes)
             elif event == "row":
                 self.rows.append(fields)
+            elif event == "inspected":
+                # Each opening and title is also checked against the worker
+                # and the synthetic application in check_opening().
+                identities = {(row[1], row[2]) for row in self.rows}
+                expected_mode = "common" if len(identities) == 1 else "rows"
+                require(fields == [expected_mode], f"wrong journal identity layout: {fields}")
+                print(f"Journal identity: {expected_mode}, {len(self.rows)} rows.", flush=True)
             elif event == "empty":
                 require(fields == ["Positions  0", "Settings tracking  0", "Links  0"],
                         f"wrong disabled filters: {fields}")
             else:
-                require(event in ("opened", "filtered", "inspected", "home", "end", "resized", "switched"),
+                require(event in ("opened", "filtered", "home", "end", "resized", "switched"),
                         f"unexpected {event}")
             if condition(event):
                 return
@@ -443,13 +459,72 @@ def default(name):
     require(len(records) == 1 and records[0]["value"] == value, "default did not change")
 
 
-def check_control_row(row, pid, field, previous, current, before, after):
-    caption, inspector, details = check_opening(row, pid, current)
-    require(f"Before {previous} · After {current} · Epoch 2" in details
-            and f"|Before {previous}|Reception|After {current}|" in inspector,
-            f"wrong reading references: {row}")
+SUPPLEMENT = ["Position codes in received order", "3 · 4", "Floor", "0×",
+              "Volume lock", "Off", "Software mute", "Off", "Software channels", "1× · 1×"]
+
+
+def check_supplement(graph):
+    # These fields are constant in this scenario. Check them before the first
+    # stimulus and after every write, independently of the panel and worker.
+    player = graph.nodes["A"]
+    dump = json.loads(subprocess.check_output(["pw-dump"], timeout=3))
+    node, = [obj["info"] for obj in dump if obj["id"] == player.global_id]
+    require(node["props"]["object.serial"] == player.serial, "wrong supplemental reading source")
+    props, = node["params"]["Props"]
+    params = props["params"]
+    require(props["channelMap"] == ["FL", "FR"] and props["softMute"] is False
+            and props["softVolumes"] == [1, 1]
+            and params[params.index("channelmix.min-volume") + 1] == 0
+            and params[params.index("channelmix.lock-volumes") + 1] is False,
+            f"unexpected supplemental settings: {props}")
+
+
+def check_readings(details, previous, current, epoch, dates, extra):
+    """Match the entire mapped disclosure, including labels without a widget name."""
+    require(current > previous, "invalid worker reading order")
+    hint = "This window numbers observations for all playbacks in the order they arrive."
+    if current != previous + 1:
+        hint = "Why the gap? " + hint
+    require(any(details == "|".join([
+        f"No.\u00a0{previous}", "Previous reading for this playback",
+        f"No.\u00a0{current}", "Event reading", hint, "Event date", day,
+        "Audio connection", f"No.\u00a0{epoch}", "Origin of change", "Unknown", *extra,
+    ]) for day in dates), f"wrong reception details: {details}")
+
+
+def check_empty_supplement():
+    # Chromium in the demo: all available settings already appear in the table.
+    dates = ["December 29, 2026"]
+    valid = ("No.\u00a0216|Previous reading for this playback|No.\u00a0281|Event reading|"
+             "Why the gap? This window numbers observations for all playbacks in the order "
+             "they arrive.|Event date|December 29, 2026|Audio connection|No.\u00a01|"
+             "Origin of change|Unknown")
+    check_readings(valid, 216, 281, 1, dates, [])
+    for duplicate in ["Playback #4", "Before", "After", "Unmuted", "Gain|0.5×",
+                      "Ceiling|10×|0.5×", "Mute|Off", "Channels|1× · 1×", "Positions|Unknown"]:
+        try:
+            check_readings(valid + "|" + duplicate, 216, 281, 1, dates, [])
+        except ValueError:
+            continue
+        raise RuntimeError(f"accepted duplicate reception detail: {duplicate}")
+
+
+def event_date():
+    now = time.localtime()
+    return time.strftime("%B", now) + f" {now.tm_mday}, {now.tm_year}"
+
+
+def check_control_row(row, pid, field, previous, current, before, after, dates):
+    caption, inspector, details = check_opening(row, pid)
+    check_readings(details, previous, current, 2, dates, SUPPLEMENT)
+    _, header, table = inspector.partition("|Setting|Before|After|")
+    require(header and inspector.split("|").count("Setting") == 1,
+            f"wrong comparison header: {row}")
+    expected = []
     a, b = before.levels["A"], after.levels["A"]
     if field == "channels":
+        require(inspector.split("|").count("Channels") == 1 and table.startswith("Channels|Left|"),
+                f"wrong channels header: {row}")
         pairs = list(zip(("Left", "Right"), a[2], b[2], strict=True))
     elif field == "mute":
         pairs = [("Mute", "On" if a[1] else "Off", "On" if b[1] else "Off")]
@@ -458,28 +533,46 @@ def check_control_row(row, pid, field, previous, current, before, after):
     else:
         pairs = [("Gain", a[0], b[0])]
     for label, old, new in pairs:
-        trend = ""
-        if field == "channels":
-            trend = "↗ Up|" if new > old else "↘ Down|" if new < old else "Same|"
         if field == "mute":
             summary = "Mute turned " + new.lower()
+            comparison = f"{label}|{old}|{new}"
         else:
-            old, new = f"{old:g}×", f"{new:g}×"
-            summary = f"{label} {old} → {new}"
-        require(summary in caption and f"|{old}|{label}|{new}|{trend}" in f"{inspector}|",
-                f"wrong visible {label} comparison: {row}")
-    for side, received, graph in [("Before", previous, before), ("After", current, after)]:
-        gain, mute, channels = graph.levels["A"]
-        state = "Muted" if mute else "Unmuted"
-        levels = " · ".join(f"{v:g}×" for v in channels)
-        require(f"{side} · Reception {received}|Gain {gain:g}× · Ceiling {graph.ceilings['A']:g}×"
-                f" · {state}|Channels  {levels}|Positions  3 · 4" in details, f"wrong {side}: {row}")
+            summary = f"{label} {old:g}× → {new:g}×"
+            if field == "channels":
+                trend = "↗ Up" if new > old else "↘ Down" if new < old else "Same"
+                comparison = f"{label}|{trend}|{old:g}×"
+                if old == new:
+                    summary = f"{label} {old:g}×"
+                    require(f"|{comparison}|{old:g}×|" not in f"|{table}|",
+                            f"repeated unchanged level: {row}")
+                else:
+                    comparison += f"|{new:g}×"
+            else:
+                comparison = f"{label}|{old:g}×|{new:g}×"
+        require(summary in caption, f"wrong {label} summary: {row}")
+        expected.append(comparison)
+    if field == "channels":
+        expected.insert(0, "Channels")
+    expected.append("Unchanged settings")
+    for key, label, value in [
+        ("gain", "Gain", f"{b[0]:g}×"),
+        ("ceiling", "Ceiling", f"{after.ceilings['A']:g}×"),
+        ("mute", "Mute", "On" if b[1] else "Off"),
+        ("channels", "Channels", " · ".join(f"{v:g}×" for v in b[2])),
+        ("positions", "Positions", "Left · Right"),
+    ]:
+        if key != field:
+            expected.extend([label, value])
+    expected.append("These settings do not measure what you hear.")
+    require(table == "|".join(expected), f"wrong visible settings: {row}")
 
 
 def control_cases(client, app):
     """Compare one real widget update and one inspector row per stimulus."""
     pid, = [k for k, name in client.names.items() if name == "A"]
+    check_empty_supplement()
     initial = client.graph
+    check_supplement(initial)
     client.check_controls(check_sort=True)
     rows = {}
     for field, low, original in [("gain", 0.125, 0.5), ("ceiling", 0.5, 10.0),
@@ -489,9 +582,12 @@ def control_cases(client, app):
             client.command("hold", "held")
             before = client.graph
             previous = client.props["A"]
+            start = event_date()
             client.graph = links.control(app, before, field, value)
             client.wait(lambda e: e == "published" and client.published >= client.props["A"] > previous)
-            rows[field].append((previous, client.props["A"], before, client.graph))
+            rows[field].append((previous, client.props["A"], before, client.graph,
+                                {start, event_date()}))
+            check_supplement(client.graph)
             client.command("release", "released")
             client.barrier(client.graph)
             client.check_controls()

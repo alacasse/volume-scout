@@ -32,8 +32,16 @@ const NAMES: [&str; FIELDS] = [
     "positions",
     "destination",
 ];
-const WIDTHS: [i32; FIELDS] = [53, 65, 79, 56, 56, 78, 98, 134];
-const ID_WIDTH: i32 = 112;
+const ID_WIDTH: i32 = 100;
+
+// Reserve enough room for the translated mute and position labels. The
+// destination takes the remaining width, and longer values wrap in place.
+fn widths(lang: Lang) -> &'static [i32; FIELDS] {
+    match lang {
+        Lang::Fr => &[43, 56, 84, 51, 47, 62, 112, 134],
+        Lang::En => &[48, 59, 54, 46, 47, 62, 90, 134],
+    }
+}
 
 pub(super) fn move_to(widget: &impl IsA<gtk::Widget>, parent: &gtk::Box) {
     if let Some(old) = widget.parent() {
@@ -51,6 +59,7 @@ pub(super) struct Comparison {
     sort_line: gtk::Box,
     headings: gtk::Box,
     sort_labels: Vec<Label>,
+    mute_width: gtk::SizeGroup,
     note: Label,
     differences: Label,
     lang: Lang,
@@ -98,27 +107,38 @@ impl Comparison {
         differences: &Label,
     ) -> Rc<Self> {
         let modes = gtk::Box::new(Horizontal, 0);
-        modes.add_css_class("linked");
+        modes.add_css_class("vs-segments");
         modes.set_homogeneous(true);
         modes.set_margin_bottom(5);
-        let normal = ToggleButton::with_label(lang.tr("Playbacks", "Flux"));
+        let mode = |title: &str, icon: &str| {
+            let face = gtk::Box::new(Horizontal, 6);
+            face.set_halign(gtk::Align::Center);
+            face.append(&gtk::Image::from_icon_name(icon));
+            face.append(&Label::new(Some(title)));
+            let button = ToggleButton::builder().child(&face).build();
+            button.add_css_class("flat");
+            button.update_property(&[Property::Label(title)]);
+            button
+        };
+        let normal = mode(lang.tr("Playbacks", "Flux"), "view-list-symbolic");
         normal.set_widget_name("show-streams");
         normal.set_active(true);
-        let compare = ToggleButton::with_label(lang.tr("Compare", "Comparer"));
+        let compare = mode(lang.tr("Compare", "Comparer"), "view-grid-symbolic");
         compare.set_widget_name("compare-now");
         compare.set_group(Some(&normal));
         modes.append(&normal);
         modes.append(&compare);
         parent.append(&modes);
         let closed = wrapping();
-        closed.add_css_class("warning");
+        closed.add_css_class("vs-amber");
         closed.set_visible(false);
         parent.append(&closed);
         let controls = gtk::Box::new(Vertical, 5);
         controls.set_margin_bottom(6);
         let (line, reference) =
             selector(lang.tr("Reference", "Référence"), "compare-reference", &[]);
-        let options = gtk::Box::new(Vertical, 5);
+        line.prepend(&gtk::Image::from_icon_name("view-pin-symbolic"));
+        let options = gtk::Box::new(Vertical, 10);
         options.append(&line);
         controls.append(&options);
         let mut sorts = vec![lang.tr("Playback", "Flux")];
@@ -139,15 +159,21 @@ impl Comparison {
         let isolate =
             gtk::CheckButton::with_label(lang.tr("Isolate differences", "Isoler les différences"));
         isolate.set_widget_name("compare-isolate");
+        for option in [&group, &isolate] {
+            if let Some(label) = option.last_child().and_downcast::<Label>() {
+                label.set_wrap(true);
+            }
+        }
         options.append(&group);
         options.append(&isolate);
         let summary = wrapping();
-        summary.add_css_class("caption-heading");
+        summary.add_css_class("vs-accent");
+        summary.add_css_class("heading");
         summary.set_widget_name("compare-summary");
         controls.append(&summary);
         let note = wrapping();
         note.add_css_class("caption");
-        note.add_css_class("dim-label");
+        note.add_css_class("vs-muted");
         note.set_text(lang.tr(
             "One snapshot, readings may arrive at different times. Incomplete settings stay visible.",
             "Même instantané, mesures parfois décalées. Les réglages incomplets restent visibles."));
@@ -155,22 +181,29 @@ impl Comparison {
         parent.append(&controls);
         let headings = gtk::Box::new(Horizontal, 3);
         headings.set_widget_name("compare-headings");
+        headings.add_css_class("vs-wash");
+        headings.add_css_class("vs-muted");
         let mut sort_labels = vec![];
+        let mute_width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
         for (i, title) in sorts.into_iter().enumerate() {
             let button = Button::new();
             let name = if i == 0 { "id" } else { NAMES[i - 1] };
             button.set_widget_name(&format!("sort-{name}"));
+            if name == "mute" {
+                mute_width.add_widget(&button);
+            }
             button.add_css_class("flat");
             button.add_css_class("caption-heading");
-            button.set_width_request(if i == 0 { ID_WIDTH } else { WIDTHS[i - 1] });
+            button.set_width_request(if i == 0 {
+                ID_WIDTH
+            } else {
+                widths(lang)[i - 1]
+            });
             button.set_hexpand(i == FIELDS);
             button.set_tooltip_text(Some(title));
             button.update_property(&[Property::Label(title)]);
-            let label = Label::builder()
-                .xalign(0.)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .max_width_chars(1)
-                .build();
+            let label = wrapping();
+            label.set_max_width_chars(1);
             button.set_child(Some(&label));
             let (by, order) = (sort.clone(), reverse.clone());
             button.connect_clicked(move |_| {
@@ -192,7 +225,8 @@ impl Comparison {
         // The reference and sortable headings stay above the scrolling body
         // of a long comparison. The normal view uses the outer scroll only.
         let pinned = gtk::Box::new(Vertical, 0);
-        pinned.add_css_class("vs-pinned");
+        pinned.add_css_class("vs-mint");
+        pinned.add_css_class("vs-reference");
         parent.append(&pinned);
         let viewport = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -213,6 +247,7 @@ impl Comparison {
             sort_line,
             headings,
             sort_labels,
+            mute_width,
             note,
             differences: differences.clone(),
             lang,
@@ -296,7 +331,7 @@ impl Comparison {
         // Observe the Home viewport, not the row's own minimum width.
         let weak = Rc::downgrade(&view);
         let listening = Cell::new(false);
-        parent.connect_map(move |parent| {
+        header.connect_map(move |parent| {
             if listening.replace(true) {
                 return;
             }
@@ -308,27 +343,55 @@ impl Comparison {
             };
             let page = scroll.hadjustment();
             let weak = weak.clone();
+            let queued = Rc::new(Cell::new(false));
             let resize = move |page: &gtk::Adjustment| {
-                if weak
-                    .upgrade()
-                    .is_some_and(|v| v.wide.get() != (page.page_size() >= 884.))
-                {
+                if weak.upgrade().is_some() && !queued.replace(true) {
                     let weak = weak.clone();
                     let page = page.clone();
+                    let queued = queued.clone();
                     gtk::glib::idle_add_local_once(move || {
+                        queued.set(false);
                         if let Some(view) = weak.upgrade() {
-                            view.resize(page.page_size() >= 884.);
+                            view.resize(page.page_size());
                         }
                     });
                 }
             };
             resize(&page);
-            page.connect_page_size_notify(resize);
+            page.connect_page_size_notify(resize.clone());
+            // Recheck after the theme has applied a font or DPI change,
+            // even if the viewport did not move. The header owns the
+            // connection lifetime, not the display's shared settings.
+            let notify = gtk::glib::RustClosure::new_local(move |_| {
+                resize(&page);
+                None
+            });
+            parent.watch_closure(&notify);
+            for signal in ["notify::gtk-font-name", "notify::gtk-xft-dpi"] {
+                parent
+                    .settings()
+                    .connect_closure(signal, false, notify.clone());
+            }
         });
         view
     }
 
-    fn resize(&self, wide: bool) {
+    fn resize(&self, width: f64) {
+        // A pixel-only breakpoint crowds the headings and the translated
+        // mute states when the user chooses a larger system font. Measure
+        // the same tabular digits as the readings, in logical pixels.
+        let digits = self.header.create_pango_layout(Some("0123456789"));
+        let digit = f64::from(digits.pixel_size().0) / 10.;
+        let wide = width >= (100. * digit).max(884.);
+        let stacked = width < 40. * digit;
+        self.header
+            .set_orientation(if stacked { Vertical } else { Horizontal });
+        // The identifier shares its width with every row. Keep room for the
+        // entire scale and ceiling even with the longest translated title.
+        let id = self.legend.first_child().and_downcast::<Label>().unwrap();
+        let title = self.lang.tr("Playback", "Flux");
+        id.set_text(if stacked { "#" } else { title });
+        id.update_property(&[Property::Label(title)]);
         if self.wide.replace(wide) == wide {
             return;
         }
@@ -339,7 +402,7 @@ impl Comparison {
         } else {
             move_to(&self.modes, &self.parent);
             self.parent
-                .reorder_child_after(&self.modes, Some(&self.differences));
+                .reorder_child_after(&self.modes, self.differences.parent().as_ref());
         }
         self.modes.set_margin_bottom(if wide { 0 } else { 5 });
         self.modes.set_valign(gtk::Align::Center);
@@ -418,6 +481,7 @@ impl Comparison {
         for p in open {
             let row = rows.entry(p.id).or_insert_with(|| {
                 let row = Reading::new(lang, p.id, columns, app, navigate);
+                self.mute_width.add_widget(&row.matrix.cells[2]);
                 let weak = Rc::downgrade(self);
                 let id = p.id;
                 row.matrix.pin.connect_clicked(move |_| {
@@ -467,7 +531,9 @@ impl Comparison {
         self.differences
             .set_visible(!comparing && !self.differences.text().is_empty());
         let mut slot = self.legend.last_child();
-        for _ in 0..3 {
+        // Below the wide breakpoint the mute icon and its description
+        // share a separate line with Details, leaving the gauge full width.
+        for _ in 0..4 {
             let child = slot.unwrap();
             child.set_visible(wide);
             slot = child.prev_sibling();
@@ -488,9 +554,9 @@ impl Comparison {
                 };
                 label.set_text(&format!("{title}{arrow}"));
                 if active {
-                    label.add_css_class("accent");
+                    label.add_css_class("vs-accent");
                 } else {
-                    label.remove_css_class("accent");
+                    label.remove_css_class("vs-accent");
                 }
             }
         }
@@ -628,6 +694,7 @@ impl Comparison {
 pub(super) struct Row {
     pub root: gtk::Box,
     pub line: gtk::Box,
+    widths: &'static [i32; FIELDS],
     wide: Cell<bool>,
     bands: gtk::FlowBox,
     cells: [gtk::Box; FIELDS],
@@ -673,6 +740,7 @@ impl Row {
         status.set_hexpand(true);
         identity.append(&status);
         if let Some(button) = &journal {
+            button.add_css_class("vs-accent");
             button.set_halign(gtk::Align::End);
             button.set_hexpand(true);
             header.append(button);
@@ -687,9 +755,11 @@ impl Row {
             .selection_mode(gtk::SelectionMode::None)
             .activate_on_single_click(false)
             .build();
-        let grids: [gtk::Grid; 3] = std::array::from_fn(|_| {
+        let grids: [gtk::Grid; 3] = std::array::from_fn(|index| {
+            // Only the channel measurements need equal widths. Give the
+            // longer mute and position labels room in the other bands.
             let grid = gtk::Grid::builder()
-                .column_homogeneous(true)
+                .column_homogeneous(index == 1)
                 .column_spacing(6)
                 .build();
             let part = gtk::FlowBoxChild::builder()
@@ -704,14 +774,20 @@ impl Row {
         let cells = std::array::from_fn(|_| gtk::Box::new(Vertical, 1));
         let slots = std::array::from_fn(|i| {
             let slot = gtk::Box::new(Vertical, 0);
+            slot.set_hexpand(true);
             grids[i / 3].attach(&slot, i as i32 % 3, 0, if i == 7 { 2 } else { 1 }, 1);
             slot
         });
         let captions = std::array::from_fn(|i| {
             let caption = wrapping();
             caption.set_text(fields[i]);
+            if NAMES[i] == "positions" {
+                // Reserve space for the translated unknown state only in
+                // the compact layout, where captions are visible.
+                caption.set_width_chars(10);
+            }
             caption.add_css_class("caption");
-            caption.add_css_class("dim-label");
+            caption.add_css_class("vs-muted");
             caption
         });
         let values = std::array::from_fn(|i| {
@@ -719,9 +795,14 @@ impl Row {
             cell.append(&captions[i]);
             let value = wrapping();
             value.set_widget_name(&format!("compare-{}", NAMES[i]));
+            if NAMES[i] == "mute" {
+                // A translated on/off state should never split mid-word.
+                value.set_wrap_mode(gtk::pango::WrapMode::Word);
+            }
             value.set_selectable(true);
             value.set_max_width_chars(22);
-            value.add_css_class("caption-heading");
+            value.add_css_class("vs-cell");
+            value.add_css_class("vs-mark");
             cell.append(&value);
             slots[i].append(cell);
             value
@@ -734,6 +815,7 @@ impl Row {
         Self {
             root,
             line,
+            widths: widths(lang),
             wide: Cell::default(),
             bands,
             cells,
@@ -787,16 +869,10 @@ impl Row {
         }
         for (i, cell) in self.cells.iter().enumerate() {
             let value = &self.values[i];
-            cell.set_width_request(if wide { WIDTHS[i] } else { -1 });
+            cell.set_width_request(if wide { self.widths[i] } else { -1 });
             cell.set_valign(gtk::Align::Center);
             cell.set_hexpand(wide && i == FIELDS - 1);
             value.set_max_width_chars(if wide { 1 } else { 22 });
-            value.set_wrap(!wide);
-            value.set_ellipsize(if wide {
-                gtk::pango::EllipsizeMode::Middle
-            } else {
-                gtk::pango::EllipsizeMode::None
-            });
             move_to(cell, if wide { &self.line } else { &self.slots[i] });
         }
         self.count.set_hexpand(!wide);
@@ -897,38 +973,38 @@ impl Row {
                 lang.tr("Pin", "Épingler")
             });
         }
-        if pinned {
-            self.status.add_css_class("accent");
-        } else {
-            self.status.remove_css_class("accent");
-        }
-        let status = if pinned {
-            lang.tr("Reference", "Référence")
+        let (status, class) = if pinned {
+            (lang.tr("Reference", "Référence"), "vs-accent")
         } else if reference.is_none() {
-            ""
+            ("", "vs-muted")
         } else if changes.contains(&true) {
-            lang.tr("Different", "Écart")
+            (lang.tr("Different", "Écart"), "vs-amber")
         } else if (0..FIELDS).any(|i| !m.known(i) || !reference.unwrap().known(i)) {
-            lang.tr("Check", "À vérifier")
+            (lang.tr("Check", "À vérifier"), "vs-lilac")
         } else {
-            lang.tr("Identical", "Identique")
+            (lang.tr("Identical", "Identique"), "vs-muted")
         };
+        self.status
+            .set_css_classes(&["caption-heading", "vs-mark", class]);
         show(&self.status, status);
         let fields = measurements::titles(lang);
         for (i, value) in self.values.iter().enumerate() {
             let caption = &self.captions[i];
             if changes[i] {
                 caption.set_text(&format!("≠ {}", fields[i]));
-                value.add_css_class("warning");
             } else {
                 caption.set_text(fields[i]);
-                value.remove_css_class("warning");
             }
-            if m.known(i) {
-                value.remove_css_class("dim-label");
+            let classes: &[&str] = if changes[i] {
+                &["vs-cell", "vs-mark", "vs-amber"]
+            } else if !m.known(i) {
+                &["vs-cell", "vs-muted"]
+            } else if i == 0 {
+                &["vs-cell", "vs-accent"]
             } else {
-                value.add_css_class("dim-label");
-            }
+                &["vs-cell"]
+            };
+            value.set_css_classes(classes);
             caption.set_visible(!wide);
             show(value, &m.cells[i]);
             value.set_tooltip_text(Some(&m.cells[i]));

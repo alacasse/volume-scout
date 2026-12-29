@@ -75,6 +75,216 @@ impl Save {
     }
 }
 
+fn panel_style(root: &adw::ToolbarView) {
+    root.add_css_class("vs-panel");
+    let css = gtk::CssProvider::new();
+    css.load_from_data(r#"
+    .vs-panel { font-feature-settings: "tnum"; }
+    .vs-panel .vs-pill { border-radius: 99px; padding: 3px 8px; }
+    .vs-panel .vs-top { min-height: 48px; padding: 0 8px; }
+    .vs-panel .vs-top .title { font-weight: 750; font-size: 1.08em; }
+    .vs-panel .vs-top.vs-compact { padding: 0; }
+    .vs-panel .vs-top.vs-compact .title { font-size: 1em; }
+    .vs-panel .vs-top.vs-compact windowcontrols button { padding: 0; min-width: 28px; }
+    .vs-panel .vs-top.vs-compact .vs-header-action > button { padding: 0; }
+    .vs-panel .vs-top .subtitle { font-size: 0.88em; }
+    .vs-panel .vs-navbar { padding: 5px; }
+    .vs-panel .vs-navbar button { padding: 5px 8px; min-height: 28px; border-radius: 9px; }
+    .vs-panel .vs-navbar button.vs-compact { padding: 5px 3px; }
+    .vs-panel .vs-navbar label { font-size: 0.94em; font-weight: 600; }
+    .vs-panel .vs-notice { border-radius: 10px; padding: 8px 12px; }
+    .vs-panel.vs-high-contrast .vs-notice { border: 1px solid currentColor; }
+    .vs-panel.vs-light .vs-notice { border-radius: 0; border-left: 3px solid #995a14; }
+    .vs-panel.vs-light .vs-failure { background: #f7eeeb; color: #93282c; border-color: #93282c; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-failure { background: #522c2c; color: #ffcdc5; }
+    .vs-panel.vs-light .vs-notice selection { background-color: #303538; color: white; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-notice selection { background-color: #94bdff; color: #1c1d21; }
+    .vs-panel .vs-home-title { font-size: 1.35em; font-weight: 750; }
+    .vs-panel .vs-segments { border-radius: 11px; padding: 3px; }
+    .vs-panel .vs-segments button { padding: 5px 10px; min-height: 23px; border-radius: 8px; }
+    .vs-panel .vs-segments label { font-size: 0.94em; }
+    .vs-panel entry.search { border-radius: 9px; min-height: 34px; }
+
+    .vs-panel.vs-light { background-color: #fcfcfb; color: #212528; }
+    .vs-panel.vs-light .vs-wash { background-color: #eceeed; color: #212528; }
+    .vs-panel.vs-light .vs-accent { color: #a73509; }
+    .vs-panel.vs-light .vs-muted { color: #545b60; opacity: 1; }
+    .vs-panel.vs-light .vs-pill { border-radius: 3px; }
+    .vs-panel.vs-light .vs-mint { background-color: #eef0f0; color: #303538; }
+    .vs-panel.vs-light .vs-lilac { background-color: #e9ecef; color: #454e57; }
+    .vs-panel.vs-light .vs-amber { background-color: #f8f1e4; color: #764612; }
+
+    .vs-panel.vs-light .vs-top {
+        background: #e0e2e1; color: #212528; padding: 0 4px; min-height: 47px;
+        border-bottom: 1px solid #c8cbca;
+    }
+    .vs-panel.vs-light .vs-top .vs-logo { color: #ef510f; }
+    .vs-panel.vs-light .vs-top .title { font-weight: 820; font-size: 1.16em; letter-spacing: -0.4px; margin: 0; padding: 0; }
+    .vs-panel.vs-light .vs-top .subtitle {
+        color: #545b60; opacity: 1; border-left: 1px solid #b3b8b6;
+        margin-left: 13px; padding-left: 12px;
+    }
+    .vs-panel.vs-light .vs-top.vs-compact { padding: 0; min-height: 43px; }
+    .vs-panel.vs-light .vs-top.vs-compact .title { font-size: 1em; }
+    .vs-panel.vs-light .vs-top.vs-compact .subtitle { margin-left: 0; padding-left: 0; border: none; }
+    .vs-panel.vs-light .vs-top menubutton.vs-header-action > button {
+        color: #545b60; font-size: 0.94em; font-weight: 500;
+    }
+    .vs-panel.vs-light .vs-top windowcontrols button { padding: 0; min-width: 28px; }
+    .vs-panel.vs-light .vs-top windowcontrols button:not(:hover):not(:active) > image {
+        background: transparent; color: #212528;
+    }
+    .vs-panel.vs-light .vs-navbar { background-color: #e9ebe9; padding: 0; }
+    .vs-panel.vs-light .vs-navbar button {
+        border-radius: 0; padding: 3px 15px 0; margin: 0 11px;
+        min-height: 45px; color: #545b60; border-bottom: 3px solid transparent;
+    }
+    .vs-panel.vs-light .vs-navbar button.vs-compact { margin: 0; padding: 4px 4px 2px; min-height: 42px; }
+    .vs-panel.vs-light .vs-navbar button:checked {
+        background: transparent; border-bottom-color: #ef510f; color: #212528;
+    }
+    .vs-panel.vs-light .vs-navbar button:checked label { font-weight: 730; }
+    .vs-panel.vs-light .vs-navbar button:hover { background-color: alpha(black, 0.045); }
+    .vs-panel.vs-light .vs-home-title { font-size: 1.55em; letter-spacing: -0.5px; }
+    .vs-panel.vs-light .vs-segments { border-radius: 5px; background-color: #e6e8e7; color: #212528; }
+    .vs-panel.vs-light .vs-segments button { padding: 5px 12px; min-height: 21px; border-radius: 3px; }
+    .vs-panel.vs-light .vs-segments button:not(:checked) label { font-weight: 450; }
+    .vs-panel.vs-light .vs-segments button:checked { color: white; background: #303538; box-shadow: none; }
+    .vs-panel.vs-light .vs-segments button:checked label { font-weight: 680; }
+    .vs-panel.vs-light entry.search {
+        border-radius: 4px; background: white; color: #212528;
+        min-height: 35px; box-shadow: inset 0 0 0 1px #b9bfbe;
+    }
+    .vs-panel.vs-light entry.search placeholder, .vs-panel.vs-light entry.search image { color: #545b60; opacity: 1; }
+    .vs-panel.vs-light entry.search:focus-within,
+    .vs-panel.vs-light .vs-navbar button:focus-visible,
+    .vs-panel.vs-light .vs-top button:focus-visible,
+    .vs-panel.vs-light .vs-segments button:focus-visible {
+        outline: 2px solid #1e599f; outline-offset: -2px;
+    }
+    .vs-panel.vs-light .vs-segments button:checked:focus-visible { outline-color: white; outline-offset: -3px; }
+    .vs-panel.vs-light .vs-navbar button:disabled,
+    .vs-panel.vs-light .vs-segments button:disabled {
+        background: transparent; color: #656b70; border-color: transparent; filter: none; opacity: 1;
+    }
+
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-top windowcontrols button,
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-top .vs-header-action { color: white; }
+    .vs-panel.vs-dark:not(.vs-high-contrast),
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-wash { background-color: #1c1d21; color: #f4f4f6; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-top { background: #27282d; color: #f4f4f6; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-top .vs-logo { color: #84dbc0; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-top .subtitle,
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-muted { color: #b9bdc8; opacity: 1; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-accent { color: #94bdff; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-mint { background-color: #243b36; color: #84dbc0; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-lilac { background-color: #30355a; color: #cbd0ff; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-amber { background-color: #52331c; color: #ffcc96; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar { background-color: #27282d; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:hover,
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments { background-color: #303238; color: #f4f4f6; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments button:checked,
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:checked { background: #304563; color: #f4f4f6; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:checked image { color: #94bdff; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:disabled label,
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments button:disabled label { filter: none; opacity: 1; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:disabled,
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments button:disabled { color: #9fa4b0; filter: none; opacity: 1; background: transparent; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) entry.search { background: #303238; color: #f4f4f6; box-shadow: inset 0 0 0 1px #656872; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) entry.search placeholder { color: #b9bdc8; opacity: 1; }
+    .vs-panel.vs-dark:not(.vs-high-contrast) entry.search:focus-within,
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:focus-visible,
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments button:focus-visible,
+    .vs-panel.vs-dark:not(.vs-high-contrast) .vs-top button:focus-visible {
+        outline: 2px solid #94bdff; outline-offset: -2px;
+    }
+    "#);
+    gtk::style_context_add_provider_for_display(
+        &root.display(),
+        &css,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    // Leave the system's high-contrast colors intact, including live changes.
+    let manager = adw::StyleManager::for_display(&root.display());
+    let panel = root.downgrade();
+    let apply = move |style: &adw::StyleManager| {
+        let Some(root) = panel.upgrade() else { return };
+        for (class, enabled) in [
+            ("vs-high-contrast", style.is_high_contrast()),
+            ("vs-dark", style.is_dark()),
+            ("vs-light", !style.is_dark() && !style.is_high_contrast()),
+        ] {
+            if enabled {
+                root.add_css_class(class);
+            } else {
+                root.remove_css_class(class);
+            }
+        }
+    };
+    apply(&manager);
+    manager.connect_dark_notify(apply.clone());
+    manager.connect_high_contrast_notify(apply);
+}
+
+// The breakpoint owns vs-compact. Keep theme changes independent of its
+// saved property values, including changes while the window is narrow.
+fn follow_layout(
+    root: &adw::ToolbarView,
+    widget: &impl IsA<gtk::Widget>,
+    update: impl Fn(bool, bool) + Clone + 'static,
+) {
+    let widget = widget.upcast_ref::<gtk::Widget>();
+    let panel = root.downgrade();
+    let apply = move |widget: &gtk::Widget| {
+        if let Some(root) = panel.upgrade() {
+            update(
+                root.has_css_class("vs-light"),
+                widget.has_css_class("vs-compact"),
+            );
+        }
+    };
+    apply(widget);
+    widget.connect_css_classes_notify(apply.clone());
+    let widget = widget.clone();
+    root.connect_css_classes_notify(move |_| apply(&widget));
+}
+
+fn logo(root: &adw::ToolbarView) -> gtk::DrawingArea {
+    let icon = gtk::DrawingArea::builder()
+        .content_width(24)
+        .content_height(24)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    icon.add_css_class("vs-logo");
+    let panel = root.downgrade();
+    icon.set_draw_func(move |area, cr, _, _| {
+        cr.set_source_color(&area.color());
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        if panel.upgrade().is_some_and(|p| p.has_css_class("vs-light")) {
+            cr.set_line_width(3.);
+            for (x, top, bottom) in [
+                (2., 10., 15.),
+                (7., 3., 21.),
+                (12., 6., 18.),
+                (17., 9., 15.),
+                (22., 5., 19.),
+            ] {
+                cr.move_to(x, top);
+                cr.line_to(x, bottom);
+            }
+        } else {
+            cr.set_line_width(2.7);
+            for (x, half) in [(3., 2.), (9., 8.), (15., 5.), (21., 2.)] {
+                cr.move_to(x, 12. - half);
+                cr.line_to(x, 12. + half);
+            }
+        }
+        let _ = cr.stroke();
+    });
+    icon
+}
+
 fn label() -> Label {
     Label::builder()
         .xalign(0.)
@@ -107,13 +317,17 @@ fn scroll(content: &gtk::Box) -> gtk::ScrolledWindow {
         .build()
 }
 
+fn scale_description(lang: Lang) -> &'static str {
+    lang.tr(
+        "Gain gauges run from 0 to 1.5× with a mark at 1×. The mixing ceiling is separate.",
+        "Gain de 0 à 1,5× sur toutes les jauges, avec un repère à 1×. Le plafond de mixage est distinct.",
+    )
+}
+
 fn scale_help(lang: Lang) -> gtk::MenuButton {
     let scale = label();
     scale.set_max_width_chars(32);
-    scale.set_text(lang.tr(
-        "Gain gauges run from 0 to 1.5× with a mark at 1×. The mixing ceiling is separate.",
-        "Gain de 0 à 1,5× sur toutes les jauges, avec un repère à 1×. Le plafond de mixage est distinct.",
-    ));
+    scale.set_text(scale_description(lang));
     let title = lang.tr("Reading gain gauges", "Lire les jauges de gain");
     let popover = gtk::Popover::builder().child(&scale).build();
     let help = gtk::MenuButton::builder()
@@ -127,8 +341,35 @@ fn scale_help(lang: Lang) -> gtk::MenuButton {
     help
 }
 
+fn preserve_search_focus(root: &adw::BreakpointBin, child: &impl IsA<gtk::Widget>) {
+    // Adwaita temporarily unmaps the page when changing breakpoints.
+    // Restore the entry's focus without selecting the existing query.
+    let editing = Rc::new(glib::WeakRef::<gtk::Text>::new());
+    let pending = editing.clone();
+    root.connect_current_breakpoint_notify(move |bin| {
+        let text = bin
+            .root()
+            .and_then(|r| r.focus())
+            .and_downcast::<gtk::Text>()
+            .filter(|text| text.is_ancestor(bin));
+        pending.set(text.as_ref());
+    });
+    child.connect_map(move |_| {
+        if let Some(text) = editing.upgrade() {
+            editing.set(None);
+            glib::idle_add_local_once(move || {
+                if text.is_mapped() {
+                    text.grab_focus_without_selecting();
+                }
+            });
+        }
+    });
+}
+
 struct Home {
     root: adw::BreakpointBin,
+    inventory: Notice,
+    scale: Label,
     all: gtk::ToggleButton,
     search: gtk::SearchEntry,
     cards: Cards,
@@ -145,7 +386,7 @@ impl Home {
         changed: &Rc<Cell<bool>>,
         navigate: Navigate,
     ) -> Self {
-        let page = gtk::Box::new(Orientation::Vertical, 6);
+        let page = gtk::Box::new(Orientation::Vertical, 9);
         let root = adw::BreakpointBin::builder()
             .child(&page)
             .vexpand(true)
@@ -155,15 +396,15 @@ impl Home {
         let inputs = gtk::Grid::builder()
             .column_spacing(8)
             .row_spacing(6)
-            .margin_top(6)
+            .margin_top(12)
             .build();
-        let heading = gtk::Box::new(Orientation::Horizontal, 4);
+        let heading = gtk::Box::new(Orientation::Horizontal, 2);
         let title = Label::new(Some("Applications"));
-        title.add_css_class("heading");
+        title.add_css_class("vs-home-title");
         heading.append(&title);
         heading.append(&scale_help(lang));
         let filters = gtk::Box::new(Orientation::Horizontal, 0);
-        filters.add_css_class("linked");
+        filters.add_css_class("vs-segments");
         filters.set_halign(gtk::Align::End);
         filters.set_hexpand(true);
         let main =
@@ -172,12 +413,14 @@ impl Home {
             text.set_wrap(true);
             text.set_justify(gtk::Justification::Center);
         }
+        main.add_css_class("flat");
         main.set_active(true);
         let all = gtk::ToggleButton::builder()
             .label(lang.tr("All", "Toutes"))
             .tooltip_text(lang.tr("All applications", "Toutes les applications"))
             .group(&main)
             .build();
+        all.add_css_class("flat");
         filters.append(&main);
         filters.append(&all);
         let search = gtk::SearchEntry::builder()
@@ -192,59 +435,78 @@ impl Home {
         inputs.attach(&search, 1, 0, 1, 1);
         inputs.attach(&filters, 2, 0, 1, 1);
         page.append(&inputs);
+        let inventory = Notice::new();
+        inventory
+            .row
+            .set_accessible_role(gtk::AccessibleRole::Status);
+        inventory.row.set_visible(false);
+        page.append(&inventory.row);
 
         // Reflow the same entry without reparenting it or losing focus.
-        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            680.,
-            adw::LengthUnit::Sp,
-        ));
         let layout = inputs.layout_manager().unwrap();
         let cell = layout.layout_child(&search);
-        narrow.add_setter(&cell, "row", Some(&1.to_value()));
-        narrow.add_setter(&cell, "column", Some(&0.to_value()));
-        narrow.add_setter(&cell, "column-span", Some(&2.to_value()));
-        narrow.add_setter(
-            &layout.layout_child(&filters),
-            "column",
-            Some(&1.to_value()),
-        );
         let cards = Cards::new(lang, send, save, navigate);
+        let list = gtk::Box::new(Orientation::Vertical, 10);
+        let scale = label();
+        scale.add_css_class("vs-muted");
+        scale.set_text(scale_description(lang));
+        list.append(&scale);
+        list.append(&cards.root);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vexpand(true)
-            .child(&cards.root)
+            .child(&list)
             .build();
-        cards.root.set_margin_bottom(12);
-        for widget in [inputs.upcast_ref::<gtk::Widget>(), cards.root.upcast_ref()] {
-            widget.set_margin_start(12);
-            widget.set_margin_end(12);
-            narrow.add_setter(widget, "margin-start", Some(&6.to_value()));
-            narrow.add_setter(widget, "margin-end", Some(&6.to_value()));
+        list.set_margin_bottom(12);
+        let rows = [
+            inputs.upcast_ref::<gtk::Widget>(),
+            inventory.row.upcast_ref(),
+            list.upcast_ref(),
+        ];
+        for row in rows {
+            row.set_margin_start(12);
+            row.set_margin_end(12);
         }
-        root.add_breakpoint(narrow);
-        // Adwaita temporarily unmaps the page when changing breakpoints.
-        // Restore the entry's focus without selecting the existing query.
-        let editing = Rc::new(glib::WeakRef::<gtk::Text>::new());
-        let pending = editing.clone();
-        root.connect_current_breakpoint_notify(move |bin| {
-            let text = bin
-                .root()
-                .and_then(|r| r.focus())
-                .and_downcast::<gtk::Text>()
-                .filter(|text| text.is_ancestor(bin));
-            pending.set(text.as_ref());
-        });
-        page.connect_map(move |_| {
-            if let Some(text) = editing.upgrade() {
-                editing.set(None);
-                glib::idle_add_local_once(move || {
-                    if text.is_mapped() {
-                        text.grab_focus_without_selecting();
-                    }
-                });
+        for (width, stacked) in [(680., false), (430., true)] {
+            let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                width,
+                adw::LengthUnit::Sp,
+            ));
+            let controls = layout.layout_child(&filters);
+            narrow.add_setter(&controls, "column", Some(&i32::from(!stacked).to_value()));
+            narrow.add_setter(&controls, "row", Some(&i32::from(stacked).to_value()));
+            if stacked {
+                narrow.add_setter(&filters, "halign", Some(&gtk::Align::Start.to_value()));
+                narrow.add_setter(&scale, "xalign", Some(&0.5f32.to_value()));
+                narrow.add_setter(
+                    &scale,
+                    "justify",
+                    Some(&gtk::Justification::Center.to_value()),
+                );
             }
-        });
+            narrow.add_setter(&cell, "row", Some(&(1 + i32::from(stacked)).to_value()));
+            narrow.add_setter(&cell, "column", Some(&0.to_value()));
+            narrow.add_setter(&cell, "column-span", Some(&2.to_value()));
+            for row in rows {
+                narrow.add_setter(row, "margin-start", Some(&6.to_value()));
+                narrow.add_setter(row, "margin-end", Some(&6.to_value()));
+            }
+            narrow.add_setter(
+                &scale,
+                "label",
+                Some(
+                    &lang
+                        .tr(
+                            "Gain 0–1.5× · Mark at 1× · Separate ceiling",
+                            "Gain de 0 à 1,5× · Repère à 1× · Plafond distinct",
+                        )
+                        .to_value(),
+                ),
+            );
+            root.add_breakpoint(narrow);
+        }
+        preserve_search_focus(&root, &page);
         let main_position = scroll.vadjustment();
         let all_position = gtk::Adjustment::default();
         page.append(&scroll);
@@ -260,6 +522,8 @@ impl Home {
         search.connect_stop_search(|entry| entry.set_text(""));
         Self {
             root,
+            inventory,
+            scale,
             all,
             search,
             cards,
@@ -269,7 +533,27 @@ impl Home {
         }
     }
 
-    fn update(&mut self, update: &Update) {
+    fn update(&mut self, lang: Lang, update: &Update) {
+        // Keep the explanation visible even when the user has scrolled
+        // through a long list of known applications.
+        let message = match update.status {
+            ConnectionStatus::Offline => lang.tr(
+                "Connection unavailable. Application activity is unknown until the next complete inventory.",
+                "Connexion indisponible. L’activité des applications reste inconnue jusqu’au prochain inventaire complet.",
+            ),
+            ConnectionStatus::MissingSocket => lang.tr(
+                "Cannot locate the PipeWire socket. Application activity is unknown until the next complete inventory.",
+                "Emplacement du socket PipeWire inconnu. L’activité des applications reste inconnue jusqu’au prochain inventaire complet.",
+            ),
+            ConnectionStatus::Discovering => lang.tr(
+                "Checking for playbacks. Application activity is unknown until the inventory is complete.",
+                "Recherche des flux en cours. L’activité des applications reste inconnue tant que l’inventaire est incomplet.",
+            ),
+            ConnectionStatus::Ready => "",
+        };
+        self.inventory.update(message, false);
+        self.scale.set_visible(message.is_empty());
+
         // A single set of cards keeps the same expanded rows. Each filter
         // has its own scroll position. The query applies only to All.
         let text = self.search.text();
@@ -288,10 +572,57 @@ impl Home {
 
 // Keep diagnostics readable and selectable, without letting a long list of
 // configuration errors push the controls or navigation out of the window.
+struct Notice {
+    row: gtk::Box,
+    icon: gtk::Image,
+    text: Label,
+}
+
+impl Notice {
+    fn new() -> Self {
+        let row = gtk::Box::new(Orientation::Horizontal, 8);
+        row.add_css_class("vs-notice");
+        let icon = gtk::Image::new();
+        icon.set_valign(gtk::Align::Start);
+        let text = label();
+        // Let GTK pick the initial focus before making the message
+        // selectable. Otherwise it can select the entire diagnostic,
+        // including on startup failure when the pages are disabled.
+        text.connect_map(|label| {
+            if !label.is_selectable() {
+                let label = label.clone();
+                glib::idle_add_local_once(move || label.set_selectable(true));
+            }
+        });
+        text.set_hexpand(true);
+        row.append(&icon);
+        row.append(&text);
+        Self { row, icon, text }
+    }
+
+    fn update(&self, message: &str, blocking: bool) -> bool {
+        self.row.set_visible(!message.is_empty());
+        let changed = self.text.text() != message;
+        if changed {
+            self.text.set_text(message);
+        }
+        let (style, icon) = if blocking {
+            ("vs-failure", "dialog-error-symbolic")
+        } else {
+            ("vs-amber", "dialog-warning-symbolic")
+        };
+        if !self.row.has_css_class(style) {
+            self.row.set_css_classes(&["vs-notice", style]);
+            self.icon.set_icon_name(Some(icon));
+        }
+        changed
+    }
+}
+
 struct Notices {
     root: gtk::ScrolledWindow,
-    errors: Label,
-    profile: Label,
+    errors: Notice,
+    profile: Notice,
 }
 
 impl Notices {
@@ -299,13 +630,10 @@ impl Notices {
         let content = gtk::Box::new(Orientation::Vertical, 6);
         inset(&content);
         content.set_margin_bottom(4);
-        let errors = label();
-        errors.set_selectable(true);
-        errors.add_css_class("error");
-        let profile = label();
-        profile.set_selectable(true);
-        content.append(&errors);
-        content.append(&profile);
+        let errors = Notice::new();
+        let profile = Notice::new();
+        content.append(&errors.row);
+        content.append(&profile.row);
         let root = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .max_content_height(108)
@@ -322,20 +650,13 @@ impl Notices {
 
     fn show(&self, errors: &str, profile: &str, blocking: bool) {
         let errors = errors.replace('\0', "�");
-        if self.errors.text() != errors || self.profile.text() != profile {
-            self.errors.set_text(&errors);
-            self.errors.set_visible(!errors.is_empty());
-            self.profile.set_text(profile);
-            self.profile.set_visible(!profile.is_empty());
-            self.root
-                .set_visible(!errors.is_empty() || !profile.is_empty());
+        let errors_changed = self.errors.update(&errors, true);
+        let profile_changed = self.profile.update(profile, blocking);
+        if errors_changed || profile_changed {
             self.root.vadjustment().set_value(0.);
         }
-        if blocking {
-            self.profile.add_css_class("error");
-        } else {
-            self.profile.remove_css_class("error");
-        }
+        self.root
+            .set_visible(!errors.is_empty() || !profile.is_empty());
     }
 }
 
@@ -344,6 +665,63 @@ enum Page {
     Home,
     History,
     Profiles,
+}
+
+fn tab_icon(page: Page) -> gtk::DrawingArea {
+    let icon = gtk::DrawingArea::builder()
+        .content_width(18)
+        .content_height(18)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    icon.set_draw_func(move |area, cr, width, height| {
+        cr.set_source_color(&area.color());
+        cr.scale(width as f64 / 24., height as f64 / 24.);
+        cr.set_line_width(1.9);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
+        match page {
+            Page::Home => {
+                cr.move_to(3., 10.);
+                for (x, y) in [
+                    (12., 3.),
+                    (21., 10.),
+                    (21., 21.),
+                    (15., 21.),
+                    (15., 14.),
+                    (9., 14.),
+                    (9., 21.),
+                    (3., 21.),
+                ] {
+                    cr.line_to(x, y);
+                }
+                cr.close_path();
+            }
+            Page::History => {
+                cr.arc(12., 12., 9., -3.03, 2.28);
+                cr.move_to(1., 7.);
+                cr.line_to(3., 12.);
+                cr.line_to(8., 10.);
+                cr.move_to(12., 7.);
+                cr.line_to(12., 13.);
+                cr.line_to(16., 15.);
+            }
+            Page::Profiles => {
+                cr.move_to(2., 5.);
+                cr.line_to(10., 5.);
+                cr.line_to(12., 8.);
+                cr.line_to(22., 8.);
+                cr.line_to(22., 20.);
+                cr.line_to(2., 20.);
+                cr.close_path();
+                cr.move_to(3., 11.);
+                cr.line_to(21., 11.);
+            }
+        }
+        let _ = cr.stroke();
+    });
+    icon
 }
 
 enum Request {
@@ -378,12 +756,12 @@ fn next_frame<'a>(
 fn navigation(
     lang: Lang,
     root: &adw::ToolbarView,
+    compact: &adw::Breakpoint,
     request: &Rc<Cell<Option<Request>>>,
     back: &gtk::Button,
 ) -> [gtk::ToggleButton; 3] {
     let bar = gtk::Box::new(Orientation::Horizontal, 4);
-    bar.add_css_class("toolbar");
-    bar.set_homogeneous(true);
+    bar.set_halign(gtk::Align::Center);
     let tabs = [
         (Page::Home, lang.tr("Home", "Accueil"), "go-home-symbolic"),
         (
@@ -398,12 +776,22 @@ fn navigation(
         ),
     ]
     .map(|(page, title, icon)| {
-        let content = gtk::Box::new(Orientation::Vertical, 2);
+        let content = gtk::Box::new(Orientation::Horizontal, 6);
+        compact.add_setter(
+            &content,
+            "orientation",
+            Some(&Orientation::Vertical.to_value()),
+        );
+        compact.add_setter(&content, "spacing", Some(&2.to_value()));
+        content.set_halign(gtk::Align::Center);
         content.set_valign(gtk::Align::Center);
-        content.append(&gtk::Image::from_icon_name(icon));
+        let symbolic = gtk::Image::from_icon_name(icon);
+        let outline = tab_icon(page);
+        content.append(&symbolic);
+        content.append(&outline);
         let text = label();
         text.set_text(title);
-        text.add_css_class("caption");
+        text.add_css_class("heading");
         text.set_xalign(0.5);
         text.set_justify(gtk::Justification::Center);
         content.append(&text);
@@ -412,6 +800,27 @@ fn navigation(
             .hexpand(true)
             .build();
         button.add_css_class("flat");
+        compact.add_setter(
+            &button,
+            "css-classes",
+            Some(&glib::StrV::from(["flat", "vs-compact"]).to_value()),
+        );
+        let standard = text.natural_wrap_mode();
+        follow_layout(root, &button, move |light, narrow| {
+            symbolic.set_visible(!light);
+            outline.set_visible(light);
+            // Leave room to cross the breakpoint with enlarged fonts.
+            text.set_wrap_mode(if light && !narrow {
+                gtk::pango::WrapMode::WordChar
+            } else {
+                gtk::pango::WrapMode::Word
+            });
+            text.set_natural_wrap_mode(if light {
+                gtk::NaturalWrapMode::None
+            } else {
+                standard
+            });
+        });
         button.update_property(&[gtk::accessible::Property::Label(title)]);
         let pending = request.clone();
         button.connect_clicked(move |_| pending.set(Some(Request::Global(page))));
@@ -422,7 +831,19 @@ fn navigation(
         button.set_group(Some(&tabs[0]));
     }
     tabs[0].set_active(true);
-    root.add_bottom_bar(&clamp(&bar));
+    let navigation = gtk::Box::new(Orientation::Vertical, 0);
+    navigation.add_css_class("vs-navbar");
+    // Watch the width on the divider. The labels determine the bar's
+    // natural height, including wrapped words and large system fonts.
+    let responsive = adw::BreakpointBin::builder()
+        .width_request(280)
+        .height_request(1)
+        .child(&gtk::Separator::new(Orientation::Horizontal))
+        .build();
+    responsive.add_breakpoint(compact.clone());
+    navigation.append(&bar);
+    root.add_bottom_bar(&responsive);
+    root.add_bottom_bar(&navigation);
 
     let pending = request.clone();
     back.connect_clicked(move |_| pending.set(Some(Request::Global(Page::Home))));
@@ -434,7 +855,8 @@ pub struct Panel {
     pub save: Save,
     lang: Lang,
     demo: bool,
-    title: adw::WindowTitle,
+    subtitle: Label,
+    header: adw::HeaderBar,
     notices: Notices,
     pages: gtk::Stack,
     tabs: [gtk::ToggleButton; 3],
@@ -449,22 +871,45 @@ pub struct Panel {
     current: Option<Update>,
 }
 
-fn use_window_title(title: &adw::WindowTitle) {
-    if let Some(window) = title.root().and_downcast::<gtk::Window>()
-        && let Some(name) = window.title()
-    {
-        title.set_title(&name);
-    }
-}
-
 impl Panel {
     pub fn new(lang: Lang, send: SendCommand) -> Self {
         let root = adw::ToolbarView::new();
+        panel_style(&root);
+        let condition = |panel: &adw::ToolbarView| {
+            adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                if panel.has_css_class("vs-light") {
+                    560.
+                } else {
+                    460.
+                },
+                adw::LengthUnit::Sp,
+            )
+        };
+        let compact = adw::Breakpoint::new(condition(&root));
+        let breakpoint = compact.clone();
+        root.connect_css_classes_notify(move |panel| {
+            breakpoint.set_condition(Some(&condition(panel)));
+        });
         let header = adw::HeaderBar::new();
-        let title = adw::WindowTitle::new("Volume Scout", lang.loading());
-        // Respect the host window's title, including a demo designation.
-        title.connect_root_notify(use_window_title);
-        header.set_title_widget(Some(&title));
+        header.add_css_class("vs-top");
+        header.set_show_title(false);
+        let identity = gtk::Box::new(Orientation::Vertical, 0);
+        identity.set_valign(gtk::Align::Center);
+        let title = label();
+        title.set_valign(gtk::Align::Center);
+        title.set_text("Volume Scout");
+        title.set_accessible_role(gtk::AccessibleRole::Heading);
+        title.add_css_class("title");
+        identity.append(&title);
+        let subtitle = label();
+        subtitle.set_valign(gtk::Align::Center);
+        subtitle.set_text(lang.loading());
+        subtitle.set_accessible_role(gtk::AccessibleRole::Status);
+        subtitle.add_css_class("subtitle");
+        let status = subtitle.clone();
+        let standard = status.natural_wrap_mode();
+        identity.append(&subtitle);
         root.add_top_bar(&header);
 
         let changed = Rc::new(Cell::new(true));
@@ -488,8 +933,37 @@ impl Panel {
             .tooltip_text(lang.tr("Back to Home", "Retour à l’accueil"))
             .visible(false)
             .build();
+        back.add_css_class("vs-header-action");
         header.pack_start(&back);
-        let tabs = navigation(lang, &root, &request, &back);
+        let brand = gtk::Box::new(Orientation::Horizontal, 9);
+        brand.set_margin_start(6);
+        let logo = logo(&root);
+        compact.add_setter(&logo, "visible", Some(&false.to_value()));
+        compact.add_setter(&brand, "margin-start", Some(&0.to_value()));
+        compact.add_setter(
+            &header,
+            "css-classes",
+            Some(&glib::StrV::from(["vs-top", "vs-compact"]).to_value()),
+        );
+        brand.append(&logo);
+        brand.append(&identity);
+        follow_layout(&root, &header, move |light, narrow| {
+            let inline = light && !narrow;
+            identity.set_orientation(if inline {
+                Orientation::Horizontal
+            } else {
+                Orientation::Vertical
+            });
+            status.set_natural_wrap_mode(if inline {
+                gtk::NaturalWrapMode::None
+            } else {
+                standard
+            });
+            logo.queue_draw();
+        });
+        header.pack_start(&brand);
+        let tabs = navigation(lang, &root, &compact, &request, &back);
+
         let notices = Notices::new();
         let content = gtk::Box::new(Orientation::Vertical, 0);
         content.append(&notices.root);
@@ -499,7 +973,8 @@ impl Panel {
             root,
             save,
             lang,
-            title,
+            subtitle,
+            header,
             demo: false,
             notices,
             pages,
@@ -537,13 +1012,17 @@ impl Panel {
         keys
     }
 
+    pub fn add_demo_menu(&self, menu: &gtk::MenuButton) {
+        self.header.pack_end(menu);
+    }
+
     pub fn set_demo(&mut self) {
         self.demo = true;
         self.changed.set(true);
     }
 
     pub fn failed(&self, error: StartError) {
-        self.title.set_subtitle("");
+        self.subtitle.set_text("");
         self.notices.show(self.lang.startup(error), "", false);
         self.pages.set_sensitive(false);
         for tab in &self.tabs {
@@ -568,9 +1047,9 @@ impl Panel {
         }
         if self.save.pending()
             && !self.save.should_close()
-            && self.title.subtitle() != self.lang.saving()
+            && self.subtitle.text() != self.lang.saving()
         {
-            self.title.set_subtitle(self.lang.saving());
+            self.subtitle.set_text(self.lang.saving());
         }
         // Navigation uses the latest snapshot, even if the origin closed
         // between activation and this tick. No callback borrows the panel.
@@ -610,7 +1089,6 @@ impl Panel {
                         }
                         self.origin.set(None);
                         self.back.set_visible(false);
-                        use_window_title(&self.title);
                     }
                 }
             }
@@ -622,7 +1100,6 @@ impl Panel {
                 Page::Profiles => self.profiles.root.upcast_ref(),
             });
             if scoped {
-                self.title.set_title("Volume Scout");
                 self.back.set_visible(true);
                 self.back.grab_focus();
             }
@@ -631,9 +1108,9 @@ impl Panel {
         if !self.save.pending() {
             let status = match update.status {
                 ConnectionStatus::Ready if self.demo => {
-                    lang.tr("Simulated playbacks", "Lectures simulées")
+                    lang.tr("Fictional data", "Données fictives")
                 }
-                _ if self.demo => lang.tr("Simulated disconnection", "Déconnexion simulée"),
+                _ if self.demo => lang.tr("Demo offline", "Démo hors ligne"),
                 ConnectionStatus::MissingSocket | ConnectionStatus::Offline => lang.tr(
                     "Offline · Activity unknown",
                     "Hors ligne · Activité inconnue",
@@ -643,9 +1120,12 @@ impl Panel {
                 }
                 ConnectionStatus::Ready => lang.status(update.status),
             };
-            self.title.set_subtitle(status);
-            self.title
-                .set_tooltip_text((!self.demo).then(|| lang.status(update.status)));
+            self.subtitle.set_text(status);
+            self.subtitle.set_tooltip_text(Some(if self.demo {
+                status
+            } else {
+                lang.status(update.status)
+            }));
         }
         let profile = update
             .profile_diagnostic
@@ -655,7 +1135,7 @@ impl Panel {
         self.notices
             .show(&lang.warnings(update), &profile, blocking);
         match self.page {
-            Page::Home => self.home.update(update),
+            Page::Home => self.home.update(lang, update),
             Page::Profiles => self.profiles.update(update),
             Page::History => self.history.update(update),
         }

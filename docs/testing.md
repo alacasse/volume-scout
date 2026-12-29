@@ -166,9 +166,13 @@ cargo build --locked --manifest-path panel/Cargo.toml --target-dir "$out"
 "$out/debug/volume-scout-panel" --demo
 ```
 
-Confirm **Simulated playbacks** in the title bar before interacting. Try
-English and French, light and dark system themes, a 360-pixel-wide
-window, the default size and a wide window with sortable headings.
+Confirm **Fictional data** and open **Demo** in the title bar. Check the
+shortcuts and the **Add Studio** button, then press Escape. Try English
+and French, light and dark system themes and high contrast. Check the
+three tabs at the default size and in a wide window with sortable
+headings. On **Home**, choose **All**. Type `z`, narrow the
+window, type `e`, widen it and type `n` without clicking the search
+field again. Confirm that the query reads `zen`.
 
 ### Compare four playbacks
 
@@ -181,26 +185,41 @@ Use its actual opening and reception numbers in the inspector. The
 example numbers identify steps in the fixture, not IDs shared by clients.
 
 1. Advance to 42 and 43. Check the gain change from 1 to 0.25, then
-   the mute-only change. Use **Technical readings** to inspect each pair of
-   readings, including the unchanged channels.
+   the mute-only change. Expand **Reception details** to check the previous
+   and event reading numbers, local event date, audio connection number
+   and unknown origin of the change. Consecutive numbers have a continuous
+   line and no gap question. Select the unchanged channels in the table
+   and the position codes in the disclosure.
 2. Advance to 44 and 45. The ceiling goes from 10 to 0.5 and back.
    Gain, mute, channel values and positions become unknown at 44.
    Their return establishes new references. Check that history shows
    no gain change from 0.25 to 1 across the interruption.
-3. At 47, the order reverses but each side keeps its level. At 48, the
-   same vector now maps to different sides. At 49 and 50, check values
-   by index, not by speaker. At 51, positions return without a comparison
-   to the old map.
+3. At 47, follow the crossing lines. Each side keeps its level at both
+   ends of the diagram. At 48, the lines run straight across by index.
+   Select the diagram values and check the two sets of position codes
+   in received order against their numbered readings.
+   Compare the levels by side below the diagram to see how the same
+   vector now maps to different sides. At 49 and 50, compare by index.
+   The unchanged index shows one value and one gauge. The other shows
+   both readings. At 51, positions return without a comparison to the
+   old map.
 4. At 52, check that **Gain**, **Ceiling**, **Mute** and **Channels**
    each find the same row. Even under **Gain**, all four changes must
-   remain visible. Step 53 repeats the reading without adding a row or
+   appear together under one **Before** and **After** header. Check the
+   opposite channel trends and the unchanged positions. With the search
+   and selection in place, switch between light, dark and high contrast
+   in the isolated display. Check that the
+   same reception numbers and filter are still selected on return.
+   Step 53 repeats the reading without adding a row or
    changing the counts. At 54, select the new gain change from 0 to 1.
    Check that the reference is the repeated reading. Mute and the zero
-   ceiling must be visible without expanding the technical readings.
+   ceiling must be visible without expanding **Reception details**.
 5. Search by playback number (for example, `#11`). Reverse the sort and
-   check that the same event stays selected. Try the keyboard and the
-   **List & filters** button in a narrow window. Widen the window to see both
-   panes. Use Alt+Left to return to **Home**. Check the comparison mode,
+   check that the same event stays selected. Resize until the list and
+   detail appear separately. Return to the list using the keyboard and
+   the **List** or **List & filters** button. Widen the window until both
+   panes fit again. Confirm that the selection and filter survive resizing.
+   Use Alt+Left to return to **Home**. Check the comparison mode,
    scroll position and current readings again.
 
 Check that a burst of channel changes cannot evict the gain history.
@@ -211,6 +230,9 @@ synthetic events. The demo does not require a running diagnostic CLI.
 
 In a fresh demo press **Ctrl+S** once. Studio should have 22 playbacks.
 Adding it again must not duplicate them. Zen keeps its original numbers.
+In a separate run, disconnect with **Ctrl+O**. **Add Studio** should
+disappear from **Demo**. Reconnect with **Ctrl+O**, add Studio through
+the menu and check that the same 22 playbacks appear.
 
 1. In **Compare**, pin #13. Click **Gain** twice in the wide view. Check
    both the arrow and the row order. Scroll the rows and verify that the
@@ -249,6 +271,16 @@ verify that the global search is independent of the card lookup.
   playback #1, not Zen #11. Search for `#11` to find the Zen change.
   Remove the `#` to try a text search instead.
 - In a fresh demo, open Chromium's **Journal** and search for `#4`.
+  Press **Ctrl+P** once. Compare the event in **Journal** and **History**.
+  Only the ceiling should change, from 10× to 0.5×. The unchanged section
+  should show gain 0.5×, mute off and both channels at 1×. Positions should
+  be unknown. Expand **Reception details**. Check for a break between
+  readings 216 and 281 and the explanation of window-wide numbering.
+  Only the date, connection and unknown origin should follow. Reject a
+  repeated playback label, setting, or second comparison. Check that the
+  event time and playback number match the selected row. Resize with the
+  disclosure open and verify that its selectable text remains accessible.
+- Start again with Chromium's **Journal** filtered to `#4`.
   Expect no changes yet. Press **Ctrl+G**, choose **Gain** and open the
   event. Press **Ctrl+P** without leaving the inspector. The ceiling
   count should rise, but the selected gain event should still describe
@@ -291,6 +323,7 @@ verify that the global search is independent of the card lookup.
   of the live readings.
 - In **History**, search **Window**, change the sort order and select a
   row. Scroll the list and check that the inspector keeps that selection.
+  With both panes visible, use **Find selection** to focus the original row.
   Switch to **Imported**, search for `Browser` and select a result. Toggle
   between the two sources and check both searches and selections.
 
@@ -490,8 +523,11 @@ column order. Expand each playback with the chevron in **Compare** and
 mute icon and text.
 Each changed setting must yield two rows for A. **Positions**, **Settings
 tracking** and **Links** must show zero and be disabled. **All** must show
-exactly the eight changes. Check the inspector's before and after readings,
-channel trends and reception numbers against the worker trace.
+exactly the eight changes. Check each comparison and channel trend under
+the shared table header. Match the previous and event reading numbers in
+**Reception details** to the worker trace. Check every visible label in
+the expanded disclosure, including unnamed labels. Compare the table,
+position codes, floor, lock and software settings with the private graph.
 
 During the following link scenarios, gain, mute, channel levels and
 mixing ceilings must remain stable on both playbacks.

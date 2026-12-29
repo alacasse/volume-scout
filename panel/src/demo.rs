@@ -6,7 +6,7 @@ use crate::{
     recent::{self, Entry, Recent},
     ui,
 };
-use gtk4::{EventControllerKey, PropagationPhase, gdk, glib, prelude::*};
+use gtk4::{self as gtk, EventControllerKey, PropagationPhase, gdk, glib, prelude::*};
 use libadwaita as adw;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use volume_scout_core::{
@@ -66,26 +66,67 @@ fn zen_levels(step: u8) -> Levels {
 }
 
 pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<RefCell<Demo>>) {
-    let banner = adw::Banner::new(lang.tr(
-        "Demo · Fictional data   Ctrl+E\u{a0}Zen   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Ceiling   Ctrl+L\u{a0}Links   Ctrl+O\u{a0}Connection   Ctrl+I\u{a0}Link\u{a0}tracking",
-        "Démo · Données fictives   Ctrl+E\u{a0}Zen   Ctrl+G\u{a0}Gain   Ctrl+P\u{a0}Plafond   Ctrl+L\u{a0}Liaisons   Ctrl+O\u{a0}Connexion   Ctrl+I\u{a0}Suivi\u{a0}des\u{a0}liaisons",
+    let shortcuts = gtk::Grid::builder()
+        .row_spacing(8)
+        .column_spacing(16)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    let heading = gtk::Label::new(Some(
+        lang.tr("Demo · Fictional data", "Démo · Données fictives"),
     ));
-    let studio_label = lang.tr(
+    heading.add_css_class("heading");
+    shortcuts.attach(&heading, 0, 0, 2, 1);
+    for (row, (keys, action)) in [
+        ("Ctrl+E", lang.tr("Advance Zen", "Faire avancer Zen")),
+        ("Ctrl+G", "Gain"),
+        ("Ctrl+P", lang.tr("Mixing ceiling", "Plafond de mixage")),
+        ("Ctrl+L", lang.tr("Links", "Liaisons")),
+        ("Ctrl+I", lang.tr("Link tracking", "Suivi des liaisons")),
+        ("Ctrl+O", lang.tr("Connection", "Connexion")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = gtk::Label::new(Some(keys));
+        key.add_css_class("monospace");
+        let label = gtk::Label::new(Some(action));
+        label.set_xalign(0.);
+        shortcuts.attach(&key, 0, row as i32 + 1, 1, 1);
+        shortcuts.attach(&label, 1, row as i32 + 1, 1, 1);
+    }
+    let studio = gtk::Button::with_label(lang.tr(
         "Add Studio · 22 playbacks (Ctrl+S)",
         "Ajouter Studio · 22 flux (Ctrl+S)",
-    );
-    banner.set_button_label(Some(studio_label));
+    ));
+    studio.add_css_class("suggested-action");
+    studio.set_visible(state.borrow().can_add_studio());
+    shortcuts.attach(&studio, 0, 7, 2, 1);
+    let popover = gtk::Popover::builder().child(&shortcuts).build();
+    let menu = gtk::MenuButton::builder()
+        .label(lang.tr("Demo", "Démo"))
+        .has_frame(false)
+        .tooltip_text(lang.tr("Demo shortcuts", "Raccourcis de démo"))
+        .popover(&popover)
+        .build();
+    menu.add_css_class("vs-header-action");
+    panel.add_demo_menu(&menu);
+
     let add_studio = {
         let state = state.clone();
-        move |banner: &adw::Banner| {
+        let popover = popover.downgrade();
+        move |studio: &gtk::Button| {
             if state.borrow_mut().add_studio() {
-                banner.set_button_label(None);
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                studio.set_visible(false);
             }
         }
     };
-    banner.connect_button_clicked(add_studio.clone());
-    banner.set_revealed(true);
-    panel.root.add_top_bar(&banner);
+    studio.connect_clicked(add_studio.clone());
 
     let keys = EventControllerKey::new();
     keys.set_propagation_phase(PropagationPhase::Capture);
@@ -95,7 +136,7 @@ pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<Ref
         }
         match key.to_lower() {
             gdk::Key::e => state.borrow_mut().advance_example(),
-            gdk::Key::s => add_studio(&banner),
+            gdk::Key::s => add_studio(&studio),
             gdk::Key::g => state.borrow_mut().cycle_gain(),
             gdk::Key::p => state.borrow_mut().toggle_ceiling(),
             gdk::Key::l => state.borrow_mut().cycle_links(),
@@ -103,7 +144,7 @@ pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<Ref
             gdk::Key::o => {
                 state.borrow_mut().toggle_connection();
                 let available = state.borrow().can_add_studio();
-                banner.set_button_label(available.then_some(studio_label));
+                studio.set_visible(available);
             }
             _ => return glib::Propagation::Proceed,
         }

@@ -48,7 +48,8 @@ Cargo's default target directory. Start it with fictional data first:
 panel/target/debug/volume-scout-panel --demo
 ```
 
-In the demo, press **Ctrl+E** four times and open Zen's **Journal**. On
+Open **Demo** in the title bar for the keyboard shortcuts and the button
+to add Studio. Press **Ctrl+E** four times and open Zen's **Journal**. On
 one of its four playbacks, look for a gain drop, a mute change, then
 two ceiling changes across a break in gain tracking. Reception numbers
 are local to your run. Press **Ctrl+E** nine more times and select the

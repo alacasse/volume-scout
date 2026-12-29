@@ -95,6 +95,7 @@ struct Record {
     cells: [String; 4],
     details: String,
     presentation: Option<Presentation>,
+    link_states: Vec<String>,
     search: String,
 }
 
@@ -119,65 +120,216 @@ fn mute(lang: Lang, value: Option<bool>) -> &'static str {
     }
 }
 
-fn values(lang: Lang, levels: &Levels) -> String {
-    let number = |n: Option<f64>| n.map_or_else(|| lang.level(None), |n| exact(lang, n));
-    let vector = |v: &[f64]| {
-        v.iter()
-            .map(|n| exact(lang, *n))
-            .collect::<Vec<_>>()
-            .join(" · ")
-    };
-    let channels = levels
-        .channels
-        .as_deref()
-        .map_or_else(|| lang.tr("unknown", "inconnus").to_owned(), vector);
-    let positions = levels.map.as_ref().map_or_else(
-        || lang.tr("unknown", "inconnues").to_owned(),
-        |labels| {
-            labels
-                .iter()
-                .map(|s| s.replace(char::is_control, " "))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        },
-    );
-    let mut text = format!(
-        "Gain {} · {} {} · {}\n{}  {channels}\nPositions  {positions}",
-        number(levels.gain),
-        lang.tr("Ceiling", "Plafond"),
-        number(levels.ceiling),
-        mute(lang, levels.mute),
-        lang.tr("Channels", "Canaux")
-    );
-    if let Some(floor) = levels.floor {
-        text.push_str(&format!(
-            "\n{} {}",
+struct Receipt {
+    previous: u64,
+    event: u64,
+    connection: u64,
+    date: String,
+    supplemental: Vec<Supplement>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Supplement {
+    name: &'static str,
+    previous: String,
+    event: Option<String>,
+}
+
+impl Receipt {
+    fn new(lang: Lang, c: &Comparison, date: Option<&glib::DateTime>) -> Self {
+        // Follow the panel language even when the process locale differs.
+        let date = date.map_or_else(
+            || lang.tr("Unknown", "Inconnue").to_owned(),
+            |date| {
+                let months = match lang {
+                    Lang::En => [
+                        "January",
+                        "February",
+                        "March",
+                        "April",
+                        "May",
+                        "June",
+                        "July",
+                        "August",
+                        "September",
+                        "October",
+                        "November",
+                        "December",
+                    ],
+                    Lang::Fr => [
+                        "janvier",
+                        "février",
+                        "mars",
+                        "avril",
+                        "mai",
+                        "juin",
+                        "juillet",
+                        "août",
+                        "septembre",
+                        "octobre",
+                        "novembre",
+                        "décembre",
+                    ],
+                };
+                let month = months[date.month() as usize - 1];
+                let day = date.day_of_month();
+                let year = date.year();
+                match lang {
+                    Lang::En => format!("{month} {day}, {year}"),
+                    Lang::Fr => format!("{day} {month} {year}"),
+                }
+            },
+        );
+        Self {
+            previous: c.before.as_ref().expect("retained comparison").received,
+            event: c.after.received,
+            connection: c.after.epoch.0,
+            date,
+            supplemental: Vec::new(),
+        }
+    }
+
+    fn gap(&self) -> bool {
+        self.event.saturating_sub(self.previous) > 1
+    }
+
+    fn add<T: PartialEq + ?Sized>(
+        &mut self,
+        name: &'static str,
+        a: Option<&T>,
+        b: Option<&T>,
+        unknown: &'static str,
+        render: impl Fn(&T) -> String,
+    ) {
+        if a.is_some() || b.is_some() {
+            self.supplemental.push(Supplement {
+                name,
+                previous: a.map_or_else(|| unknown.to_owned(), &render),
+                event: (a != b).then(|| b.map_or_else(|| unknown.to_owned(), render)),
+            });
+        }
+    }
+
+    // Retention can remove a setting from the table without removing the
+    // comparison. Keep those values accessible but out of the search index.
+    fn complete(
+        &mut self,
+        lang: Lang,
+        c: &Comparison,
+        fields: Fields,
+        diagram: bool,
+        recovered_sides: bool,
+    ) {
+        let a = &c.before.as_ref().expect("retained comparison").levels;
+        let b = &c.after.levels;
+        let number = |n: &f64| exact(lang, *n);
+        let vector = |v: &[f64]| v.iter().map(number).collect::<Vec<_>>().join(" · ");
+        let flag = |v: &bool| {
+            if *v {
+                lang.tr("On", "Activée")
+            } else {
+                lang.tr("Off", "Désactivée")
+            }
+            .to_owned()
+        };
+        let unknown = lang.tr("Unknown", "Inconnu");
+        let settings = fields.settings;
+        let channel_event = settings.channels || settings.map;
+        let translated = |levels: &Levels| {
+            levels
+                .map
+                .as_deref()
+                .and_then(crate::model::stereo_reversed)
+                .is_some()
+        };
+        if diagram
+            || (c.map == FieldChange::Changed && !channel_event)
+            || (c.map != FieldChange::Changed && (translated(a) || translated(b)))
+        {
+            self.add(
+                lang.tr(
+                    "Position codes in received order",
+                    "Codes de position dans l’ordre reçu",
+                ),
+                a.map.as_deref(),
+                b.map.as_deref(),
+                lang.tr("Unknown", "Inconnus"),
+                |map| map.join(" · ").replace(char::is_control, " "),
+            );
+        }
+        if !fields.gain && c.gain == FieldChange::Changed {
+            self.add("Gain", a.gain.as_ref(), b.gain.as_ref(), unknown, number);
+        }
+        if !fields.ceiling && c.ceiling == FieldChange::Changed {
+            self.add(
+                lang.tr("Ceiling", "Plafond"),
+                a.ceiling.as_ref(),
+                b.ceiling.as_ref(),
+                unknown,
+                number,
+            );
+        }
+        if !settings.mute && c.mute == FieldChange::Changed {
+            self.add(
+                lang.tr("Mute", "Sourdine"),
+                a.mute.as_ref(),
+                b.mute.as_ref(),
+                lang.tr("Unknown", "Inconnue"),
+                flag,
+            );
+        }
+        if recovered_sides || (!channel_event && c.channels == FieldChange::Changed) {
+            self.add(
+                if recovered_sides {
+                    lang.tr(
+                        "Unchanged levels in received order",
+                        "Niveaux inchangés dans l’ordre reçu",
+                    )
+                } else {
+                    lang.tr("Channels", "Canaux")
+                },
+                a.channels.as_deref(),
+                b.channels.as_deref(),
+                lang.tr("Unknown", "Inconnus"),
+                vector,
+            );
+        }
+        self.add(
             lang.tr("Floor", "Plancher"),
-            exact(lang, floor)
-        ));
-    }
-    if let Some(locked) = levels.locked {
-        text.push_str(if locked {
-            lang.tr("\nVolume locked", "\nVolume verrouillé")
-        } else {
-            lang.tr("\nVolume unlocked", "\nVolume déverrouillé")
-        });
-    }
-    if let Some(state) = levels.soft_mute {
-        text.push_str(&format!(
-            "\n{} · {}",
-            lang.tr("Software", "Logiciel"),
-            mute(lang, Some(state))
-        ));
-    }
-    if let Some(v) = &levels.soft_channels {
-        text.push_str(&format!(
-            "\n{}  {}",
+            a.floor.as_ref(),
+            b.floor.as_ref(),
+            unknown,
+            number,
+        );
+        self.add(
+            lang.tr("Volume lock", "Verrouillage du volume"),
+            a.locked.as_ref(),
+            b.locked.as_ref(),
+            unknown,
+            |v| {
+                if *v {
+                    lang.tr("On", "Activé")
+                } else {
+                    lang.tr("Off", "Désactivé")
+                }
+                .to_owned()
+            },
+        );
+        self.add(
+            lang.tr("Software mute", "Sourdine logicielle"),
+            a.soft_mute.as_ref(),
+            b.soft_mute.as_ref(),
+            lang.tr("Unknown", "Inconnue"),
+            flag,
+        );
+        self.add(
             lang.tr("Software channels", "Canaux logiciels"),
-            vector(v)
-        ));
+            a.soft_channels.as_deref(),
+            b.soft_channels.as_deref(),
+            lang.tr("Unknown", "Inconnus"),
+            vector,
+        );
     }
-    text
 }
 
 fn settings_details(lang: Lang, c: &Comparison, fields: Settings, details: &mut String) -> String {
@@ -235,21 +387,6 @@ fn settings_details(lang: Lang, c: &Comparison, fields: Settings, details: &mut 
             }
         }
     }
-    // Index the actual changes and references, not the repeated field
-    // headings in both readings. Preserve searches for the current mute.
-    let summary_end = details.len();
-    for (label, reading) in [
-        (lang.tr("Before", "Avant"), before),
-        (lang.tr("After", "Après"), after),
-    ] {
-        details.push_str(&format!(
-            "\n{label} · {} {}\n{}",
-            lang.tr("Reception", "Réception"),
-            reading.received,
-            values(lang, &reading.levels)
-        ));
-    }
-    let references = details.len();
     details.push_str(&format!(
         "\n{} {} · {} {} · {} {}",
         lang.tr("Before", "Avant"),
@@ -260,15 +397,15 @@ fn settings_details(lang: Lang, c: &Comparison, fields: Settings, details: &mut 
         after.epoch.0
     ));
     details.push_str(lang.tr("\nOrigin unknown", "\nOrigine inconnue"));
-    format!(
-        "{} {} {}",
-        &details[..summary_end],
-        &details[references..],
-        mute(lang, after.levels.mute)
-    )
+    format!("{details} {}", mute(lang, after.levels.mute))
 }
 
 impl Record {
+    fn order_by_rank(&self) -> Option<bool> {
+        let channels = self.presentation.as_ref()?.channels.as_ref()?;
+        Some(channels.order.as_ref()?.same_ranks())
+    }
+
     fn in_scope(&self, app: Option<ApplicationId>) -> bool {
         app.is_none() || self.app == app
     }
@@ -287,6 +424,7 @@ impl Record {
         let title = e.label.replace('\0', "�");
         let mut changes = Vec::new();
         let mut presentation = None;
+        let mut link_states = Vec::new();
         let timestamp = format("%Y-%m-%d  %H:%M:%S");
         let reference = format!(
             "{id}  ·  {} {}",
@@ -312,6 +450,7 @@ impl Record {
         let mut summary = None;
         if let Some((before, after)) = &e.path {
             let (caption, description) = lang.history_links(before, after);
+            link_states.extend([before, after].map(|view| lang.connections(Some(view))));
             if let Some(start) = e.interrupted_at {
                 changes.push(format!(
                     "{caption}\n{}",
@@ -351,6 +490,7 @@ impl Record {
                     ));
                 }
                 Marker::Resumed(view) => {
+                    link_states.push(lang.connections(Some(view)));
                     changes.push(
                         lang.tr("Link tracking\nresumed", "Suivi des liaisons\nrepris")
                             .into(),
@@ -371,8 +511,22 @@ impl Record {
             }
         } else if let Some(c) = &e.comparison {
             let mut terms = settings_details(lang, c, e.settings, &mut details);
-            details.push_str(&format!(" · {timestamp}"));
-            let display = Presentation::new(lang, c, Fields::of(e), &mut terms);
+            let receipt = Receipt::new(lang, c, date.as_ref());
+            let previous = receipt.previous;
+            // Keep searches for the original references separate from display.
+            let number = lang.tr("No.", "Nº");
+            let aliases = format!(
+                "{}  {number} {previous}\n{}  {number} {}\n{}  {number} {}\n{}  {}\n{reference}  ·  {title}  ·  {timestamp}",
+                lang.tr("Previous reading", "Relevé précédent"),
+                lang.tr("Event reading", "Relevé de l’événement"),
+                c.after.received,
+                lang.tr("Audio connection", "Connexion audio"),
+                c.after.epoch.0,
+                lang.tr("Origin of change", "Origine du changement"),
+                lang.tr("Unknown", "Inconnue")
+            );
+            terms.push_str(&format!(" {aliases} {}", receipt.date));
+            let display = Presentation::new(lang, c, Fields::of(e), &mut terms, receipt);
             summary = Some(terms);
             changes.push(display.summary.clone());
             presentation = Some(display);
@@ -388,6 +542,7 @@ impl Record {
             cells: [format("%H:%M:%S"), id, title, change],
             details,
             presentation,
+            link_states,
         }
     }
 
@@ -419,6 +574,7 @@ impl Record {
             cells: [String::new(), String::new(), title, level],
             details,
             presentation: None,
+            link_states: Vec::new(),
         }
     }
 }
@@ -558,12 +714,16 @@ struct Data {
 }
 
 struct View {
+    light: Cell<bool>,
+    frame: Box,
+    dock: Box,
     lang: Lang,
     source: Box,
     restoring: Cell<bool>,
     list_restore: ScrollRestore,
     detail_restore: ScrollRestore,
-    controls: Box,
+    top: Box,
+    tools: ScrolledWindow,
     reveal: Button,
     reset: Button,
     filters: FlowBox,
@@ -571,6 +731,7 @@ struct View {
     scope: Label,
     search: SearchEntry,
     summary: Label,
+    common: Label,
     order: Button,
     split: adw::NavigationSplitView,
     returning: Cell<bool>,
@@ -578,8 +739,11 @@ struct View {
     scroll: ScrolledWindow,
     empty: Label,
     inspector: Box,
+    prompt: Label,
     display: Inspector,
     reading: ScrolledWindow,
+    stamp: Box,
+    clock: Label,
     position: Label,
     prev: Button,
     next: Button,
@@ -637,15 +801,121 @@ fn matching(
     (counts, shown)
 }
 
-fn journal_row(record: &Record) -> Box {
-    let line = Box::new(Orientation::Horizontal, 9);
-    line.set_margin_start(9);
-    line.set_margin_end(9);
-    line.set_margin_top(8);
-    line.set_margin_bottom(8);
+// Even a single opening can have observations under different identities.
+// Re-evaluate the header for every filter, search and incoming batch.
+fn common_identity(
+    scope: Option<ApplicationId>,
+    query: &str,
+    rows: &[Rc<Record>],
+) -> Option<String> {
+    let first = rows.first()?;
+    let app = first.app?;
+    let Key::Change(_, opening) = first.key else {
+        return None;
+    };
+    if let Some(scope) = scope {
+        if scope != app {
+            return None;
+        }
+    } else {
+        // A global free-text search keeps the identity on each row.
+        let digits = query.trim().strip_prefix('#')?;
+        if digits.parse::<u64>().ok()? != opening.0 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    rows.iter()
+        .all(|row| {
+            row.app == Some(app)
+                && row.cells[2] == first.cells[2]
+                && matches!(row.key, Key::Change(_, id) if id == opening)
+        })
+        .then(|| format!("{} · {}", first.cells[2], first.cells[1]))
+}
+
+fn event_symbol(record: &Record) -> gtk4::DrawingArea {
+    let f = record.fields;
+    // Retention can drop either category without changing the two readings.
+    let order = record.order_by_rank();
+    let symbol = gtk4::DrawingArea::builder()
+        .content_width(17)
+        .content_height(17)
+        .accessible_role(gtk4::AccessibleRole::Presentation)
+        .build();
+    symbol.set_draw_func(move |area, cr, _, _| {
+        cr.set_source_color(&area.color());
+        cr.set_line_width(1.5);
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        let stroke = |points: &[(f64, f64)]| {
+            cr.move_to(points[0].0, points[0].1);
+            for &(x, y) in &points[1..] {
+                cr.line_to(x, y);
+            }
+            let _ = cr.stroke();
+        };
+        if f.settings.tracking {
+            stroke(&[
+                (1., 9.),
+                (5., 9.),
+                (7., 2.),
+                (10., 15.),
+                (12., 9.),
+                (16., 9.),
+            ]);
+        } else if let Some(by_rank) = order {
+            for y in [4., 13.] {
+                let end = if by_rank { y } else { 17. - y };
+                stroke(&[(1., y), (5., y), (12., end), (16., end)]);
+                stroke(&[(13., end - 3.), (16., end), (13., end + 3.)]);
+            }
+        } else if f.settings.channels || f.settings.map {
+            for (y, x) in [(3., 6.), (8., 11.), (13., 5.)] {
+                stroke(&[(2., y), (15., y)]);
+                stroke(&[(x, y - 2.), (x, y + 2.)]);
+            }
+        } else {
+            for (x, y) in [(2., 11.), (6., 8.), (10., 5.), (14., 2.)] {
+                stroke(&[(x, 14.), (x, y)]);
+            }
+        }
+    });
+    symbol
+}
+
+fn journal_row(
+    record: &Record,
+    common: &Label,
+    split: &adw::NavigationSplitView,
+    light: bool,
+) -> Box {
+    let line = Box::new(Orientation::Horizontal, 5);
+    line.set_margin_start(6);
+    line.set_margin_end(6);
+    line.set_margin_top(7);
+    line.set_margin_bottom(7);
+    if light {
+        line.set_margin_start(13);
+        line.set_margin_end(8);
+        line.set_spacing(8);
+        line.set_margin_top(6);
+        line.set_margin_bottom(6);
+        line.set_height_request(46);
+    }
     let [time, id, title, summary] = &record.cells;
+    let summary = if light {
+        record
+            .presentation
+            .as_ref()
+            .and_then(|p| p.compact.as_deref())
+            .unwrap_or(summary)
+    } else {
+        summary
+    };
     let content = Box::new(Orientation::Vertical, 3);
     content.set_hexpand(true);
+    if light {
+        content.set_valign(gtk4::Align::Center);
+    }
     let name = Label::builder()
         .label(title)
         .xalign(0.)
@@ -654,8 +924,8 @@ fn journal_row(record: &Record) -> Box {
         .hexpand(true)
         .build();
     name.set_widget_name("history-app");
-    name.set_tooltip_text(Some(title));
     if let Some(imported) = &record.imported {
+        name.set_tooltip_text(Some(title));
         name.add_css_class("heading");
         content.append(&name);
         let key = Label::builder()
@@ -684,39 +954,82 @@ fn journal_row(record: &Record) -> Box {
 
     let f = record.fields;
     let (symbol, tone) = if f.path {
-        ("network-wired-symbolic", "vs-links")
+        ("network-wired-symbolic", "vs-h-symbol")
     } else if f.settings.tracking {
-        ("dialog-information-symbolic", "vs-tracking")
+        ("dialog-information-symbolic", "vs-amber")
+    } else if f.settings.map {
+        ("object-flip-horizontal-symbolic", "vs-lilac")
     } else if (1..=6).filter(|n| f.matches(*n)).count() > 1 {
-        ("view-grid-symbolic", "vs-mixed")
+        ("view-grid-symbolic", "vs-h-symbol")
     } else if f.settings.mute {
-        ("audio-volume-muted-symbolic", "vs-mute")
+        ("audio-volume-muted-symbolic", "vs-amber")
     } else if f.ceiling {
-        ("go-top-symbolic", "vs-ceiling")
-    } else if f.settings.map || f.settings.channels {
-        ("audio-speakers-symbolic", "vs-channels")
+        ("go-top-symbolic", "vs-wash")
+    } else if f.settings.channels {
+        ("audio-speakers-symbolic", "vs-lilac")
     } else {
-        ("audio-volume-high-symbolic", "vs-gain")
+        ("audio-volume-high-symbolic", "vs-h-symbol")
     };
-    let icon = gtk4::Image::from_icon_name(symbol);
-    icon.add_css_class("vs-badge");
-    icon.add_css_class(tone);
-    icon.set_valign(gtk4::Align::Start);
-    line.append(&icon);
-    let identity = Box::new(Orientation::Horizontal, 7);
-    identity.add_css_class("caption");
     let clock = Label::new(Some(time));
     clock.set_widget_name("history-time");
     clock.add_css_class("numeric");
+    clock.add_css_class("vs-time");
+    line.append(&clock);
+    let icon = if light && !f.path && (f.settings.map || (!f.settings.mute && !f.ceiling)) {
+        event_symbol(record).upcast::<gtk4::Widget>()
+    } else {
+        gtk4::Image::from_icon_name(symbol).upcast()
+    };
+    icon.add_css_class("vs-badge");
+    icon.add_css_class(tone);
+    icon.set_valign(gtk4::Align::Center);
+    split
+        .bind_property("collapsed", &icon, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
+    line.append(&icon);
+    // Retained rows must regain their identifiers if a later event no
+    // longer shares the same opening, application ID and displayed name.
+    // Keep both parts intact when they need separate lines. This is a
+    // label group: pointer and keyboard interaction belong to the row.
+    let identity = FlowBox::builder()
+        .can_target(false)
+        .can_focus(false)
+        .accessible_role(gtk4::AccessibleRole::Presentation)
+        .selection_mode(SelectionMode::None)
+        .activate_on_single_click(false)
+        .min_children_per_line(1)
+        .max_children_per_line(2)
+        .column_spacing(8)
+        .halign(gtk4::Align::Start)
+        .build();
+    identity.add_css_class("vs-h-identity");
     let opening = Label::builder()
         .label(id)
         .ellipsize(pango::EllipsizeMode::Middle)
         .build();
     opening.set_widget_name("history-opening");
     opening.add_css_class("vs-opening");
-    identity.append(&clock);
-    identity.append(&name);
+    opening.set_xalign(0.);
     identity.append(&opening);
+    identity.append(&name);
+    // Avoid obscuring the next row when both labels already fit.
+    content.set_has_tooltip(true);
+    content.connect_query_tooltip(move |_, _, _, _, tooltip| {
+        if !opening.is_mapped()
+            || !(opening.layout().is_ellipsized() || name.layout().is_ellipsized())
+        {
+            return false;
+        }
+        tooltip.set_text(Some(&format!("{} · {}", name.text(), opening.text())));
+        true
+    });
+    common
+        .bind_property("visible", &identity, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
     content.append(&identity);
     let caption = Label::builder()
         .wrap(true)
@@ -724,9 +1037,9 @@ fn journal_row(record: &Record) -> Box {
         .xalign(0.)
         .build();
     caption.set_widget_name("history-summary");
-    if let Some((main, note)) = summary.split_once('\n').filter(|_| !f.path) {
+    if let Some((main, note)) = summary.split_once('\n') {
         caption.set_markup(&format!(
-            "<b>{}</b>\n<small>{}</small>",
+            "<b>{}</b>\n{}",
             glib::markup_escape_text(main),
             glib::markup_escape_text(note)
         ));
@@ -743,18 +1056,128 @@ fn style(root: &Box) {
     root.add_css_class("vs-history");
     let css = gtk4::CssProvider::new();
     css.load_from_data(r#"
-        .vs-history .vs-filters button { padding: 5px 9px; border-radius: 18px; min-height: 21px; }
-        .vs-history .vs-filters button:checked { background: @accent_bg_color; color: @accent_fg_color; }
+        .vs-history .vs-filters button { padding: 4px 6px; border-radius: 20px; min-height: 21px; font-weight: 600; border: 1px solid alpha(currentColor, .21); }
+        .vs-history .vs-filters button:checked { background: #006557; color: white; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-filters button:checked { background: #304563; border-color: #94bdff; color: #f4f4f6; }
+        .vs-panel:not(.vs-high-contrast) .vs-history .vs-filters button:disabled,
+        .vs-panel:not(.vs-high-contrast) .vs-history .vs-filters button:disabled label { filter: none; opacity: 1; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-filters button:disabled { color: #888d9a; border-color: #404148; }
+        .vs-panel.vs-light:not(.vs-high-contrast) .vs-history .vs-filters button:disabled { color: #606b71; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-filters button:focus-visible { outline: 2px solid #94bdff; outline-offset: -2px; }
         .vs-history .vs-filters flowboxchild { padding: 2px; }
-        .vs-history .vs-badge { padding: 7px; border-radius: 10px; }
-        .vs-history .vs-opening { padding: 1px 5px; border-radius: 5px; font-weight: 600; }
-        .vs-history .vs-opening, .vs-history .vs-gain, .vs-history .vs-links { background-color: alpha(@accent_bg_color, 0.14); }
-        .vs-history .vs-channels, .vs-history .vs-mixed { background-color: alpha(#8184dc, 0.17); }
-        .vs-history .vs-tracking, .vs-history .vs-mute { background-color: alpha(#e69a37, 0.16); }
-        .vs-history .vs-ceiling { background-color: alpha(currentColor, 0.06); }
-        .vs-history .vs-block { border-radius: 10px; padding: 8px 10px; }
-        .vs-history .vs-journal row:selected { background-color: alpha(@accent_bg_color, 0.15); color: @window_fg_color; box-shadow: inset 3px 0 @accent_bg_color; }
-        .vs-history .vs-journal row:selected:focus-visible { outline: 2px solid @accent_bg_color; outline-offset: -2px; }
+        .vs-history .vs-badge { padding: 4px; border-radius: 8px; }
+        .vs-history .vs-h-identity, .vs-history .vs-h-source { font-size: 1em; font-weight: 500; padding: 1px 0; }
+        .vs-history .vs-h-identity flowboxchild { padding: 0; }
+        .vs-history .vs-opening { font-weight: 600; }
+        .vs-history .vs-h-symbol { padding: 2px; }
+        .vs-history .vs-time { font-weight: 600; }
+        .vs-history .vs-segments button { padding-left: 4px; padding-right: 4px; }
+        .vs-history .vs-journal row { border-radius: 10px; margin: 1px 5px; padding: 0; }
+        .vs-history .vs-journal row:selected { background: #dcf3eb; color: #00594d; box-shadow: inset 3px 0 #006557; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-journal row:hover { background-color: #303238; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-journal row:selected { background: #304563; color: #f4f4f6; box-shadow: inset 3px 0 #94bdff; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-journal row:selected:focus-visible { outline-color: #94bdff; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-journal row:not(:selected) .vs-h-identity,
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-journal row:not(:selected) .vs-time,
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-journal row:not(:selected) .vs-h-symbol,
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-source,
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-arrow { color: #b9bdc8; }
+        .vs-history .vs-journal row:selected:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+        .vs-history .vs-block { border-radius: 9px; padding: 5px 10px; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-card,
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-table,
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-journal { color: #f4f4f6; background-color: #27282d; }
+        .vs-history .vs-h-name { font-weight: 600; }
+        .vs-history .vs-h-heading { margin: 3px 0 10px; }
+        .vs-history .vs-h-heading .vs-h-title { font-size: 1.65em; font-weight: 750; }
+        .vs-history .vs-h-rule { padding: 8px 7px; border-bottom: 1px solid alpha(currentColor,.22); min-height: 27px; }
+        .vs-history .vs-h-matrix { border-top: 2px solid currentColor; }
+        .vs-history .vs-h-matrix .vs-h-stripe { background: alpha(currentColor,.08); padding: 6px 7px; font-weight: 650; min-height: 19px; }
+        .vs-history .vs-h-change { background: alpha(currentColor,.055); box-shadow: inset 3px 0 currentColor; min-height: 34px; }
+        .vs-history .vs-h-after { font-weight: 750; }
+        .vs-history .vs-h-missing { font-style: italic; }
+        .vs-history .vs-h-note { padding: 5px 7px; }
+        .vs-history .vs-h-key { font-size: 1.46em; font-weight: 710; }
+        .vs-history .vs-h-caption { font-weight: 520; }
+        .vs-history .vs-h-band { padding: 14px 16px; background: alpha(currentColor,.06); }
+        .vs-history .vs-h-symbol { min-width: 1.2em; min-height: 1.2em; }
+        .vs-history .vs-h-divider { background: alpha(currentColor,.22); }
+        .vs-history .vs-h-extra { padding-top: 9px; border-top: 1px solid alpha(currentColor,.22); }
+        .vs-panel.vs-light .vs-history .vs-h-band { background: #edf0ef; color: #22282a; }
+        .vs-panel.vs-light .vs-history .vs-h-key.vs-h-after { color: #a6370a; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-band { background: #303238; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-change { background: #293e53; box-shadow: inset 3px 0 #7ab2ff; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-after { color: #92c3ff; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-stripe { background: #30363a; color: #c3cbcf; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-missing { color: #c3cbcf; }
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-muted,
+        .vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-muted .vs-h-level { color: #ffadb3; }
+        .vs-panel.vs-light .vs-history .vs-h-matrix .vs-h-stripe { background: #e9eceb; color: #535d62; }
+        .vs-panel.vs-light .vs-history .vs-h-change { background: #fff1e9; box-shadow: inset 3px 0 #ed500d; }
+        .vs-panel.vs-light .vs-history .vs-h-heading .vs-h-title { margin-bottom: 0; }
+        .vs-panel.vs-light .vs-history .vs-h-muted .vs-h-level { color: #972933; }
+        .vs-panel.vs-light .vs-history .vs-h-missing { color: #535d62; }
+        .vs-history .vs-h-card { padding: 10px 12px; border-radius: 12px; background-color: @card_bg_color; border: 1px solid alpha(currentColor, .16); }
+        .vs-history expander.vs-h-card > title { font-weight: 600; }
+        .vs-panel.vs-high-contrast .vs-history .vs-journal row:selected, .vs-panel.vs-high-contrast .vs-history .vs-filters button:checked { background: @window_fg_color; color: @window_bg_color; }
+        .vs-panel.vs-high-contrast .vs-history .vs-block, .vs-panel.vs-high-contrast .vs-history .vs-h-card, .vs-panel.vs-high-contrast .vs-history .vs-filters button { border: 1px solid currentColor; }
+
+        .vs-panel.vs-light .vs-history { background: #fcfcfb; color: #212528; }
+        .vs-panel.vs-light .vs-history .vs-h-tools { padding: 10px 17px 8px; }
+        .vs-panel.vs-light .vs-history .vs-h-tools .title-3 { font-size: 1.54em; letter-spacing: -0.6px; }
+        .vs-panel.vs-light .vs-history .vs-h-tools .vs-segments button { padding: 5px 12px; }
+        .vs-panel.vs-light .vs-history.vs-h-narrow .vs-h-tools { padding: 6px; }
+        .vs-panel.vs-light .vs-history.vs-h-narrow .vs-h-tools .vs-segments button { padding: 5px 4px; }
+        .vs-panel.vs-light .vs-history.vs-h-narrow .vs-h-tools .title-3 { font-size: 1.26em; }
+        .vs-panel.vs-light .vs-history .vs-filters { padding: 0 8px; border-bottom: 1px solid #c8cbca; }
+        .vs-panel.vs-light .vs-history .vs-filters flowboxchild { padding: 0 2px; }
+        .vs-panel.vs-light .vs-history .vs-filters button { padding: 6px 3px; border: none; border-radius: 0; border-bottom: 3px solid transparent; background: transparent; min-height: 22px; color: #212528; }
+        .vs-panel.vs-light .vs-history .vs-filters button:hover { background-color: #eceeed; }
+        .vs-panel.vs-light .vs-history .vs-filters button:checked { border-bottom-color: #ef510f; color: #a73509; font-weight: 750; }
+        .vs-panel.vs-light .vs-history .vs-filters button:focus-visible { outline-offset: -3px; }
+        .vs-panel.vs-light .vs-history .vs-h-info, .vs-panel.vs-light .vs-history .vs-h-dock { background: #e8eae9; min-height: 41px; padding: 0 12px; color: #212528; }
+        .vs-panel.vs-light .vs-history .vs-h-dock { border-bottom: 1px solid #c8cbca; }
+        .vs-panel.vs-light .vs-history.vs-h-narrow .vs-h-dock { padding: 3px 6px; }
+        .vs-panel.vs-light .vs-history .vs-h-dock button { min-height: 28px; min-width: 28px; padding: 0; border-radius: 4px; }
+        .vs-panel.vs-light .vs-history .vs-h-dock button:not(.flat) { background: #fcfcfb; border: 1px solid #c8cbca; }
+        .vs-panel.vs-light .vs-history .vs-h-dock button:hover { background: #d8dcda; }
+        .vs-panel.vs-light .vs-history .vs-h-table { border-radius: 0; box-shadow: none; background: #e8eae9; color: #212528; }
+        .vs-panel.vs-light .vs-history .vs-h-info button { padding: 2px 4px; }
+        .vs-panel.vs-light .vs-history .vs-journal { background: #f3f4f3; color: #212528; }
+        .vs-panel.vs-light .vs-history .vs-journal row { border-radius: 0; margin: 0; border-bottom: 1px solid #d6dad8; }
+        .vs-panel.vs-light .vs-history .vs-journal row:hover { background: #e4e7e6; }
+        .vs-panel.vs-light .vs-history .vs-journal row:selected { background: #292e31; color: white; box-shadow: inset 4px 0 #ef510f; border-color: #292e31; }
+        .vs-panel.vs-light .vs-history .vs-journal row:selected:focus-visible { outline: 1px solid #ff9468; outline-offset: -2px; }
+        .vs-panel.vs-light .vs-history .vs-journal .vs-badge { background: transparent; color: #545b60; padding: 0; }
+        .vs-panel.vs-light .vs-history .vs-journal row:selected .vs-badge { color: #ff7840; }
+        .vs-panel.vs-light .vs-history .vs-time { font-family: monospace; font-weight: 500; font-size: .89em; }
+        .vs-panel.vs-light .vs-history .vs-journal row:not(:selected) .vs-time,
+        .vs-panel.vs-light .vs-history .vs-journal row:not(:selected) .vs-h-identity { color: #545b60; }
+        .vs-panel.vs-light .vs-history .vs-journal #history-summary { letter-spacing: -0.16px; }
+        .vs-panel.vs-light .vs-history #history-event-time { font-family: monospace; font-weight: 500; }
+        .vs-panel.vs-light .vs-history .vs-h-detail { background: #fcfcfb; color: #212528; }
+        .vs-panel.vs-light .vs-history #history-inspector { padding: 10px 13px; }
+        .vs-panel.vs-light .vs-history.vs-h-narrow #history-inspector { padding: 4px 0; }
+        .vs-panel.vs-light .vs-history .vs-h-card { border: none; padding: 0; background: transparent; border-radius: 0; }
+        .vs-panel.vs-light .vs-history .vs-h-card.vs-h-disclosure { border-top: 1px solid #c8cbca; padding: 11px 0; }
+        .vs-panel.vs-light .vs-history .vs-h-disclosure > title label { font-weight: 670; }
+        .vs-panel.vs-light .vs-history .vs-h-dock button { margin: 5px 0; }
+        .vs-panel.vs-light .vs-history .vs-h-dock .flat { padding: 0 7px; font-weight: 650; }
+        .vs-panel.vs-light .vs-history .vs-h-title { font-weight: 780; font-size: 1.77em; letter-spacing: -0.65px; margin-bottom: 10px; }
+        .vs-panel.vs-light .vs-history.vs-h-narrow .vs-h-title { font-size: 1.5em; }
+        .vs-panel.vs-light .vs-history .vs-h-source { color: #545b60; font-weight: 650; }
+        .vs-panel.vs-light .vs-history .vs-h-matrix { border-top: 2px solid #212528; }
+        .vs-panel.vs-light .vs-history .vs-h-stripe { background: #eceeed; color: #545b60; padding: 6px; font-weight: 600; }
+        .vs-panel.vs-light .vs-history .vs-h-rule { border-bottom: 1px solid #c8cbca; padding: 8px 6px; }
+        .vs-panel.vs-light .vs-history:not(.vs-h-narrow) .vs-h-level { font-size: 1.09em; }
+        .vs-panel.vs-light .vs-history.vs-h-narrow .vs-h-rule { padding: 5px; }
+        .vs-panel.vs-light .vs-history .vs-h-after { color: #a73509; font-weight: 700; }
+        .vs-panel.vs-light .vs-history .vs-h-muted { color: #93282c; font-weight: 700; }
+        .vs-panel.vs-light .vs-history .vs-h-foot { color: #545b60; border-top: 1px solid #c8cbca; padding-top: 10px; }
+        .vs-panel.vs-light .vs-history .vs-h-card.vs-h-body { padding-bottom: 12px; }
+        .vs-panel.vs-light .vs-history .vs-block { border-radius: 0; background: #eceeed; padding: 10px; border-left: 3px solid #78807e; }
+        .vs-panel.vs-light .vs-history .vs-block.vs-amber { background: #f8f1e4; color: #764612; border-color: #995a14; }
+        .vs-panel.vs-light .vs-history .vs-block.vs-mint { color: #212528; border-color: #ef510f; }
     "#);
     gtk4::style_context_add_provider_for_display(
         &root.display(),
@@ -772,26 +1195,29 @@ fn navigation(icon: &str, text: &str) -> Button {
 impl History {
     pub(super) fn new(lang: Lang) -> Self {
         let root = Box::new(Orientation::Vertical, 6);
-        root.set_margin_top(10);
-        root.set_margin_bottom(10);
-        root.set_margin_start(12);
-        root.set_margin_end(12);
+        root.set_margin_top(6);
+        root.set_margin_bottom(0);
+        root.set_margin_start(6);
+        root.set_margin_end(6);
         style(&root);
         let top = Box::new(Orientation::Horizontal, 8);
+        top.add_css_class("vs-h-tools");
+        let title = Box::new(Orientation::Horizontal, 4);
         let source = Box::new(Orientation::Horizontal, 0);
-        source.add_css_class("linked");
+        source.add_css_class("vs-segments");
         let window = ToggleButton::with_label(lang.tr("Window", "Fenêtre"));
         window.set_widget_name("history-window");
+        window.add_css_class("flat");
         let archive = ToggleButton::with_label(lang.tr("Imported", "Importé"));
+        archive.add_css_class("flat");
         archive.set_group(Some(&window));
         archive.set_widget_name("history-import");
         window.set_active(true);
         source.append(&window);
         source.append(&archive);
-        let controls = Box::new(Orientation::Vertical, 3);
         let filters = FlowBox::builder()
             .selection_mode(SelectionMode::None)
-            .min_children_per_line(1)
+            .min_children_per_line(2)
             .max_children_per_line(8)
             .build();
         filters.add_css_class("vs-filters");
@@ -799,7 +1225,7 @@ impl History {
             let button = ToggleButton::new();
             button.set_widget_name(&format!("history-filter-{name}"));
             button.add_css_class("flat");
-            button.add_css_class("caption");
+
             button.set_hexpand(true);
             filters.append(&button);
             button.parent().unwrap().set_focusable(false);
@@ -811,6 +1237,7 @@ impl History {
         buttons[0].set_active(true);
         let search = SearchEntry::builder().hexpand(true).build();
         search.set_widget_name("history-search");
+        search.set_width_chars(4);
         let scope = Label::builder()
             .xalign(0.)
             .single_line_mode(true)
@@ -818,21 +1245,40 @@ impl History {
             .ellipsize(pango::EllipsizeMode::End)
             .build();
         scope.add_css_class("title-3");
-        top.append(&scope);
-        top.append(&source);
-        root.append(&top);
-        controls.append(&search);
-        controls.append(&filters);
-        root.append(&controls);
+        title.append(&scope);
+        title.append(&source);
+        top.append(&title);
+        top.append(&search);
+        // The split determines stacking only after its first allocation.
+        // Isolate the toolbar's horizontal request during that transition
+        // while still reserving its full height above the list.
+        let tools = ScrolledWindow::builder()
+            .hscrollbar_policy(PolicyType::Never)
+            .vscrollbar_policy(PolicyType::Never)
+            .focusable(false)
+            .child(&top)
+            .build();
+        root.append(&tools);
+        root.append(&filters);
 
         let info = Box::new(Orientation::Horizontal, 6);
+        info.add_css_class("vs-h-info");
         let summary = Label::builder().xalign(0.).wrap(true).hexpand(true).build();
         summary.add_css_class("caption");
-        summary.add_css_class("dim-label");
+        summary.add_css_class("vs-muted");
         let order = Button::new();
         order.set_widget_name("history-sort");
         order.add_css_class("flat");
         order.add_css_class("caption");
+        let common = Label::builder()
+            .xalign(0.)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::Middle)
+            .single_line_mode(true)
+            .build();
+        common.set_widget_name("history-common");
+        common.add_css_class("vs-h-name");
+        info.append(&common);
         info.append(&summary);
         info.append(&order);
         info.set_margin_start(10);
@@ -842,11 +1288,12 @@ impl History {
 
         let table = Box::new(Orientation::Vertical, 0);
         table.add_css_class("card");
+        table.add_css_class("vs-h-table");
         table.append(&info);
         table.append(&gtk4::Separator::new(Orientation::Horizontal));
         let list = ListBox::builder()
             .selection_mode(SelectionMode::Browse)
-            .show_separators(true)
+            .show_separators(false)
             .build();
         list.set_widget_name("history-list");
         list.add_css_class("vs-journal");
@@ -870,13 +1317,14 @@ impl History {
         table.append(&scroll);
 
         let inspector = Box::new(Orientation::Vertical, 4);
-        let display = Inspector::new(lang);
+        let display = Inspector::new();
         let reading = ScrolledWindow::builder()
             .vexpand(true)
             .hscrollbar_policy(PolicyType::Never)
             .child(&display.root)
             .build();
-        let dock = Box::new(Orientation::Horizontal, 8);
+        let dock = Box::new(Orientation::Horizontal, 6);
+        dock.add_css_class("vs-h-dock");
         dock.set_margin_top(6);
         dock.set_margin_start(8);
         dock.set_margin_end(8);
@@ -890,19 +1338,25 @@ impl History {
             lang.tr("Previous row", "Ligne précédente"),
         );
         let next = navigation("go-down-symbolic", lang.tr("Next row", "Ligne suivante"));
-        let position = Label::builder()
-            .ellipsize(pango::EllipsizeMode::Middle)
-            .build();
-        position.add_css_class("caption");
+        let stamp = Box::new(Orientation::Horizontal, 6);
+        let clock = Label::new(None);
+        clock.set_widget_name("history-event-time");
+        clock.add_css_class("vs-h-name");
+        clock.add_css_class("numeric");
+        let position = Label::new(None);
+        position.add_css_class("vs-muted");
+        stamp.append(&clock);
+        stamp.append(&position);
         dock.append(&reveal);
-        dock.append(&position);
+        dock.append(&stamp);
         dock.append(&prev);
         dock.append(&next);
         inspector.append(&dock);
-        inspector.append(&gtk4::Separator::new(Orientation::Horizontal));
+
         inspector.append(&reading);
         let detail = Box::new(Orientation::Vertical, 0);
-        detail.add_css_class("card");
+        detail.add_css_class("vs-wash");
+        detail.add_css_class("vs-h-detail");
         detail.append(&inspector);
         let prompt = Label::new(Some(lang.tr("Select an event", "Choisissez un événement")));
         prompt.add_css_class("dim-label");
@@ -924,7 +1378,7 @@ impl History {
             ))
             .min_sidebar_width(290.)
             .max_sidebar_width(470.)
-            .sidebar_width_fraction(0.42)
+            .sidebar_width_fraction(0.40)
             .build();
         let adaptive = adw::BreakpointBin::builder()
             .child(&split)
@@ -942,10 +1396,14 @@ impl History {
         root.append(&adaptive);
 
         let view = Rc::new(View {
+            light: Cell::new(false),
+            frame: root.clone(),
+            dock,
             restoring: Cell::new(false),
             list_restore: ScrollRestore::default(),
             detail_restore: ScrollRestore::default(),
-            controls,
+            top,
+            tools,
             reset,
             reveal,
             lang,
@@ -955,6 +1413,7 @@ impl History {
             scope,
             search,
             summary,
+            common,
             order,
             split,
             returning: Cell::new(false),
@@ -962,8 +1421,11 @@ impl History {
             scroll,
             empty,
             inspector,
+            prompt,
             display,
             reading,
+            stamp,
+            clock,
             position,
             prev,
             next,
@@ -1005,12 +1467,35 @@ impl History {
                 view.search.grab_focus();
             }
         });
+        // Opening the disclosure is an explicit choice of the detail pane,
+        // even when a filter selected the row without a list activation.
+        let weak = Rc::downgrade(&view);
+        view.display
+            .technical
+            .connect_expanded_notify(move |technical| {
+                if technical.is_expanded()
+                    && let Some(view) = weak.upgrade()
+                {
+                    view.split.set_show_content(true);
+                }
+            });
         for property in ["collapsed", "show-content"] {
             let weak = Rc::downgrade(&view);
             view.split
                 .connect_notify_local(Some(property), move |_, _| {
                     if let Some(view) = weak.upgrade() {
                         view.layout();
+                        if property == "collapsed"
+                            && let Some(row) = view.list.selected_row()
+                            && let Some(record) = view.data.borrow().shown.get(row.index() as usize)
+                        {
+                            view.display.show(
+                                view.lang,
+                                record,
+                                view.light.get(),
+                                view.split.is_collapsed(),
+                            );
+                        }
                     }
                 });
         }
@@ -1104,6 +1589,16 @@ impl History {
             glib::Propagation::Proceed
         });
         root.add_controller(keys);
+        let manager = adw::StyleManager::for_display(&root.display());
+        let weak = Rc::downgrade(&view);
+        let update_style = move |style: &adw::StyleManager| {
+            if let Some(view) = weak.upgrade() {
+                view.set_light(!style.is_dark() && !style.is_high_contrast());
+            }
+        };
+        update_style(&manager);
+        manager.connect_dark_notify(update_style.clone());
+        manager.connect_high_contrast_notify(update_style);
         view.switch();
         Self {
             root,
@@ -1194,16 +1689,94 @@ impl View {
             .saved(self.reading.vadjustment().value());
     }
 
+    fn set_light(&self, light: bool) {
+        if self.light.replace(light) == light {
+            return;
+        }
+        let focused = self.list.focus_child().is_some();
+        self.save_offset();
+        let margin = if light { 0 } else { 6 };
+        self.frame.set_margin_start(margin);
+        self.frame.set_margin_end(margin);
+        self.frame.set_margin_top(margin);
+        self.frame.set_spacing(margin);
+        self.tools.set_hscrollbar_policy(if light {
+            PolicyType::External
+        } else {
+            PolicyType::Never
+        });
+        self.dock.set_margin_top(margin);
+        if let Some(info) = self.summary.parent() {
+            info.set_margin_top(if light { 0 } else { 5 });
+            info.set_margin_bottom(info.margin_top());
+            info.set_margin_start(if light { 0 } else { 10 });
+            info.set_margin_end(if light { 0 } else { 6 });
+        }
+        self.dock.set_margin_start(if light { 0 } else { 8 });
+        self.dock.set_margin_end(self.dock.margin_start());
+        self.inspector.set_spacing(if light { 0 } else { 4 });
+        self.display.set_light(light);
+        self.layout();
+        self.restoring.set(true);
+        self.render(true);
+        self.restoring.set(false);
+        if focused && let Some(row) = self.list.selected_row() {
+            row.grab_focus();
+        }
+    }
+
     fn layout(&self) {
         let narrow = self.split.is_collapsed();
-        self.controls
-            .set_visible(!(narrow && self.split.shows_content()));
-        self.reveal
-            .set_label(if narrow && self.filters.get_visible() {
+        self.top.set_orientation(if narrow {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        });
+        self.scope.set_hexpand(narrow);
+        self.scope.set_max_width_chars(if narrow { -1 } else { 26 });
+        self.stamp.set_orientation(self.top.orientation());
+        self.stamp.set_spacing(if narrow { 0 } else { 8 });
+        self.stamp.set_hexpand(!narrow);
+        self.position.set_xalign(if narrow { 0.5 } else { 0. });
+        self.reveal.set_hexpand(narrow);
+        let controls = !(narrow && self.split.shows_content());
+        self.tools.set_visible(controls || !self.light.get());
+        if narrow {
+            self.frame.add_css_class("vs-h-narrow");
+        } else {
+            self.frame.remove_css_class("vs-h-narrow");
+        }
+        self.top
+            .set_spacing(if self.light.get() && !narrow { 18 } else { 8 });
+        if let Some(title) = self.source.parent().and_downcast::<Box>() {
+            title.set_spacing(if self.light.get() && !narrow { 16 } else { 4 });
+        }
+        self.search.set_visible(controls);
+        // Hide the flow box itself. A hidden parent box would briefly
+        // request a zero-width measurement from it on expansion.
+        let window_history = self.order.get_visible();
+        self.filters.set_visible(controls && window_history);
+        if narrow {
+            let label = if window_history && !self.light.get() {
                 self.lang.tr("List & filters", "Liste et filtres")
             } else {
                 self.lang.tr("List", "Liste")
-            });
+            };
+            self.reveal.set_label(label);
+            self.reveal.set_tooltip_text(None);
+            self.reveal
+                .update_property(&[gtk4::accessible::Property::Label(label)]);
+        } else {
+            let label = self.lang.tr("Find selection", "Retrouver la sélection");
+            self.reveal.set_icon_name("view-list-symbolic");
+            self.reveal.set_tooltip_text(Some(label));
+            self.reveal
+                .update_property(&[gtk4::accessible::Property::Label(label)]);
+        }
+        if let Some(label) = self.reveal.child().and_downcast::<Label>() {
+            label.set_wrap(true);
+            label.set_justify(gtk4::Justification::Center);
+        }
     }
 
     fn switch(&self) {
@@ -1235,7 +1808,6 @@ impl View {
             lang.tr("Search or enter #11", "Texte ou #11")
         }));
         self.order.set_visible(!imported);
-        self.filters.set_visible(!imported);
         self.split.set_show_content(false);
         self.search.set_text(&query);
         self.buttons[filter].set_active(true);
@@ -1271,6 +1843,12 @@ impl View {
             .enumerate()
         {
             button.set_label(&format!("{name}  {count}"));
+            // Allow a long category to wrap instead of making every filter
+            // take a full row on a narrow screen with large text.
+            if let Some(label) = button.child().and_downcast::<Label>() {
+                label.set_wrap(true);
+                label.set_justify(gtk4::Justification::Center);
+            }
             button.set_sensitive(i == 0 || count > 0 || i == filter);
         }
         if !imported && oldest_first {
@@ -1302,16 +1880,43 @@ impl View {
             selected,
             reset && !self.restoring.get() && records.iter().any(|r| Some(r.key) == selected),
         );
+        let common = common_identity(app, &query, &shown);
+        self.common.set_text(common.as_deref().unwrap_or(""));
+        self.common.set_tooltip_text(common.as_deref());
+        self.common.set_visible(common.is_some());
+        self.summary.set_hexpand(common.is_none());
+        self.summary.set_wrap(common.is_none() || index.is_none());
+        self.summary.set_tooltip_text(Some(coverage));
+        let noun = if imported {
+            if total == 1 {
+                lang.tr("entry", "entrée")
+            } else {
+                lang.tr("entries", "entrées")
+            }
+        } else if total == 1 {
+            lang.tr("event", "événement")
+        } else {
+            lang.tr("events", "événements")
+        };
+        let summary = if common.is_some() {
+            count
+        } else if imported {
+            format!(
+                "{count} {noun} · {}",
+                lang.tr("File order", "Ordre du fichier")
+            )
+        } else {
+            format!("{count} {noun}")
+        };
         let notice = if selected.is_some() && index.is_none() && !shown.is_empty() {
             lang.tr(
                 "Selection unavailable. Select a row.",
                 "Sélection indisponible. Choisissez une ligne.",
             )
         } else {
-            coverage
+            &summary
         };
-        self.summary.set_text(&format!("{count}   ·   {notice}"));
-        let summary = format!("{count}   ·   {coverage}");
+        self.summary.set_text(notice);
         self.empty.set_text(if imported && data.failed {
             lang.tr(
                 "Could not read history",
@@ -1351,6 +1956,11 @@ impl View {
             self.display.clear();
             self.split.set_show_content(false);
         }
+        self.prompt.set_text(if shown.is_empty() {
+            lang.tr("No details available", "Aucun détail disponible")
+        } else {
+            lang.tr("Select an event", "Choisissez un événement")
+        });
         self.inspector.set_visible(index.is_some());
 
         // Keep surviving widgets and keyboard focus during a live burst.
@@ -1366,7 +1976,7 @@ impl View {
         }
         for (i, record) in shown.iter().enumerate() {
             if !retained.contains(&record.key) {
-                let row = journal_row(record);
+                let row = journal_row(record, &self.common, &self.split, self.light.get());
                 self.list.insert(&row, i as i32);
             }
         }
@@ -1414,16 +2024,18 @@ impl View {
         drop(data);
         self.inspector.set_visible(true);
         self.summary.set_text(&summary);
-        if self.display.show(self.lang, &record) {
+        if self.display.show(
+            self.lang,
+            &record,
+            self.light.get(),
+            self.split.is_collapsed(),
+        ) {
             self.detail_restore.restore(&self.reading, 0.);
         }
-        let count = format!("{} / {}", index + 1, len);
         let time = &record.cells[0];
-        self.position.set_text(&if time.is_empty() {
-            count
-        } else {
-            format!("{time} · {count}")
-        });
+        self.clock.set_visible(!time.is_empty());
+        self.clock.set_text(time);
+        self.position.set_text(&format!("{} / {len}", index + 1));
         self.prev.set_sensitive(index > 0);
         self.next.set_sensitive(index + 1 < len);
     }
@@ -1529,17 +2141,37 @@ mod tests {
                 .search
                 .contains("sans sourdine")
         );
-        assert_eq!(gain.details.matches("Channels  1× · 1×").count(), 2);
-        assert_eq!(gain.details.matches("Positions  FL · FR").count(), 2);
+        let overview = gain.presentation.unwrap();
+        assert!(overview.identical.contains(&("Channels", "1× · 1×".into())));
+        assert_eq!(
+            overview.receipt.supplemental,
+            [Supplement {
+                name: "Position codes in received order",
+                previous: "FL · FR".into(),
+                event: None,
+            }]
+        );
         assert_eq!(
             Record::live(Fr, &entries[1]).cells[3],
             "Sourdine activée\nPlafond inchangé à 10× · Gain inchangé à 0,25×"
         );
         let missing = Record::live(Fr, &entries[2]);
-        assert!(
-            missing
-                .details
-                .contains("Canaux  inconnus\nPositions  inconnues")
+        let event = missing.presentation.as_ref().unwrap();
+        assert_eq!(event.title, "Le plafond baisse");
+        assert_eq!(
+            event.tracking[0].values,
+            [
+                ("Gain", "0,25×".into()),
+                ("Sourdine", "Activée".into()),
+                ("Canaux", "1× · 1×".into()),
+                ("Positions", "Gauche · Droite".into())
+            ]
+        );
+        assert!(event.identical.is_empty() && event.missing.is_empty());
+        assert_eq!(event.receipt.supplemental[0].previous, "FL · FR");
+        assert_eq!(
+            event.receipt.supplemental[0].event.as_deref(),
+            Some("Inconnus")
         );
         assert!(
             missing
@@ -1552,14 +2184,22 @@ mod tests {
                 .details
                 .contains("Nouvelle référence · Gain, Sourdine, Canaux, Positions")
         );
-        assert!(
-            resumed
-                .details
-                .contains("Avant · Réception 44\nGain inconnu")
+        let recovery = resumed.presentation.as_ref().unwrap();
+        assert_eq!(
+            (recovery.receipt.previous, recovery.receipt.event),
+            (44, 45)
         );
-        assert!(resumed.details.contains("Après · Réception 45\nGain 1×"));
+        assert_eq!(recovery.receipt.supplemental[0].previous, "Inconnus");
+        assert_eq!(
+            recovery.receipt.supplemental[0].event.as_deref(),
+            Some("FL · FR")
+        );
+        assert!(recovery.tracking[0].values.contains(&("Gain", "1×".into())));
+        assert!(resumed.search.contains("gauche 1×"));
         assert!(!resumed.details.contains("0,25×"));
         assert_eq!(resumed.details.matches('→').count(), 1);
+        assert!(resumed.cells[3].contains("\n4 mesures de nouveau disponibles"));
+        assert!(missing.cells[3].contains("\n4 mesures indisponibles"));
     }
 
     #[test]
@@ -1585,6 +2225,22 @@ mod tests {
         assert_eq!(rows.len(), 5);
         assert!(rows[0].cells[3].contains("Ordre inversé, mêmes niveaux"));
         assert!(rows[1].cells[3].contains("changent de côté"));
+        assert_eq!(rows[0].order_by_rank(), Some(false));
+        assert_eq!(rows[1].order_by_rank(), Some(true));
+        let equal = settings_rows(&[
+            make(vec![1., 1.], front),
+            make(vec![1., 1.], Some(["FR", "FL"])),
+            make(vec![0., 1.], Some(["FL", "FL"])),
+        ]);
+        // Equal levels follow the known sides. Ambiguous positions do not
+        // establish a connection, even when the vector changed too.
+        assert_eq!(Record::live(Fr, &equal[0]).order_by_rank(), Some(false));
+        assert_eq!(Record::live(Fr, &equal[1]).order_by_rank(), None);
+        assert_eq!(
+            rows[1].presentation.as_ref().unwrap().compact.as_deref(),
+            Some("Les niveaux changent de côté\nGauche 0,5× · Droite 0×")
+        );
+        assert!(rows[2].presentation.as_ref().unwrap().compact.is_none());
         assert!(rows[1].fields.matches(6) && !rows[1].fields.matches(5));
         assert!(rows[2].cells[3].contains("Suivi interrompu · Positions"));
         assert!(!rows[2].cells[3].contains("Gauche"));
@@ -1593,6 +2249,133 @@ mod tests {
         assert!(!rows[3].fields.matches(7));
         assert!(rows[4].cells[3].contains("Suivi repris · Positions"));
         assert!(rows[4].cells[3].contains("Droite 1×") && !rows[4].cells[3].contains('→'));
+        let expected = [("Gauche", "0×".to_owned()), ("Droite", "1×".to_owned())];
+        assert_eq!(
+            rows[4].presentation.as_ref().unwrap().tracking[0].values[..2],
+            expected
+        );
+        let recovered = rows[4].presentation.as_ref().unwrap();
+        assert!(
+            !recovered
+                .identical
+                .iter()
+                .any(|(name, _)| *name == "Canaux")
+        );
+        assert_eq!(
+            recovered.receipt.supplemental,
+            [
+                Supplement {
+                    name: "Codes de position dans l’ordre reçu",
+                    previous: "Inconnus".into(),
+                    event: Some("FL · FR".into())
+                },
+                Supplement {
+                    name: "Niveaux inchangés dans l’ordre reçu",
+                    previous: "0× · 1×".into(),
+                    event: None
+                }
+            ]
+        );
+        let mut before = make(vec![0., 1.], None);
+        before.gain = Some(1.);
+        let mut after = make(vec![0., 1.], Some(["4", "3"]));
+        after.gain = Some(0.);
+        let baseline = settings_rows(&[before.clone(), after.clone()])
+            .pop()
+            .unwrap();
+        let display = Record::live(En, &baseline).presentation.unwrap();
+        assert_eq!(display.receipt.supplemental[1].previous, "0× · 1×");
+        assert!(display.baseline.contains(&("Left", "1×".into())));
+        // The gain change also retains this pair after tracking expires.
+        let mut series = vec![after.clone(), before.clone(), after.clone()];
+        before.gain = after.gain;
+        for _ in 0..100 {
+            series.extend([before.clone(), after.clone()]);
+        }
+        let expired = settings_rows(&series);
+        let retained = Record::live(En, &expired[1]);
+        assert!(retained.fields.gain && !retained.fields.settings.tracking);
+        let display = retained.presentation.unwrap();
+        assert_eq!(display.receipt.supplemental[1].previous, "0× · 1×");
+        assert!(display.tracking[0].values.contains(&("Left", "1×".into())));
+        let first_levels = settings_rows(&[
+            Levels {
+                map: Some(vec!["FL".into(), "FR".into()]),
+                ..Default::default()
+            },
+            make(vec![1., 0.], Some(["FR", "FL"])),
+        ]);
+        let first = Record::live(Fr, &first_levels[0]).presentation.unwrap();
+        assert_eq!(first.positions, Some(("FL · FR".into(), "FR · FL".into())));
+        assert!(first.tracking.is_empty() && first.channels.is_none());
+        assert_eq!(first.baseline, expected);
+        // A map can change as levels disappear or resume in reverse order.
+        let mut missing = make(vec![], Some(["FR", "FL"]));
+        missing.channels = None;
+        let burst = settings_rows(&[
+            make(vec![1., 1.], front),
+            missing.clone(),
+            make(vec![0., 1.], front),
+            missing,
+            make(vec![1., 0.], Some(["FR", "FL"])),
+        ]);
+        for event in &burst[..3] {
+            let display = Record::live(Fr, event).presentation.unwrap();
+            assert!(display.positions.is_some() && display.channels.is_none());
+        }
+        assert_eq!(
+            Record::live(Fr, &burst[1]).presentation.unwrap().tracking[0].values[..2],
+            expected
+        );
+        // The tracking quota expires independently. A retained position
+        // or gain change still needs the new reference on the same reading.
+        for missing_positions in [false, true] {
+            let mut known = make(vec![0., 1.], front);
+            known.gain = Some(1.);
+            let mut gap = known.clone();
+            if missing_positions {
+                gap.map = None;
+                gap.gain = Some(0.5);
+            } else {
+                gap.channels = None;
+                gap.map = Some(vec!["FR".into(), "FL".into()]);
+            }
+            let mut samples = vec![known.clone(), gap, known.clone()];
+            for index in 0..200 {
+                known.gain = (index % 2 == 1).then_some(1.);
+                samples.push(known.clone());
+            }
+            let retained = settings_rows(&samples);
+            let event = retained.iter().find(|e| e.received == 43).unwrap();
+            let row = Record::live(Fr, event);
+            assert!(row.fields.matches(if missing_positions { 1 } else { 6 }));
+            assert!(!row.fields.matches(7) && !row.search.contains("suivi repris"));
+            let display = row.presentation.unwrap();
+            assert!(display.channels.is_none());
+            assert_eq!(display.tracking[0].values[..2], expected);
+            assert!(!display.identical.iter().any(|(key, _)| *key == "Canaux"));
+        }
+        // A level vector can also return on its own, in reverse order.
+        for (map, by_side) in [(["4", "3"], true), (["FL", "FL"], false)] {
+            let levels = |channels| Levels {
+                map: Some(map.map(str::to_owned).to_vec()),
+                channels,
+                ..Default::default()
+            };
+            let events = settings_rows(&[
+                levels(Some(vec![0., 1.])),
+                levels(None),
+                levels(Some(vec![1., 0.])),
+            ]);
+            let row = Record::live(Fr, &events[1]);
+            let reference = &row.presentation.as_ref().unwrap().tracking[0].values;
+            if by_side {
+                assert_eq!(reference, &expected);
+            } else {
+                assert_eq!(reference, &[("Canaux", "1× · 0×".into())]);
+            }
+            assert!(!row.cells[3].contains('→'));
+        }
     }
 
     #[test]
@@ -1623,17 +2406,32 @@ mod tests {
         };
         assert!(event.key == Key::Change(42, PlaybackId(3)));
         assert!(!event.fields.matches(6));
+        assert_eq!(event.order_by_rank(), Some(false));
         assert!(event.cells[3].contains("Ordre inversé, mêmes niveaux"));
-        assert!(
-            event
-                .details
-                .contains("Canaux  0× · 0,5×\nPositions  FL · FR")
+        let display = event.presentation.as_ref().unwrap();
+        assert!(display.channels.as_ref().unwrap().order.is_some());
+        assert_eq!(
+            display.receipt.supplemental,
+            [Supplement {
+                name: "Codes de position dans l’ordre reçu",
+                previous: "FL · FR".into(),
+                event: Some("FR · FL".into())
+            }]
         );
-        assert!(
-            event
-                .details
-                .contains("Canaux  0,5× · 0×\nPositions  FR · FL")
-        );
+
+        // Conversely, losing the channel filter must not turn the same
+        // crossing into two straight arrows on the remaining position row.
+        readings.truncate(2);
+        let mut current = readings[1].clone();
+        for _ in 0..200 {
+            current.channels.as_mut().unwrap().reverse();
+            readings.push(current.clone());
+        }
+        let entries = settings_rows(&readings);
+        let event = Record::live(Fr, &entries[0]);
+        assert!(event.key == Key::Change(42, PlaybackId(3)));
+        assert!(event.fields.matches(6) && !event.fields.matches(5));
+        assert_eq!(event.order_by_rank(), Some(false));
     }
 
     #[test]
@@ -1649,10 +2447,12 @@ mod tests {
         let row = Record::live(Fr, &entries[0]);
         assert_eq!(row.cells[3], "Positions modifiées");
         assert!(row.fields.matches(6) && !row.fields.matches(5));
-        assert!(
-            row.details.contains("Positions  FL · FR")
-                && row.details.contains("Positions  FR · FL")
+        let display = row.presentation.unwrap();
+        assert_eq!(
+            display.positions,
+            Some(("FL · FR".into(), "FR · FL".into()))
         );
+        assert!(display.receipt.supplemental.is_empty());
 
         let surround = |names: [&str; 3], value| Levels {
             map: Some(names.map(String::from).to_vec()),
@@ -1706,20 +2506,57 @@ mod tests {
             assert_eq!(shown.len(), 1);
             let caption = &shown[0].cells[3];
             for part in [
-                "Gain 1× → 0×",
-                "Plafond 10× → 0×",
+                "Gain et plafond à 0×",
                 "Sourdine activée",
                 "Gauche 0× → 1×",
                 "Droite 1× → 0×",
             ] {
                 assert!(caption.contains(part), "{caption}");
             }
+            assert!(shown[0].details.contains("Gain   1× → 0×"));
+            assert!(shown[0].details.contains("Plafond de mixage   10× → 0×"));
         }
-        assert_eq!(rows[1].cells[1], "Flux #3");
-        assert!(
-            rows[1].cells[3].contains("Gain 0× → 1×\nSourdine maintenue · Plafond inchangé à 0×")
+        assert_eq!(
+            rows[0].presentation.as_ref().unwrap().compact.as_deref(),
+            Some("Gain et plafond à 0× · En sourdine\nGauche 0× → 1× · Droite 1× → 0×")
         );
+        assert_eq!(rows[1].cells[1], "Flux #3");
+        assert!(rows[1].cells[3].contains("Gain 0× → 1×\nSourdine maintenue · Plafond à 0×"));
         assert!(rows[1].details.contains("Avant 43 · Après 44"));
+    }
+
+    #[test]
+    fn mixed_rank_and_gain_keep_both_results_without_positions() {
+        let events = settings_rows(&[(1., 1.), (0.5, 0.)].map(|(gain, second)| Levels {
+            gain: Some(gain),
+            channels: Some(vec![1., second]),
+            ..Default::default()
+        }));
+        for (lang, gain, rank, unknown) in [
+            (
+                Fr,
+                "Gain 1× → 0,5×",
+                "Rang 2 1× → 0×",
+                "Positions indisponibles",
+            ),
+            (
+                En,
+                "Gain 1× → 0.5×",
+                "Index 2 1× → 0×",
+                "Positions unavailable",
+            ),
+        ] {
+            let rows = [Rc::new(Record::live(lang, &events[0]))];
+            for filter in [0, 1, 5] {
+                let (_, shown) = matching(&rows, None, "", filter);
+                let caption = &shown[0].cells[3];
+                assert!(caption.starts_with(gain), "{caption}");
+                assert!(
+                    caption.contains(rank) && caption.contains(unknown),
+                    "{caption}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1744,7 +2581,7 @@ mod tests {
             gain: Some(1.),
             ..second.clone()
         };
-        let events = settings_rows(&[first, second.clone(), second, last]);
+        let events = settings_rows(&[first.clone(), second.clone(), second.clone(), last]);
         let rows = events
             .iter()
             .map(|entry| Rc::new(Record::live(En, entry)))
@@ -1753,22 +2590,37 @@ mod tests {
         for filter in [1, 2, 4, 5, 6] {
             let (_, shown) = matching(&rows, None, "#3", filter);
             assert!(Rc::ptr_eq(&shown[0], &rows[0]));
-            assert!(shown[0].presentation.as_ref().unwrap().identical.is_empty());
+            let display = shown[0].presentation.as_ref().unwrap();
+            assert!(display.identical.is_empty());
+            assert_eq!(display.title, "5 settings changed together");
             assert!(shown[0].cells[3].contains("Order reversed, same levels"));
-            assert!(
-                shown[0]
-                    .details
-                    .contains("Channels  0.5× · 0×\nPositions  FR · FL")
+            assert!(display.channels.as_ref().unwrap().order.is_some());
+            assert_eq!(
+                display.receipt.supplemental[0].event.as_deref(),
+                Some("FR · FL")
             );
         }
+        let mut readings = vec![first, second.clone()];
+        for index in 0..200 {
+            let mut next = second.clone();
+            next.channels = Some(vec![if index % 2 == 0 { 1. } else { 0. }, 0.]);
+            readings.push(next);
+        }
+        let expired = settings_rows(&readings);
+        let retained = Record::live(En, &expired[0]);
+        assert!(!retained.fields.matches(5) && retained.fields.matches(6));
+        let display = retained.presentation.unwrap();
+        assert!(display.channels.is_some() && display.positions.is_some());
+        assert_eq!(display.title, "Several settings changed together");
+
         let gain = rows[1].presentation.as_ref().unwrap();
         assert_eq!(
             gain.identical,
             [
-                "Ceiling 0×",
-                "Muted",
-                "Channels  0.5× · 0×",
-                "Positions  FR · FL"
+                ("Ceiling", "0×".into()),
+                ("Mute", "On".into()),
+                ("Channels", "0.5× · 0×".into()),
+                ("Positions", "Right · Left".into())
             ]
         );
         assert!(rows[1].details.contains("Before 43 · After 44"));
@@ -1776,6 +2628,46 @@ mod tests {
 
     #[test]
     fn inspector_distinguishes_tiny_changes_and_never_infers_mute_or_cause() {
+        let event = settings_rows(&[10., 0.5].map(|ceiling| Levels {
+            gain: Some(0.5),
+            ceiling: Some(ceiling),
+            mute: Some(false),
+            channels: Some(vec![1., 1.]),
+            ..Default::default()
+        }));
+        let row = Record::live(Fr, &event[0]);
+        let overview = row.presentation.unwrap();
+        assert_eq!(overview.title, "Le plafond baisse");
+        assert_eq!(
+            overview.identical,
+            [
+                ("Gain", "0,5×".into()),
+                ("Sourdine", "Désactivée".into()),
+                ("Canaux", "1× · 1×".into())
+            ]
+        );
+        assert_eq!(overview.missing, [("Positions", "Inconnues")]);
+        let receipt = &overview.receipt;
+        assert_eq!(
+            (receipt.previous, receipt.event, receipt.connection),
+            (41, 42, 1)
+        );
+        assert!(!receipt.gap());
+        assert!(receipt.supplemental.is_empty());
+        let date = glib::DateTime::from_local(2026, 12, 9, 10, 0, 0.).unwrap();
+        let comparison = event[0].comparison.as_ref().unwrap();
+        let mut long = Receipt::new(En, comparison, Some(&date));
+        assert_eq!(long.date, "December 9, 2026");
+        long.event = u64::MAX;
+        assert!(long.gap());
+        long.previous = u64::MAX - 1;
+        assert!(!long.gap());
+        assert_eq!(
+            Receipt::new(Fr, comparison, Some(&date)).date,
+            "9 décembre 2026"
+        );
+        assert_eq!(Receipt::new(Fr, comparison, None).date, "Inconnue");
+        assert!(row.search.contains("avant 41") && row.search.contains("nº 42"));
         let rows = settings_rows(&[0.25001, 0.25002, 0.].map(|gain| Levels {
             gain: Some(gain),
             mute: (gain == 0.).then_some(false),
@@ -1783,11 +2675,16 @@ mod tests {
         }));
         let row = Record::live(Fr, &rows[0]);
         assert_eq!(row.cells[3], "Gain 0,25001× → 0,25002×");
-        assert!(row.details.contains("Sourdine inconnue"));
+        assert!(
+            row.presentation
+                .unwrap()
+                .missing
+                .contains(&("Sourdine", "Inconnue"))
+        );
         assert!(row.details.contains("Origine inconnue"));
         assert!(row.search.contains("zen") && row.search.contains("#3"));
         let row = Record::live(En, &rows[1]);
-        assert!(row.details.contains("→ 0×") && row.details.contains("Unmuted"));
+        assert!(row.details.contains("→ 0×") && row.search.contains("unmuted"));
         assert!(row.details.contains("Origin unknown"));
     }
 
@@ -1890,8 +2787,8 @@ mod tests {
             let selected = Rc::new(Record::live(lang, &entries[2]));
             let earlier = Record::live(lang, &entries[0]);
             let later = Rc::new(Record::live(lang, &entries[3]));
-            assert_eq!(earlier.presentation.unwrap().context, plain);
-            assert_eq!(selected.presentation.as_ref().unwrap().context, muted);
+            assert!(earlier.search.contains(&plain.to_lowercase()));
+            assert!(selected.search.contains(&muted.to_lowercase()));
             assert!(!selected.cells[3].to_lowercase().contains(alias));
             let shown = [later, selected.clone()];
             assert_eq!(selection(&shown, Some(selected.key), false), Some(1));
@@ -1974,6 +2871,33 @@ mod tests {
         assert!(row.in_scope(Some(a.id)));
         assert!(!row.in_scope(Some(b.id)));
         assert!(row.in_scope(None));
+        let exact = format!("#{}", e.opening.0);
+        let expected = Some(format!("{} · Playback #{}", a.label, e.opening.0));
+        assert_eq!(common_identity(None, &exact, &rows), expected);
+        assert_eq!(common_identity(Some(a.id), "", &rows), expected);
+        assert_eq!(common_identity(Some(a.id), "Radio", &rows), expected);
+        assert!(common_identity(None, "", &rows).is_none());
+        assert!(common_identity(Some(a.id), "", &[]).is_none());
+        let mut other = e.clone();
+        other.opening = PlaybackId(e.opening.0 + 1);
+        other.received += 1;
+        let openings = [rows[0].clone(), Rc::new(Record::live(En, &other))];
+        assert!(common_identity(Some(a.id), "", &openings).is_none());
+        let (_, subset) = matching(&openings, Some(a.id), &exact, 0);
+        assert_eq!(common_identity(Some(a.id), &exact, &subset), expected);
+        assert!(common_identity(None, "Radio", &rows).is_none());
+        // Simulate a burst, the next filtered subset, and a late rename.
+        e.app = Some(b.id);
+        e.received += 1;
+        let burst = [rows[0].clone(), Rc::new(Record::live(En, &e))];
+        assert!(common_identity(None, &exact, &burst).is_none());
+        assert!(common_identity(Some(a.id), "", &burst).is_none());
+        assert!(common_identity(None, &exact, &burst[1..]).is_some());
+        e.app = Some(a.id);
+        e.label = "Radio 2".into();
+        let renamed = [rows[0].clone(), Rc::new(Record::live(En, &e))];
+        assert!(common_identity(None, &exact, &renamed).is_none());
+        assert!(common_identity(Some(a.id), "", &renamed).is_none());
         e.app = None;
         assert!(!Record::live(En, &e).in_scope(Some(a.id)));
         let imported = HistoryEntry {
@@ -2006,6 +2930,89 @@ mod tests {
         assert_eq!(ceiling.cells[3], "Ceiling 10× → 0.5×");
         assert!(!ceiling.search.contains("gain"));
         assert!(ceiling.details.contains("Mixing ceiling"));
+        let expected = [Supplement {
+            name: "Gain",
+            previous: "1×".into(),
+            event: Some("0×".into()),
+        }];
+        assert_eq!(ceiling.presentation.unwrap().receipt.supplemental, expected);
+        let initial = Levels {
+            gain: Some(1.),
+            ceiling: Some(10.),
+            ..Default::default()
+        };
+        let later = Levels {
+            gain: Some(0.),
+            ceiling: Some(0.5),
+            ..Default::default()
+        };
+        let mut levels = vec![initial, later.clone()];
+        for i in 0..200 {
+            levels.push(Levels {
+                gain: Some(if i % 2 == 0 { 1. } else { 0. }),
+                ..later.clone()
+            });
+        }
+        let first = Record::live(En, &settings_rows(&levels)[0]);
+        assert!(!first.fields.gain && first.fields.ceiling && !first.search.contains("gain"));
+        assert_eq!(first.presentation.unwrap().receipt.supplemental, expected);
+
+        let mut mixed = settings_rows(&[
+            Levels {
+                gain: Some(1.),
+                ceiling: Some(10.),
+                mute: Some(false),
+                channels: Some(vec![0., 1.]),
+                map: Some(vec!["3".into(), "4".into()]),
+                floor: Some(0.),
+                locked: Some(false),
+                soft_mute: Some(true),
+                ..Default::default()
+            },
+            Levels {
+                gain: Some(0.),
+                ceiling: Some(0.5),
+                mute: Some(true),
+                channels: Some(vec![1., 0.]),
+                map: Some(vec!["4".into(), "3".into()]),
+                floor: Some(0.),
+                locked: Some(true),
+                soft_channels: Some(vec![0., 0.1234567]),
+                ..Default::default()
+            },
+        ])
+        .pop()
+        .unwrap();
+        mixed.ceiling = None;
+        mixed.settings = Settings::default();
+        let retained = Record::live(En, &mixed);
+        assert!(
+            !retained.fields.matches(2)
+                && !retained.fields.matches(4)
+                && !retained.fields.matches(5)
+                && !retained.fields.matches(6)
+        );
+        let display = retained.presentation.unwrap();
+        let actual = display
+            .receipt
+            .supplemental
+            .iter()
+            .map(|x| (x.name, x.previous.as_str(), x.event.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            [
+                ("Position codes in received order", "3 · 4", Some("4 · 3")),
+                ("Ceiling", "10×", Some("0.5×")),
+                ("Mute", "Off", Some("On")),
+                ("Channels", "0× · 1×", Some("1× · 0×")),
+                ("Floor", "0×", None),
+                ("Volume lock", "Off", Some("On")),
+                ("Software mute", "On", Some("Unknown")),
+                ("Software channels", "Unknown", Some("0× · 0.1234567×")),
+            ]
+        );
+        assert!(!retained.search.contains("ceiling") && !retained.search.contains("0.1234567"));
     }
 
     #[test]

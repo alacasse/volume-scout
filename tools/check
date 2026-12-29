@@ -466,6 +466,7 @@ ui::cards::measurements::tests::reversed_maps_keep_ordered_values_and_missing_ma
 ui::cards::measurements::tests::identical_destination_labels_get_distinct_references
 ui::cards::measurements::tests::links_compare_channels_ports_and_states_without_using_source_ids
 ui::history::tests::mixed_event_retains_comparison_evidence_under_each_filter
+ui::history::tests::mixed_rank_and_gain_keep_both_results_without_positions
 ui::history::tests::inspector_distinguishes_tiny_changes_and_never_infers_mute_or_cause
 ui::history::tests::reference_readings_retain_both_sides_and_distinguish_tracking_from_changes
 ui::history::tests::mixed_reception_counts_once_and_keeps_context_under_each_filter

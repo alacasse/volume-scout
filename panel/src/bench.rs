@@ -112,15 +112,17 @@ fn mapped<T: IsA<Widget>>(root: &impl IsA<Widget>) -> Vec<T> {
     result
 }
 
-fn named<T: IsA<Widget>>(root: &impl IsA<Widget>, name: &str) -> T {
+fn optional_named<T: IsA<Widget>>(root: &impl IsA<Widget>, name: &str) -> Option<T> {
     let mut matches = mapped::<T>(root)
         .into_iter()
         .filter(|widget| widget.widget_name() == name);
-    let widget = matches
-        .next()
-        .unwrap_or_else(|| panic!("missing mapped {name}"));
+    let widget = matches.next();
     assert!(matches.next().is_none(), "duplicate mapped {name}");
     widget
+}
+
+fn named<T: IsA<Widget>>(root: &impl IsA<Widget>, name: &str) -> T {
+    optional_named(root, name).unwrap_or_else(|| panic!("missing mapped {name}"))
 }
 
 // A row keeps its opening ID when the card switches modes or reorders
@@ -387,8 +389,33 @@ fn controls(window: &libadwaita::Window) {
     emit("controls".into());
 }
 
+fn technical_readings(technical: &Expander, links: bool) -> String {
+    technical.set_expanded(true);
+    // Exclude the disclosure title, but include unnamed labels in its body.
+    // Filtering by widget name here could hide a second copy of a reading.
+    let body = technical.child().expect("missing disclosure content");
+    let labels = mapped::<Label>(&body);
+    if links {
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].widget_name(), "history-readings");
+    }
+    labels
+        .iter()
+        .map(|label| {
+            let text = label.text();
+            assert!(label.is_selectable() && !text.is_empty(), "{text}");
+            assert!(links || !text.contains(['|', '\n', '\t', '\r']));
+            text.replace('\n', "|")
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 fn inspect(window: &libadwaita::Window) {
     let list = named::<ListBox>(window, "history-list");
+    let links = named::<ToggleButton>(window, "history-filter-links").is_active();
+    let header = || optional_named::<Label>(window, "history-common").map(|label| label.text());
+    let common = header();
     let mut count = 0;
     for index in 0.. {
         let Some(row) = list.row_at_index(index) else {
@@ -397,13 +424,24 @@ fn inspect(window: &libadwaita::Window) {
         list.select_row(Some(&row));
         assert!(row.is_selected() && row.is_mapped());
         count += 1;
-        let cells = [
-            "history-time",
-            "history-opening",
-            "history-app",
-            "history-summary",
-        ]
-        .map(|name| named::<Label>(&row, name).text().replace('\n', "|"));
+        // A shared identity must stay visible and unchanged across selections.
+        // Mixed openings must identify every row independently.
+        assert_eq!(header(), common);
+        let cell = |name| named::<Label>(&row, name).text().replace('\n', "|");
+        let (opening, app) = if let Some(title) = &common {
+            for name in ["history-opening", "history-app"] {
+                assert!(optional_named::<Label>(&row, name).is_none(), "{name}");
+            }
+            let (app, opening) = title.rsplit_once(" · ").expect("invalid journal header");
+            (opening.to_owned(), app.to_owned())
+        } else {
+            (cell("history-opening"), cell("history-app"))
+        };
+        let cells = [cell("history-time"), opening, app, cell("history-summary")];
+        assert_eq!(
+            named::<Label>(window, "history-event-time").text(),
+            cells[0]
+        );
         // Selection can rebuild the inspector. Open the actual disclosure
         // for this row and read the selectable text inside it.
         let inspector = named::<gtk4::Box>(window, "history-inspector");
@@ -413,14 +451,11 @@ fn inspect(window: &libadwaita::Window) {
             .filter(|label| !label.is_ancestor(&technical))
             .map(|label| label.text().replace('\n', "|"))
             .collect::<Vec<_>>();
-        technical.set_expanded(true);
-        let details = named::<Label>(&technical, "history-readings");
-        assert!(details.is_selectable() && !details.text().is_empty());
         emit(format!(
             "row\t{}\t{}\t{}",
             cells.join("\t"),
             comparison.join("|"),
-            details.text().replace('\n', "|")
+            technical_readings(&technical, links)
         ));
     }
     let active: Vec<_> = mapped::<ToggleButton>(window)
@@ -433,7 +468,8 @@ fn inspect(window: &libadwaita::Window) {
         caption.split_whitespace().next_back().unwrap(),
         count.to_string()
     );
-    emit("inspected".into());
+    let identity = if common.is_some() { "common" } else { "rows" };
+    emit(format!("inspected\t{identity}"));
 }
 
 thread_local! {static HOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}

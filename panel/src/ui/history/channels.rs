@@ -7,8 +7,18 @@ pub(super) struct Channels {
     pub(super) summary: String,
     pub(super) note: String,
     pub(super) rows: Vec<(String, String, String)>,
+    pub(super) levels: Vec<Option<[f64; 2]>>,
     pub(super) trends: Vec<Option<&'static str>>,
     pub(super) order: Option<Order>,
+    pub(super) by_side: bool,
+}
+
+impl Channels {
+    // A returning map can leave equal numbers at the same index without
+    // establishing a comparison. Only combine values with a known trend.
+    pub(super) fn unchanged(&self, index: usize) -> bool {
+        self.trends[index].is_some() && self.levels[index].is_some_and(|[a, b]| a == b)
+    }
 }
 
 /// Each column lists (side, level) in the order received.
@@ -26,85 +36,78 @@ fn received(pair: [f64; 2], reversed: bool) -> [(usize, f64); 2] {
 }
 
 impl Order {
-    pub(super) fn widget(&self, lang: Lang) -> gtk::Box {
-        let root = gtk::Box::new(Vertical, 6);
+    pub(super) fn same_sides(&self) -> bool {
+        self.before[0] == self.after[1] && self.before[1] == self.after[0]
+    }
+
+    pub(super) fn same_ranks(&self) -> bool {
+        !self.same_sides() && self.before.map(|e| e.1) == self.after.map(|e| e.1)
+    }
+
+    // Connect equal indices only when the vector itself is unchanged.
+    // Otherwise follow each side across the reversal, including mixed edits.
+    pub(super) fn diagram(&self, lang: Lang) -> gtk::Box {
+        let by_rank = self.same_ranks();
+        let root = gtk::Box::new(Vertical, 0);
+        root.add_css_class("vs-h-rule");
         let grid = gtk::Grid::builder()
             .column_homogeneous(true)
-            .row_spacing(4)
+            .column_spacing(6)
             .build();
-        let names = [lang.tr("Left", "Gauche"), lang.tr("Right", "Droite")];
-        for (column, heading, entries) in [
-            (0, lang.tr("Before", "Avant"), self.before),
-            (2, lang.tr("After", "Après"), self.after),
-        ] {
-            let header = gtk::Label::new(Some(heading));
-            header.add_css_class("caption-heading");
-            grid.attach(&header, column, 0, 1, 1);
-            let stack = gtk::Box::new(Vertical, 0);
-            stack.set_homogeneous(true);
-            for (side, value) in entries {
-                let cell = gtk::Box::new(Vertical, 2);
-                cell.set_valign(gtk::Align::Center);
-                cell.set_margin_top(6);
-                cell.set_margin_bottom(6);
-                let name = gtk::Label::new(Some(names[side]));
-                name.add_css_class("caption-heading");
-                if side == 0 {
-                    name.add_css_class("accent");
-                }
-                cell.append(&name);
-                let level = gtk::Label::builder()
-                    .label(exact(lang, value))
+        for (column, entries) in [(0, self.before), (7, self.after)] {
+            let ends = gtk::Box::new(Vertical, 0);
+            ends.set_homogeneous(true);
+            for (side, level) in entries {
+                let name = [lang.tr("Left", "Gauche"), lang.tr("Right", "Droite")][side];
+                let value = exact(lang, level);
+                let label = gtk::Label::builder()
+                    .selectable(true)
+                    .label(if column == 0 {
+                        format!("{name}  {value}")
+                    } else {
+                        format!("{value}  {name}")
+                    })
+                    .xalign(if column == 0 { 1. } else { 0. })
                     .wrap(true)
-                    .wrap_mode(gtk::pango::WrapMode::Char)
-                    .justify(gtk::Justification::Center)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .build();
-                cell.append(&level);
-                stack.append(&cell);
+                label.set_margin_top(if by_rank { 9 } else { 15 });
+                label.set_margin_bottom(label.margin_top());
+                ends.append(&label);
             }
-            let frame = gtk::Frame::new(None);
-            frame.set_child(Some(&stack));
-            grid.attach(&frame, column, 1, 1, 1);
+            grid.attach(&ends, column, 0, 3, 1);
         }
         let lines = gtk::DrawingArea::new();
-        lines.add_css_class("accent");
+        lines.set_accessible_role(gtk::AccessibleRole::Presentation);
         let first_side = self.before[0].0;
-        let normal = grid.downgrade();
         lines.set_draw_func(move |area, cr, width, height| {
-            let Some(grid) = normal.upgrade() else { return };
-            let w = f64::from(width);
-            let h = f64::from(height);
-            let top = h * 0.25;
-            let bottom = h * 0.75;
-            let (left, right) = if first_side == 0 {
-                (top, bottom)
-            } else {
-                (bottom, top)
-            };
-            cr.set_line_width(2.5);
-            for (start, end, color, dash) in [
-                (left, right, area.color(), &[][..]),
-                (right, left, grid.color(), &[6., 3.][..]),
-            ] {
-                cr.set_source_color(&color);
-                cr.set_dash(dash, 0.);
-                cr.move_to(0., start);
-                cr.curve_to(w * 0.44, start, w * 0.56, end, w, end);
+            let (w, h) = (f64::from(width), f64::from(height));
+            for n in [0, 1] {
+                let y = h * (0.25 + f64::from(n) * 0.5);
+                let end = if by_rank { y } else { h - y };
+                let dashed = if by_rank {
+                    n == 1
+                } else {
+                    n != first_side as i32
+                };
+                cr.set_source_color(&area.color());
+                cr.set_line_width(if by_rank { 2. } else { 3. });
+                if dashed {
+                    cr.set_dash(&[7., 5.], 0.);
+                }
+                cr.move_to(4., y);
+                cr.curve_to(w * 0.44, y, w * 0.56, end, w - 4., end);
                 let _ = cr.stroke();
+                cr.set_dash(&[], 0.);
+                cr.set_source_color(&area.color());
+                for (x, y) in [(4., y), (w - 4., end)] {
+                    cr.arc(x, y, 3., 0., std::f64::consts::TAU);
+                    let _ = cr.fill();
+                }
             }
         });
-        grid.attach(&lines, 1, 1, 1, 1);
+        grid.attach(&lines, 3, 0, 4, 1);
         root.append(&grid);
-        let caption = gtk::Label::builder()
-            .label(lang.tr(
-                "Each line connects the same side. Rows follow the received order.",
-                "Chaque trait relie le même côté. Les lignes suivent l’ordre reçu.",
-            ))
-            .wrap(true)
-            .xalign(0.)
-            .build();
-        caption.add_css_class("caption");
-        root.append(&caption);
         root
     }
 }
@@ -118,7 +121,9 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
     let sides = [tr("Left", "Gauche"), tr("Right", "Droite")];
     let mut rows = Vec::new();
     let mut trends = Vec::new();
+    let mut levels = Vec::new();
     let mut order = None;
+    let mut by_side = false;
     let trend = |a: f64, b: f64| {
         use std::cmp::Ordering::*;
         Some(match b.partial_cmp(&a)? {
@@ -129,8 +134,10 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
     };
     let (title, note) = match (stereo(before), stereo(after)) {
         (Some((old, a)), Some((new, b))) => {
+            by_side = true;
             for (i, side) in sides.iter().enumerate() {
                 rows.push((side.to_string(), exact(lang, old[i]), exact(lang, new[i])));
+                levels.push(Some([old[i], new[i]]));
                 trends.push(trend(old[i], new[i]));
             }
             if a != b {
@@ -186,6 +193,7 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
         {
             for (i, side) in sides.iter().enumerate() {
                 rows.push((side.to_string(), "—".into(), exact(lang, new[i])));
+                levels.push(None);
                 trends.push(None);
             }
             (
@@ -212,6 +220,7 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
                     value(old),
                     value(new),
                 ));
+                levels.push(old.get(i).zip(new.get(i)).map(|(&a, &b)| [a, b]));
                 trends.push(match (old.get(i), new.get(i)) {
                     (Some(a), Some(b)) if before.map.is_some() || after.map.is_none() => {
                         trend(*a, *b)
@@ -276,8 +285,10 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
         summary,
         note: note.into(),
         rows,
+        levels,
         trends,
         order,
+        by_side,
     }
 }
 
@@ -299,15 +310,25 @@ mod tests {
         let b = levels(&[0.5, 0.], &["4", "3"]);
         let c = levels(&[0.5, 0.], &["3", "4"]);
         let preserved = compare(Lang::Fr, &a, &b);
+        assert!(preserved.by_side);
+        assert!(compare(Lang::En, &a, &c).by_side);
         assert_eq!(preserved.trends, [Some("Identique"); 2]);
+        assert_eq!(preserved.levels, [Some([0., 0.]), Some([0.5, 0.5])]);
         let diagram = preserved.order.unwrap();
+        assert!(diagram.same_sides() && !diagram.same_ranks());
         assert_eq!(diagram.before, [(0, 0.), (1, 0.5)]);
         assert_eq!(diagram.after, [(1, 0.5), (0, 0.)]);
         let swapped = compare(Lang::En, &b, &c);
         assert_eq!(swapped.trends, [Some("↗ Up"), Some("↘ Down")]);
+        assert_eq!(swapped.levels, [Some([0., 0.5]), Some([0.5, 0.])]);
         let diagram = swapped.order.unwrap();
+        assert!(!diagram.same_sides() && diagram.same_ranks());
         assert_eq!(diagram.before, [(1, 0.5), (0, 0.)]);
         assert_eq!(diagram.after, [(0, 0.5), (1, 0.)]);
+        let mixed = compare(Lang::En, &a, &levels(&[1., 0.], &["FR", "FL"]))
+            .order
+            .unwrap();
+        assert!(!mixed.same_sides() && !mixed.same_ranks());
         let ambiguous = levels(&[0., 1.], &["FR", "4"]);
         for other in [&c, &ambiguous, &Levels::default()] {
             assert!(compare(Lang::En, &a, other).order.is_none());
@@ -318,14 +339,25 @@ mod tests {
     fn trends_require_comparable_levels_and_no_position_resumption() {
         let a = levels(&[2., 0., 0.5], &[]);
         let b = levels(&[10., 0., 0., 1.], &[]);
+        let ranks = compare(Lang::Fr, &a, &b);
         assert_eq!(
-            compare(Lang::Fr, &a, &b).trends,
+            [0, 1, 2, 3].map(|i| ranks.unchanged(i)),
+            [false, true, false, false]
+        );
+        assert_eq!(
+            ranks.trends,
             [Some("↗ Hausse"), Some("Identique"), Some("↘ Baisse"), None]
         );
         let missing = levels(&[0., 1.], &[]);
         let known = levels(&[1., 0.], &["FL", "FR"]);
+        let stable = compare(Lang::En, &known, &levels(&[1., 0.5], &["FL", "FR"]));
+        assert!(stable.unchanged(0) && !stable.unchanged(1));
+        let partial = compare(Lang::En, &missing, &levels(&[0., 0.], &["FL", "FR"]));
+        assert_eq!(partial.levels[0], Some([0., 0.]));
+        assert!(!partial.unchanged(0));
         for other in [&missing, &Levels::default()] {
             let resumed = compare(Lang::En, other, &known);
+            assert!(!resumed.by_side);
             assert_eq!(resumed.trends, [None; 2]);
             assert_eq!(resumed.trends.len(), resumed.rows.len());
             assert!(resumed.order.is_none());
@@ -375,6 +407,7 @@ mod tests {
         let b = levels(&[0., 1., 0., 0.5], &[]);
         let display = compare(Lang::En, &a, &b);
         assert!(display.summary.contains("Index 4 1× → 0.5×"));
+        assert!(!display.by_side);
         assert_eq!(display.rows.len(), 4);
     }
 

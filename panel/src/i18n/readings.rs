@@ -4,7 +4,7 @@ use volume_scout_core::{Playback, ProfileStatus, SavedProfile};
 use volume_scout_observer::{Connections, Coverage, Destination, LinkState, NodeKind};
 
 impl Lang {
-    pub(super) fn link_state(self, state: LinkState) -> &'static str {
+    pub(crate) fn link_state(self, state: LinkState) -> &'static str {
         match state {
             LinkState::Unknown => self.tr("State unknown", "État inconnu"),
             LinkState::Error => self.tr("Error", "Erreur"),
@@ -17,7 +17,7 @@ impl Lang {
         }
     }
 
-    pub(super) fn destination(self, destination: &Destination) -> String {
+    pub(crate) fn destination(self, destination: &Destination) -> String {
         let kind = match destination.node.kind {
             NodeKind::Sink => self.tr("Logical output", "Sortie logique"),
             NodeKind::Intermediate => self.tr("Intermediate", "Intermédiaire"),

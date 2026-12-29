@@ -252,7 +252,7 @@ pub(super) fn readings(lang: Lang, open: &[Playback], data: &Snapshot) -> Vec<Me
                     .unwrap_or_else(|| lang.tr("Unknown", "Inconnu").into())
             };
             let view = data.connections.get(&p.id);
-            let mut path = lang.connections(view);
+            let mut path = super::connection_summary(lang, view);
             if let Some(view) = view
                 && view.coverage != Coverage::Lost
                 && view
@@ -596,7 +596,23 @@ mod tests {
         assert!(!original.differs(&route(&b).unwrap()));
         b.destinations[0].links[0].state = LinkState::Paused;
         assert!(original.differs(&route(&b).unwrap()));
-        b.destinations[0].links[0].state = LinkState::Active;
+        assert!(super::super::connection_summary(En, Some(&b)).starts_with("Links · Mixed states"));
+        for link in &mut b.destinations[0].links {
+            link.state = LinkState::Paused;
+        }
+        assert!(
+            super::super::connection_summary(Lang::Fr, Some(&b)).starts_with("Liaisons · En pause")
+        );
+        b.coverage = Coverage::Lost;
+        assert_eq!(
+            super::super::connection_summary(En, Some(&b)),
+            "Links unknown"
+        );
+        b.coverage = Coverage::Ready;
+        for link in &mut b.destinations[0].links {
+            link.state = LinkState::Active;
+        }
+        assert_eq!(Some(&original), route(&b).as_ref());
         b.destinations[0].links[0].output.channel = Some("MONO".into());
         assert!(original.differs(&route(&b).unwrap()));
         for channel in [Some("UNK".into()), Some("0".into()), None] {
