@@ -3,7 +3,9 @@
 from decimal import Decimal
 from weakref import ref
 
-from .common import MAX_GAIN, Gtk, Pango, accessible_label, draw_color, draw_gain, segmented_gauge
+from .common import (
+    MAX_GAIN, Gtk, Pango, accessible_label, draw_color, draw_gain, mute_icon_name, segmented_gauge,
+)
 from .home_widgets import (
     disclosure, journal, lookup, move_to, section, share_column, show, wrapping,
 )
@@ -34,10 +36,10 @@ def exact_level(app, value):
 
 def mute_state(app, mute):
     if mute is None:
-        return "dialog-question-symbolic", app.tr("Mute unknown")
-    if mute:
-        return "audio-volume-muted-symbolic", app.tr("Muted")
-    return "audio-volume-high-symbolic", app.tr("Unmuted")
+        title = app.tr("Mute unknown")
+    else:
+        title = app.tr("Muted") if mute else app.tr("Unmuted")
+    return mute_icon_name(mute), title
 
 
 def _describe(widget, text):

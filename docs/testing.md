@@ -328,6 +328,16 @@ prompt, rollback to the last confirmed choices and continued observation.
    In English with enlarged text, filter **Home** to YouTube Music before
    narrowing. **Ceiling**, **Details** and **Sources** should remain reachable
    without horizontal scrolling.
+7. In **History → Window** and the application's **Journal**, resize the
+   [same selected event](#check-direct-link-comparisons) through 360, 620
+   and 920 logical pixels. Repeat with a 17-point font. These are sample
+   widths. Check that every value stays with its label as columns stack.
+   Repeat in English and French, light and dark, high contrast and the
+   Terminal preview. Check keyboard order and copy a selected value.
+   In the isolated session, compare a synthetic gain change from 2× to
+   3×. The bars should have different lengths with aligned 1× marks.
+   Check that **Home** and **Saved settings** still mark values above
+   their fixed 1.5× scale and distinguish unknown gain from zero.
 
 ### Compare four playbacks
 
@@ -360,7 +370,7 @@ example numbers identify steps in the fixture, not IDs shared by clients.
    old map.
 4. At 52, check that **Gain**, **Ceiling**, **Mute** and **Channels**
    each find the same row. Even under **Gain**, all four changes must
-   appear together under one **Before** and **After** header. Check the
+   appear together with **Before** and **After** labels. Check the
    opposite channel trends and the unchanged positions. With the search
    and selection in place, use **Preferences** to switch between light
    and dark. Toggle high contrast in the simulated desktop. Check that the
@@ -377,7 +387,11 @@ example numbers identify steps in the fixture, not IDs shared by clients.
    Use Alt+Left to return to **Home**. Check the comparison mode,
    scroll position and current readings again.
 
-Check that a burst of channel changes cannot evict the gain history.
+Repeat the comparisons in **History → Window**. Try all seven filters,
+including [Links](#check-direct-link-comparisons). Check that a burst of
+channel changes cannot evict the gain history. When one category of a
+mixed event expires, its old search terms and filter match must disappear.
+Switch to **Imported** and back. Each source must keep its own selection.
 The [retention tests](../panel/src/recent.rs) exercise the quotas with
 synthetic events. The demo does not require a running diagnostic CLI.
 
@@ -421,29 +435,59 @@ verify that the global search is independent of the card lookup.
 
 ### Check direct link comparisons
 
-Use synthetic events on the isolated display. Repeat the checks in
-**History → Window** and in the application's **Journal**.
+Supply synthetic events on the isolated display. These examples use
+fixture numbers. Repeat in **History → Window** and in the application's
+**Journal**, starting in French with a dark palette.
 
-1. Start playback #5 with one FL link to a synthetic USB speaker node.
+1. Compare a ceiling increase on playback #6 with the removal below.
+   Raise the ceiling from 0.5× to 10× between readings 198 and 209.
+   Expect unchanged gain and stereo levels at 1×, mute off and positions
+   left then right. Expand **Reception details**. Check the explanation
+   of the gap, date, connection 2, unknown origin, raw position codes
+   3 and 4 and any additional controls supplied with the readings.
+2. Search for `#10` and choose **Links**. At reception 318, remove the
+   last visible link, a paused FR link to a USB speaker node. With the
+   disclosure closed, expect a total of 1 before and 0 after. **Paused**
+   belongs to FR **before** removal. Afterward the row should say
+   **Removed** and the inspector should report no visible links.
+   Expand **Reception details**. Check one **Event reading** (No. 318),
+   a separate **Event date** and `Removed · FR [1] → FR [2]` in
+   playback-to-destination order. Reject a repeated time or an invented
+   previous reception such as 317.
+3. Select part of a port label. [Resize](#resize-the-same-card), switch
+   palette, contrast and demo style, then append another event. Check
+   the query, filter, event selection, focus, selected text, scroll
+   position and open disclosure. Correct the selected event's evidence
+   without changing its ports. Check that stale text disappears and
+   focus returns to the disclosure if the focused label was replaced.
+   The same reception should stay selected until withdrawn. On withdrawal,
+   check that its details disappear.
+4. Start playback #5 with one FL link to a synthetic USB speaker node.
    At reception 111, keep FL and add FR to that node. Leave both states
    unknown. Search for `#5`, choose **Links** and select that event.
-   With **Direct links** closed, expect one destination, a change from
-   one link to two, FR added, FL kept and both states unknown.
-2. Expand **Direct links**. Check reception 111 and the local port pairs
-   `FL [1] → FL [2]` and `FR [3] → FR [4]`. No previous reception number
-   is available for this comparison. Select part of a port label. Switch
-   palette, contrast and demo style. Check the filter, selection, focus,
-   selected text, scroll position and open disclosure.
-3. Replace only the input port while keeping the channel and total count.
-   Expect a removal and an addition with distinct port numbers. Try two
-   nodes with the same name and check that they remain separate. Remove
+   With **Reception details** closed, expect one destination, a change from
+   one link to two, FR added, FL kept and both states unknown. Check
+   for a single **Kept · State unknown** value for FL.
+   Expand the disclosure. Check reception 111 and the local port pairs
+   `Added · FR [3] → FR [4]` and `Kept · FL [1] → FL [2]`. No previous
+   reception number is available for this comparison.
+5. Replace only the input port while keeping the channel and total count.
+   Expect a removal and an addition with distinct port numbers. Move
+   instead to another destination at the same total and check that each
+   change appears under the right destination, even with identical names.
+   Keep two FL pairs while removing FR. Change the state of one FL pair
+   between the two views. Check that both states belong to the correct
+   pair in the table and the disclosure. The other FL state should
+   appear once in each. Remove
    one of two parallel links between identical ports and check for one
-   removal and one retained link. Reordering alone must produce no event.
-4. Interrupt coverage, change the links and resume. Check that the
+   removal and one retained link. Reordering or changing only the state
+   must produce no event.
+6. Interrupt coverage, change the links and resume. Check that the
    interruption leaves the inventory unknown and the resumption lists
    observed links without inferring additions or removals across the gap.
    Check both marker references on the next change. Compare with a
-   complete empty view, which should explicitly show no visible links.
+   complete empty view on resumption, which should explicitly show no
+   visible links.
 
 ### Check the other demo controls
 
@@ -720,7 +764,8 @@ mute icon and text.
 Each changed setting must yield two rows for A. **Positions**, **Settings
 tracking** and **Links** must show zero and be disabled. **All** must show
 exactly the eight changes. Check each comparison and channel trend under
-the shared table header. Match the previous and event reading numbers in
+the shared table header or repeated **Before** and **After** labels.
+Match the previous and event reading numbers in
 **Reception details** to the worker trace. Check every visible label in
 the expanded disclosure, including unnamed labels. Compare the table,
 position codes, floor, lock and software settings with the private graph.
@@ -741,8 +786,13 @@ mixing ceilings must remain stable on both playbacks.
 The extra nodes are synthetic null sinks with different media classes.
 The excluded node declares `Audio/Source/Virtual`. No capture device is
 involved. The driver checks the **Links** rows and inspector against the
-playback IDs, reception numbers and observed links, then verifies that
-the comparison rejects altered histories. This run does not measure sound.
+playback IDs, reception numbers and observed links. It compares the
+collapsed table and the expanded port list separately. A false zero
+during an interruption, reversed **Before** and **After** labels or an
+incorrect port must fail the check. A separate synthetic transcript tests
+the checker with two FL paths to the same destination. Only one changes
+state. Swapping their input ports or assigning the state change to the
+wrong pair in either view must fail. This run does not measure sound.
 
 ### Private WirePlumber persistence
 

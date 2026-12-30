@@ -20,6 +20,24 @@ def channel_summary(rows, tr):
     return " · ".join(map(describe, (changed or rows)[:2])) + " · …"
 
 
+def channel_title(record, tr):
+    """Only name a single channel if the retained comparison establishes a trend."""
+    flags = record["filters"]
+    if not flags[4] or sum(flags) != 1:
+        return None
+    channels = record["comparison"]["channels"]
+    if not channels or channels["order"] or None in channels["trends"]:
+        return None
+    changes = [(row[0], trend) for row, trend in zip(channels["rows"], channels["trends"])
+               if trend != "same"]
+    if len(changes) != 1:
+        return None
+    name, trend = changes[0]
+    if trend == "up":
+        return tr("{channel} · Level rose", channel=name)
+    return tr("{channel} · Level fell", channel=name)
+
+
 def captions(record, tr):
     """Full caption and shorter search alias retained from earlier versions."""
     item = record["comparison"]
@@ -221,29 +239,46 @@ def journal_row(row, common, split):
 
 
 def link_heading(tr, links):
-    """Text shared by the inspector and search, independent of the row caption."""
-    kind = links["kind"]
-    old, new = links["before_count"], links["after_count"]
-    if kind == "interrupted":
+    """Describe actual occurrences, even when the totals cancel out."""
+    if links["kind"] == "interrupted":
         return tr("Link tracking interrupted"), [tr("The complete set of links is unknown.")]
-    if kind == "resumed":
-        title = tr("Link tracking resumed")
-        notes = [tr("Observed at resumption · {count}", count=new)]
+    old, new = links["before_count"], links["after_count"]
+    if links["kind"] == "resumed":
+        return tr("Link tracking resumed"), [tr("Observed at resumption · {count}", count=new)]
+
+    notes = [tr("After resumption")] if links["interrupted_at"] is not None else []
+    destinations = links["destinations"]
+    if old == 1 and new == 0:
+        title = tr("Last visible link removed")
+    elif old == new == 1:
+        title = tr("Link changed port") if len(destinations) == 1 else tr("Link changed destination")
     else:
-        title = tr("Links · {before} → {after}", before=old, after=new)
-        if old == new:
-            title = tr("Links · {count} → {count} · Ports changed", count=new)
-        notes = [tr("After resumption")] if links["interrupted_at"] is not None else []
-    if new == 0:
-        notes.append(tr("No visible links"))
+        counts = Counter(
+            item["kind"] for group in destinations for item in group["occurrences"]
+        )
+        changes = []
+        if counts["added"]:
+            changes.append(tr.plural("{n} link added", "{n} links added", counts["added"]))
+        if counts["removed"]:
+            changes.append(tr.plural("{n} link removed", "{n} links removed", counts["removed"]))
+        title = " · ".join(changes)
     return title, notes
 
 
-def link_receipts(tr, links, time):
+def link_aliases(tr, links, time):
+    """Keep former titles and the timestamped disclosure searchable."""
+    yield tr("Reception {number} · {date} · {time}", number=links["event"],
+             date=links["date"], time=time)
+    if links["kind"] == "change":
+        a, b = links["before_count"], links["after_count"]
+        if a == b:
+            yield tr("Links · {count} → {count} · Ports changed", count=b)
+        else:
+            yield tr("Links · {before} → {after}", before=a, after=b)
+
+
+def link_receipts(tr, links):
     event = links["event"]
-    yield "receipt", tr(
-        "Reception {number} · {date} · {time}", number=event, date=links["date"], time=time
-    )
     start, end = links["interrupted_at"], links["resumed_at"]
     if start is not None and start != event:
         yield "interruption", tr("Observation interrupted at {number}", number=start)
@@ -263,6 +298,18 @@ def link_groups(tr, links):
             name = tr("{number}. {name}", number=index, name=name)
             group = tr("Destination {number}", number=index)
         yield name, group, _link_ports(tr, destination["occurrences"])
+
+
+def _channel(tr, side):
+    a, b = side["output"], side["input"]
+    code = a["channel"]
+    if code and code == b["channel"]:
+        if code == "FL":
+            return tr("Left (FL)")
+        if code == "FR":
+            return tr("Right (FR)")
+        return code
+    return tr("{before} → {after}", before=code or a["label"], after=b["channel"] or b["label"])
 
 
 def _link_ports(tr, items):
@@ -286,23 +333,38 @@ def _link_ports(tr, items):
     for item in items:
         before, after = item["before"], item["after"]
         ports = endpoints(after or before)
-        if before and after and len(channels(item)) > 1:
+        channel = _channel(tr, after or before)
+        pairs = channels(item)
+        if len(pairs) > 1:
             ports = tr("Before · {before} / After · {after}", before=endpoints(before), after=ports)
-        if any(counts[key] > 1 for key in channels(item)):
-            match item["kind"]:
-                case "added":
-                    ports = tr("Added · {ports}", ports=ports)
-                case "removed":
-                    ports = tr("Removed · {ports}", ports=ports)
-                case "kept":
-                    ports = tr("Kept · {ports}", ports=ports)
-                case "observed":
-                    ports = tr("Observed · {ports}", ports=ports)
+            channel = tr("Before · {before} / After · {after}",
+                         before=_channel(tr, before), after=channel)
+        if any(counts[key] > 1 for key in pairs):
+            channel = ports
+        kind = item["kind"]
+        left = None
+        if before:
+            left = tr("Present · {state}", state=before["state_text"])
+        if kind == "added":
+            left = tr("Absent")
+            right = tr("Added · {state}", state=after["state_text"])
+            ports = tr("Added · {ports}", ports=ports)
+        elif kind == "removed":
+            right = tr("Removed")
+            ports = tr("Removed · {ports}", ports=ports)
+        elif kind == "kept":
+            if len(pairs) == 1 and before["state"] == after["state"]:
+                left = None
+            right = tr("Kept · {state}", state=after["state_text"])
+            ports = tr("Kept · {ports}", ports=ports)
+        else:
+            right = tr("Observed · {state}", state=after["state_text"])
+            ports = tr("Observed · {ports}", ports=ports)
         # Two pairs can be observed (or kept) on the same channels
         # with different states. Keep each state next to its own ports.
-        if any(roles[item["kind"], key] > 1 for key in channels(item)):
+        if any(roles[kind, key] > 1 for key in pairs):
             state = (after or before)["state_text"]
             if before and after and before["state"] != after["state"]:
                 state = tr("{before} → {after}", before=before["state_text"], after=state)
             ports = tr("{ports} · {state}", ports=ports, state=state)
-        yield item, ports
+        yield kind, channel, left, right, ports

@@ -1,7 +1,7 @@
 """Comparison controls and layout for the same readings shown under Playbacks."""
 
 from .common import (
-    GLib, GObject, Gtk, Pango, accessible_label, restore_focus, selection_bounds,
+    GLib, GObject, Gtk, Pango, accessible_label, natural, restore_focus, selection_bounds, text_width,
 )
 from .home_measurements import allocate, changes, layout
 from .home_reading import Reading, mute_state
@@ -18,10 +18,6 @@ def titles(tr):
         tr("Left"), tr("Right"),
         tr("Received levels"), tr("Positions"), tr("Destinations"),
     )
-
-
-def text_width(widget, text):
-    return widget.create_pango_layout(text).get_pixel_size()[0]
 
 
 def selector(title, name, choices):
@@ -279,7 +275,7 @@ class Comparison:
         tr = self.app.tr
         # A folded group can be first and lack visible actions.
         pin = next((
-            r.matrix.journal.measure(H, -1)[1] for r in self.rows.values()
+            natural(r.matrix.journal) for r in self.rows.values()
             if r.matrix.journal and r.matrix.journal.get_visible()
         ), 0)
         status = max(text_width(sample.matrix.status, text) for text in (
@@ -338,11 +334,11 @@ class Comparison:
         columns = self.columns
         for group in (columns.id, columns.scale, columns.gain, columns.ceiling,
                       columns.mute, columns.details):
-            fixed += next((w.measure(H, -1)[1] for w in group.get_widgets() if w.get_visible()), 0)
+            fixed += next((natural(w) for w in group.get_widgets() if w.get_visible()), 0)
         available = max(0, self.width - fixed)
         for row in self.rows.values():
             row.state.props.width_request = state
-            text = text_width(row.destination, row.destination.get_text()) + GAP
+            text = text_width(row.destination) + GAP
             row.destination.props.width_request = min(text, available)
 
     def _comparison_widths(self, minimum, space):
@@ -351,9 +347,9 @@ class Comparison:
             if not row.tile.get_visible():
                 continue
             for i, label in enumerate(row.matrix.values):
-                wanted[i] = max(wanted[i], text_width(label, label.get_text()))
+                wanted[i] = max(wanted[i], text_width(label))
             count = row.matrix.count
-            wanted[-1] = max(wanted[-1], text_width(count, count.get_text()))
+            wanted[-1] = max(wanted[-1], text_width(count))
         wanted[3] = wanted[4] = max(wanted[3:5])
         for i, width in enumerate(allocate(minimum, wanted, space)):
             self.sort_labels[i + 1].get_parent().props.width_request = width

@@ -1,7 +1,8 @@
 """A single grid for saved settings, with selectable values at every width."""
 
 from .common import (
-    Gtk, Pango, accessible_label, draw_gain, label, scale_description, segmented_gauge,
+    Gtk, Pango, accessible_label, draw_gain, label, mute_icon_name, natural,
+    scale_description, segmented_gauge, text_width,
 )
 
 
@@ -11,16 +12,6 @@ WIDE = ((0, 0, 15), (15, 0, 11), (26, 0, 9), (35, 0, 8), (43, 0, 6))
 STACKED = ((0, 0, 31), (0, 1, 31), (0, 2, 9), (9, 2, 12), (21, 2, 10))
 VERTICAL = tuple((0, i, 1) for i in range(5))
 GAP = 12
-
-
-def natural(widget):
-    return widget.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
-
-
-def text_width(label):
-    # Hidden captions have a zero GTK request. Measure their text in the
-    # same font even when we are currently showing column headings.
-    return label.create_pango_layout(label.get_text()).get_pixel_size()[0]
 
 
 def required_width(layout, widths):
@@ -152,8 +143,10 @@ class Row:
             if index == 1:
                 self.state = Gtk.Box(spacing=4)
                 if profile["mute"] is not None:
-                    icon = "audio-volume-muted-symbolic" if profile["mute"] else "audio-volume-high-symbolic"
-                    self.state.append(Gtk.Image(icon_name=icon, accessible_role=Gtk.AccessibleRole.PRESENTATION))
+                    self.state.append(Gtk.Image(
+                        icon_name=mute_icon_name(profile["mute"]),
+                        accessible_role=Gtk.AccessibleRole.PRESENTATION,
+                    ))
                 self.state.append(field)
                 if profile["mute"]:
                     self.state.add_css_class("vs-silent")

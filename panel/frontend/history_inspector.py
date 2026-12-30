@@ -1,9 +1,12 @@
 """Selected history event, measurement comparison and reception details."""
 
-from math import floor, pi, tau
+from math import pi, tau
 
-from .common import GLib, Gtk, cairo, label, restore_focus
-from .history_rows import link_groups, link_heading, link_receipts
+from .common import (
+    GLib, GObject, Gtk, MAX_GAIN, Pango, cairo, draw_gain, label, mute_icon_name, natural,
+    restore_focus, segmented_gauge, text_width,
+)
+from .history_rows import channel_title, link_groups, link_heading, link_receipts
 
 H = Gtk.Orientation.HORIZONTAL
 V = Gtk.Orientation.VERTICAL
@@ -45,7 +48,11 @@ def _heading(symbol, title):
 def _arrow():
     arrow = Gtk.Image.new_from_icon_name("go-next-symbolic")
     arrow.add_css_class("vs-h-arrow")
-    return arrow
+    # A decorative icon must not impose its own minimum on each of the
+    # twenty homogeneous columns during a fast resize, before the idle.
+    slot = Gtk.Overlay(child=Gtk.Box(), can_target=False)
+    slot.add_overlay(arrow)
+    return slot
 
 
 def _drawing(*classes, **properties):
@@ -61,28 +68,32 @@ def _source(area, cr, alpha=None):
     cr.set_source_rgba(color.red, color.green, color.blue, color.alpha if alpha is None else alpha)
 
 
-def _gauge(value, maximum, tone):
-    bar = _drawing(tone, content_height=10, hexpand=True)
+def _gauge(root, value, maximum, tone):
+    track = _box(H, 0, "vs-h-track")
+    bar = _drawing(tone, content_height=22, hexpand=True)
 
     def draw(area, cr, width, height):
-        for fraction, alpha in ((1, 0.18), (value / maximum, 1)):
-            _source(area, cr, alpha)
-            cr.rectangle(0, (height - 4) / 2, width * fraction, 4)
-            cr.fill()
-        # The marker always represents unity, independently of the ceiling.
-        cr.rectangle(floor(width / maximum), 0, 2, height)
-        cr.fill()
+        color = area.get_color()
+        background = area.get_parent().get_color() if segmented_gauge(root) else None
+        draw_gain(cr, width, height, value, color, color, root.get_color(), background,
+                  maximum=maximum)
 
     bar.set_draw_func(draw)
-    return bar
+    track.append(bar)
+    return track
 
 
-def _diagram(channels, by_rank):
+def _diagram(channels, by_rank, headers):
     order = channels["order"]
     first_side = order["before"][0][0]
     root = _box(V, 0, "vs-h-rule")
     grid = Gtk.Grid(column_homogeneous=True, column_spacing=6)
-    for column, entries in ((0, order["before"]), (7, order["after"])):
+    for column, entries, header in ((0, order["before"], headers[0]), (7, order["after"], headers[1])):
+        # The diagram still compares two columns when the table stacks.
+        caption = _centered(header.get_text(), "vs-h-name")
+        header.bind_property("visible", caption, "visible",
+                             GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN)
+        grid.attach(caption, column, 0, 3, 1)
         ends = Gtk.Box(orientation=V, homogeneous=True)
         for side, _ in entries:
             name, before, after = channels["rows"][side]
@@ -93,7 +104,7 @@ def _diagram(channels, by_rank):
             item.set_margin_top(9 if by_rank else 15)
             item.set_margin_bottom(item.get_margin_top())
             ends.append(item)
-        grid.attach(ends, column, 0, 3, 1)
+        grid.attach(ends, column, 1, 3, 1)
 
     # Straight lines compare an unchanged vector by index. Otherwise the
     # lines follow the left and right sides through the reversal.
@@ -116,21 +127,155 @@ def _diagram(channels, by_rank):
 
     lines = _drawing()
     lines.set_draw_func(draw)
-    grid.attach(lines, 3, 0, 4, 1)
+    grid.attach(lines, 3, 1, 4, 1)
     root.append(grid)
     return root
 
 
-def _row(name, left, right, changed=False):
-    grid = Gtk.Grid(column_homogeneous=True)
-    grid.add_css_class("vs-h-rule")
-    grid.attach(name, 0, 0, 6, 1)
-    grid.attach(left, 6, 0, 6, 1)
-    if changed:
-        grid.add_css_class("vs-h-change")
-    grid.attach(_arrow() if changed else Gtk.Box(), 12, 0, 2, 1)
-    grid.attach(right, 14, 0, 6, 1)
-    return grid
+def _responsive(widget, arrange, *args):
+    # Height also changes when the user changes the font at a fixed width.
+    overlay = Gtk.Overlay(child=widget)
+    probe = _drawing(can_target=False)
+    overlay.add_overlay(probe)
+
+    def resized(probe, width, height):
+        GLib.idle_add(arrange, probe, *args)
+
+    probe.connect("resize", resized)
+    return overlay
+
+
+class _Matrix:
+    """One set of column widths for the entire event, independent of its filter."""
+
+    def __init__(self, tr, body, title=None):
+        self.tr = tr
+        self.grid = _box(V, 0, "vs-h-matrix")
+        self.rows = []
+        self.shared = []
+        self.singles = []
+        body.append(_responsive(self.grid, _arrange, self.rows, self.shared, self.singles))
+        if title:
+            self.headers = (_centered(tr("Before")), _centered(tr("After")))
+            self.pair(_text(title), *self.headers, header=True)
+
+    def append(self, widget):
+        self.grid.append(widget)
+
+    def pair(self, name, left, right, changed=False, *, header=False):
+        row = Gtk.Grid(column_homogeneous=True, css_classes=["vs-h-rule"])
+        if header:
+            row.add_css_class("vs-h-stripe")
+        elif changed:
+            row.add_css_class("vs-h-change")
+        arrow = _arrow() if changed else Gtk.Box()
+        row.attach(name, 0, 0, 6, 1)
+        captions = []
+        for index, (value, title) in enumerate(((left, self.tr("Before")), (right, self.tr("After")))):
+            if not header:
+                caption = _text(title, "vs-muted", "caption")
+                caption.set_visible(False)
+                row.attach(caption, 0, index + 1, 6, 1)
+                captions.append(caption)
+            row.attach(value, 6 + 8 * index, 0, 6, 1)
+            if index == 0:
+                row.attach(arrow, 12, 0, 2, 1)
+        self.rows.append((row, name, left, arrow, right, captions))
+        self.append(row)
+
+    def shared_level(self, name, value):
+        # Match the bar width of a changed channel, even when only one
+        # reading needs to be printed. The two spacers center it.
+        row = Gtk.Grid(column_homogeneous=True, css_classes=["vs-h-rule"])
+        first, last = Gtk.Box(), Gtk.Box()
+        row.attach(name, 0, 0, 6, 1)
+        row.attach(first, 6, 0, 4, 1)
+        row.attach(value, 10, 0, 6, 1)
+        row.attach(last, 16, 0, 4, 1)
+        self.shared.append((row, name, first, value, last))
+        self.append(row)
+
+    def single(self, name, value, muted=False):
+        line = _box(H, 8, "vs-h-rule")
+        if muted:
+            line.add_css_class("vs-h-muted")
+        name.set_hexpand(True)
+        line.append(name)
+        value.set_halign(Gtk.Align.END)
+        line.append(value)
+        self.singles.append((line, name, value))
+        self.append(line)
+
+
+def _arrange(probe, rows, shared, singles):
+    if not probe.get_mapped():
+        return
+    width = probe.get_width() - 14  # widest horizontal row padding
+    for line, name, value in singles:
+        fits = natural(name) + natural(value) + line.get_spacing() <= width
+        line.set_orientation(H if fits else V)
+        value.set_halign(Gtk.Align.END if fits else Gtk.Align.START)
+    if not rows:
+        return
+    # The header may be hidden. Measure its captions with the same font
+    # either way. Leave space between columns, even without an arrow.
+    field = max(natural(row[1]) for row in (*rows, *shared)) + 6
+    values = max(
+        max(natural(left), natural(right)) if captions else max(text_width(left), text_width(right))
+        for _, _, left, _, right, captions in rows
+    ) + 6
+    for _, _, _, value, _ in shared:
+        values = max(values, natural(value) + 6)
+    # Keep the familiar wide proportions. If names are shorter than the
+    # two values, give each value another column before stacking.
+    unit = width // 20
+    if max(field, values) <= unit * 6:
+        name_span, span = 6, 6
+    elif field <= unit * 5 and values <= unit * 7 and unit >= 16:
+        name_span, span = 5, 7
+    else:
+        name_span, span = 20, 14
+    stacked = name_span == 20
+    for row, name, first, value, last in shared:
+        manager = row.get_layout_manager()
+        label_cell = manager.get_layout_child(name)
+        if label_cell.get_column_span() == name_span:
+            continue
+        label_cell.set_column_span(name_span)
+        pad = (20 - name_span - span) // 2
+        for spacer, column in ((first, name_span), (last, 20 - pad)):
+            spacer.set_visible(not stacked)
+            if not stacked:
+                gap = manager.get_layout_child(spacer)
+                gap.set_column(column)
+                gap.set_column_span(pad)
+        cell = manager.get_layout_child(value)
+        cell.set_column(6 if stacked else name_span + pad)
+        cell.set_column_span(span)
+        cell.set_row(1 if stacked else 0)
+        row.set_row_spacing(5 if stacked else 0)
+    for row, name, left, arrow, right, captions in rows:
+        manager = row.get_layout_manager()
+        label_cell = manager.get_layout_child(name)
+        if label_cell.get_column_span() == name_span:
+            continue
+        label_cell.set_column_span(name_span)
+        arrow.set_visible(not stacked)
+        if not stacked:
+            middle = manager.get_layout_child(arrow)
+            middle.set_column(name_span + span)
+            middle.set_column_span(20 - name_span - 2 * span)
+        if not captions:
+            left.set_visible(not stacked)
+            right.set_visible(not stacked)
+        row.set_row_spacing(5 if stacked else 0)
+        for caption in captions:
+            caption.set_visible(stacked)
+        for index, value in enumerate((left, right)):
+            cell = manager.get_layout_child(value)
+            cell.set_column(6 if stacked else (20 - span if index else name_span))
+            cell.set_row(index + 1 if stacked else 0)
+            cell.set_column_span(span)
 
 
 def _value(value, missing=False):
@@ -142,55 +287,43 @@ def _value(value, missing=False):
 
 
 def _mute_image(enabled):
-    return Gtk.Image.new_from_icon_name(
-        "audio-volume-muted-symbolic" if enabled else "audio-volume-high-symbolic"
-    )
+    return Gtk.Image(icon_name=mute_icon_name(enabled), accessible_role=Gtk.AccessibleRole.PRESENTATION)
 
 
-def _cell(value, levels=None, new=False, muted=None, mute_icons=None):
+def _cell(root, value, levels=None, new=False, mute=None):
     cell = _box(V, 2)
     cell.set_valign(Gtk.Align.CENTER)
     line = _box(H, 4)
     line.set_halign(Gtk.Align.CENTER)
-    if muted is not None:
-        icon = _mute_image(muted)
-        line.append(icon)
-        mute_icons.append(icon)
+    if mute is not None:
+        line.append(_mute_image(mute))
+        if mute:
+            line.add_css_class("vs-h-muted")
     item = _value(value, value == "—")
     if new:
         item.add_css_class("vs-h-after")
-    if muted:
-        line.add_css_class("vs-h-muted")
     line.append(item)
     cell.append(line)
     if levels is not None:
         a, b = levels
-        cell.append(_gauge(b if new else a, max(a, b, 1.5), "vs-h-after" if new else "vs-muted"))
+        cell.append(_gauge(root, b if new else a, max(a, b, MAX_GAIN),
+                           "vs-h-after" if new else "vs-h-before"))
     return cell
 
 
-def _single(entry, missing):
-    line = _box(H, 8, "vs-h-rule")
-    field = _text(entry["name"], "vs-h-name")
-    field.set_hexpand(True)
-    line.append(field)
-    enabled = entry["mute"]
-    if entry["id"] == "mute" and enabled is not None and not missing:
-        line.append(_mute_image(enabled))
-        if enabled:
-            line.add_css_class("vs-h-muted")
-    item = _value(entry["value"], missing)
-    item.set_xalign(1)
-    item.set_justify(Gtk.Justification.RIGHT)
-    line.append(item)
-    return line
+def _single(grid, entry, missing):
+    value = _box(H, 8)
+    if entry["id"] == "mute":
+        value.append(_mute_image(entry["mute"]))
+    value.append(_value(entry["value"], missing))
+    grid.single(_text(entry["name"], "vs-h-name"), value, entry["mute"])
 
 
 def _section(title):
     return _text(title, "vs-h-stripe")
 
 
-def _channel_row(tr, channels, index):
+def _channel_row(tr, grid, root, channels, index):
     name, a, b = channels["rows"][index]
     field = _box(V, 0)
     field.set_valign(Gtk.Align.CENTER)
@@ -206,28 +339,22 @@ def _channel_row(tr, channels, index):
         field.append(_text(caption, "caption", "vs-muted"))
         levels = channels["levels"][index]
     if levels is not None and levels[0] == levels[1]:
-        # Center one value while matching the gauge length of adjacent rows.
-        same = Gtk.Grid(column_homogeneous=True)
-        same.add_css_class("vs-h-rule")
-        same.attach(field, 0, 0, 6, 1)
-        same.attach(Gtk.Box(), 6, 0, 4, 1)
-        same.attach(_cell(a, levels), 10, 0, 6, 1)
-        same.attach(Gtk.Box(), 16, 0, 4, 1)
-        return same
+        grid.shared_level(field, _cell(root, a, levels))
+        return
     changed = levels is not None
-    return _row(field, _cell(a, levels), _cell(b, levels, changed), changed)
+    grid.pair(field, _cell(root, a, levels), _cell(root, b, levels, changed), changed)
 
 
-def _channels(tr, grid, presentation, by_rank):
+def _channels(tr, grid, root, presentation, by_rank):
     ch = presentation["channels"]
     order = ch["order"] if ch else None
     if order:
         title = tr("Received order · by index") if by_rank else tr("Received order · by side")
         grid.append(_section(title))
-        grid.append(_diagram(ch, by_rank))
+        grid.append(_diagram(ch, by_rank, grid.headers))
     elif presentation["positions"] is not None:
         a, b = presentation["positions"]
-        grid.append(_row(_text(tr("Positions"), "heading"), _value(a), _cell(b, new=True), True))
+        grid.pair(_text(tr("Positions"), "heading"), _value(a), _cell(root, b, new=True), True)
     if (
         ch
         and not (order and order["same_sides"])
@@ -235,9 +362,12 @@ def _channels(tr, grid, presentation, by_rank):
     ):
         grid.append(_section(tr("Channels") if ch["by_side"] else tr("Channels · by index")))
         for index in range(len(ch["rows"])):
-            grid.append(_channel_row(tr, ch, index))
-    if presentation["explanation"] and (order or (ch and not ch["by_side"])):
-        grid.append(_text(presentation["explanation"], "vs-muted", "vs-h-note"))
+            _channel_row(tr, grid, root, ch, index)
+    explanation = presentation["explanation"]
+    if ch and not ch["by_side"] and not explanation:
+        explanation = tr("An index identifies the position in the list, not a speaker.")
+    if explanation and (order or (ch and not ch["by_side"])):
+        grid.append(_text(explanation, "vs-muted", "vs-h-note"))
 
 
 def _tracking(tr, grid, event):
@@ -253,13 +383,22 @@ def _tracking(tr, grid, event):
             "Tracking interrupted for {n} setting", "Tracking interrupted for {n} settings", count
         )
     grid.append(_section(title))
-    if event["resumed"]:
-        grid.append(_text(event["note"], "vs-muted", "vs-h-note"))
+    grid.append(_text(event["note"], "vs-muted", "vs-h-note"))
     for field in event["fields"]:
         unknown = _value(field["unknown"], True)
         known = _value(field["value"])
+        if field["id"] == "mute":
+            def state(value, muted):
+                line = _box(H, 4)
+                line.set_halign(Gtk.Align.CENTER)
+                line.append(_mute_image(muted))
+                line.append(value)
+                return line
+
+            unknown = state(unknown, None)
+            known = state(known, field["mute"])
         before, after = (unknown, known) if event["resumed"] else (known, unknown)
-        grid.append(_row(_text(field["name"], "vs-h-name"), before, after))
+        grid.pair(_text(field["name"], "vs-h-name"), before, after, True)
 
 
 def _symbol(item):
@@ -270,8 +409,8 @@ def _symbol(item):
     pair = item["pairs"][0]
     if pair["setting"] == "ceiling":
         return "go-top-symbolic"
-    if pair["setting"] == "mute" and pair["values"][1]:
-        return "audio-volume-muted-symbolic"
+    if pair["setting"] == "mute":
+        return mute_icon_name(pair["values"][1])
     return "audio-volume-high-symbolic"
 
 
@@ -287,28 +426,21 @@ def _title(symbol, text, name):
     return title
 
 
-def _comparison(tr, body, item, mute_icons, by_rank):
-    body.append(_title(_symbol(item), item["title"], "history-setting-title"))
-    grid = _box(V, 0, "vs-h-matrix")
-    head = _row(
-        _text(tr("Setting")),
-        _centered(tr("Before")),
-        _centered(tr("After")),
-    )
-    head.add_css_class("vs-h-stripe")
-    grid.append(head)
+def _comparison(tr, body, record, root):
+    item = record["comparison"]
+    title = channel_title(record, tr) or item["title"]
+    body.append(_title(_symbol(item), title, "history-setting-title"))
+    grid = _Matrix(tr, body, tr("Setting"))
     for pair in item["pairs"]:
         levels = pair["values"] if pair["setting"] == "gain" else None
-        mute = pair["setting"] == "mute"
-        grid.append(
-            _row(
-                _text(pair["name"], "heading"),
-                _cell(pair["from"], levels, False, pair["values"][0] if mute else None, mute_icons),
-                _cell(pair["to"], levels, True, pair["values"][1] if mute else None, mute_icons),
-                True,
-            )
+        before, after = pair["values"] if pair["setting"] == "mute" else (None, None)
+        grid.pair(
+            _text(pair["name"], "heading"),
+            _cell(root, pair["from"], levels, mute=before),
+            _cell(root, pair["to"], levels, True, after),
+            True,
         )
-    _channels(tr, grid, item, by_rank)
+    _channels(tr, grid, root, item, record["order_by_rank"])
     for event in item["tracking"]:
         _tracking(tr, grid, event)
     unchanged = tr.plural("Unchanged setting", "Unchanged settings", len(item["identical_fields"]))
@@ -320,8 +452,7 @@ def _comparison(tr, body, item, mute_icons, by_rank):
         if entries:
             grid.append(_section(name))
             for entry in entries:
-                grid.append(_single(entry, missing))
-    body.append(grid)
+                _single(grid, entry, missing)
 
 
 def _pictogram(symbol):
@@ -332,6 +463,8 @@ def _pictogram(symbol):
             cr.move_to(x, y)
             cr.line_to(end_x, end_y)
 
+        if not width or not height:
+            return
         cr.scale(width / 24, height / 24)
         _source(area, cr)
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
@@ -375,16 +508,12 @@ def _pictogram(symbol):
     return icon
 
 
-def _natural(widget):
-    return widget.measure(H, -1)[1]
-
-
 def _connector(previous, event, gap):
     track = _drawing("vs-muted", can_target=False)
 
     def draw(area, cr, width, height):
-        x = _natural(previous) + 19
-        end = width - _natural(event) - 21
+        x = natural(previous) + 19
+        end = width - natural(event) - 21
         if end - x < 48:
             return
         y = previous.get_height() // 2 + 0.5
@@ -417,34 +546,57 @@ def _connector(previous, event, gap):
 
 
 def _align(pair, name, data, available):
-    row = available >= _natural(name) + _natural(data) + 12
+    row = available >= natural(name) + natural(data) + 12
     pair.set_orientation(H if row else V)
     data.set_hexpand(row)
     data.set_xalign(1 if row else 0)
 
 
-def _thread(tr, receipt):
+def _reference(tr, numbers, number, caption):
+    group = _box(V, 3)
+    key = _selectable(tr("No. {number}", number=number), "numeric", "vs-h-key")
+    name = _selectable(caption, "vs-h-caption")
+    group.append(key)
+    group.append(name)
+    group.set_hexpand(True)
+    numbers.append(group)
+    return key, name
+
+
+def _event_reference(tr, numbers, receipt):
+    event, caption = _reference(tr, numbers, receipt["event"], tr("Event reading"))
+    event.add_css_class("vs-h-after")
+    return event, caption
+
+
+def _fact(facts, symbol, name, value):
+    group = _box(H, 7)
+    group.set_hexpand(True)
+    icon = _pictogram(symbol)
+    group.append(icon)
+    pair = _box(V, 3)
+    title = _selectable(name, "vs-muted")
+    data = _selectable(value, "numeric", "vs-h-name")
+    pair.append(title)
+    pair.append(data)
+    pair.set_hexpand(True)
+    group.append(pair)
+    facts.append(group)
+    return icon, pair, title, data
+
+
+def _details():
     root = _box(V, 14)
     root.set_margin_top(10)
+    return root
+
+
+def _thread(tr, receipt):
+    root = _details()
     band = _box(V, 12, "vs-h-band")
     numbers = _box(H, 12)
-
-    def number(n):
-        return tr("No. {number}", number=n)
-
-    def reference(n, caption):
-        group = _box(V, 3)
-        key = _selectable(number(n), "numeric", "vs-h-key")
-        name = _selectable(caption, "vs-h-caption")
-        group.append(key)
-        group.append(name)
-        group.set_hexpand(True)
-        numbers.append(group)
-        return key, name
-
-    previous, first = reference(receipt["previous"], tr("Previous reading for this playback"))
-    event, last = reference(receipt["event"], tr("Event reading"))
-    event.add_css_class("vs-h-after")
+    previous, first = _reference(tr, numbers, receipt["previous"], tr("Previous reading for this playback"))
+    event, last = _event_reference(tr, numbers, receipt)
     track = _connector(previous, event, receipt["gap"])
     overlay = Gtk.Overlay()
     overlay.set_child(numbers)
@@ -462,25 +614,11 @@ def _thread(tr, receipt):
     band.append(why)
     root.append(band)
     facts = _box(V, 9)
-    entries = []
-    for symbol, name, value in (
-        ("calendar", tr("Event date"), receipt["date"]),
-        ("plug", tr("Audio connection"), number(receipt["connection"])),
-        ("origin", tr("Origin of change"), tr("Unknown", context="Origin of change")),
-    ):
-        group = _box(H, 7)
-        group.set_hexpand(True)
-        icon = _pictogram(symbol)
-        group.append(icon)
-        pair = _box(V, 3)
-        title = _selectable(name, "vs-muted")
-        data = _selectable(value, "numeric", "vs-h-name")
-        pair.append(title)
-        pair.append(data)
-        pair.set_hexpand(True)
-        group.append(pair)
-        facts.append(group)
-        entries.append((icon, pair, title, data))
+    entries = [
+        _fact(facts, "calendar", tr("Event date"), receipt["date"]),
+        _fact(facts, "plug", tr("Audio connection"), tr("No. {number}", number=receipt["connection"])),
+        _fact(facts, "origin", tr("Origin of change"), tr("Unknown", context="Origin of change")),
+    ]
     root.append(facts)
     extras = []
     for extra in receipt["supplemental"]:
@@ -490,7 +628,7 @@ def _thread(tr, receipt):
         if extra["event"] is not None:
             for key in ("previous", "event"):
                 row = _box(V, 3)
-                reading = _selectable(number(receipt[key]), "numeric", "vs-muted")
+                reading = _selectable(tr("No. {number}", number=receipt[key]), "numeric", "vs-muted")
                 data = _selectable(extra[key], "numeric")
                 row.append(reading)
                 row.append(data)
@@ -504,20 +642,20 @@ def _thread(tr, receipt):
 
     # Measure translated text after allocation. Reorient existing labels in
     # place to preserve their selection and position in the focus chain.
-    def reflow(divider):
-        if divider.get_parent() is None:
+    def reflow(probe):
+        if not probe.get_mapped():
             return
-        width = divider.get_width()
-        keys = _natural(previous) + _natural(event)
-        groups = max(_natural(previous), _natural(first)) + max(_natural(event), _natural(last))
+        width = rule.get_width()
+        keys = natural(previous) + natural(event)
+        groups = max(natural(previous), natural(first)) + max(natural(event), natural(last))
         stacked = width < max(keys + 88, groups + numbers.get_spacing())
         numbers.set_orientation(V if stacked else H)
         for item in (event, last):
             item.set_xalign(0 if stacked else 1)
         track.set_visible(not stacked)
-        icon_space = _natural(entries[0][0]) + 7
+        icon_space = natural(entries[0][0]) + 7
         required = sum(
-            max(_natural(title), _natural(data)) + icon_space for _, _, title, data in entries
+            max(natural(title), natural(data)) + icon_space for _, _, title, data in entries
         )
         columns = width >= required + 2 * facts.get_spacing()
         facts.set_orientation(H if columns else V)
@@ -526,11 +664,7 @@ def _thread(tr, receipt):
         for pair, title, data in extras:
             _align(pair, title, data, facts.get_width())
 
-    def resized(divider, width, height):
-        GLib.idle_add(reflow, divider)
-
-    rule.connect("resize", resized)
-    return root
+    return _responsive(root, reflow)
 
 
 def _archive(tr, body, record):
@@ -566,37 +700,73 @@ def _archive(tr, body, record):
     )
 
 
-def _links(tr, body, record):
+def _links(tr, body, links):
     def fact(name, text, *classes):
         widget = _selectable(text, *classes)
         widget.set_name("history-link-" + name)
+        attrs = Pango.AttrList()
+        attrs.insert(Pango.attr_insert_hyphens_new(False))
+        widget.set_attributes(attrs)
         return widget
 
-    links = record["links"]
+    def value(name, text, changed=False):
+        widget = fact(name, text, "numeric")
+        widget.set_valign(Gtk.Align.CENTER)
+        widget.set_xalign(0.5)
+        widget.set_justify(Gtk.Justification.CENTER)
+        if changed:
+            widget.add_css_class("vs-h-after")
+        return widget
+
     title, notes = link_heading(tr, links)
     body.append(_title("network-wired-symbolic", title, "history-link-title"))
     for note in notes:
         body.append(fact("context", note, "heading"))
 
-    details = _box(V, 6)
-    details.set_margin_top(8)
-    for name, value in link_receipts(tr, links, record["time"]):
-        details.append(fact(name, value, "numeric"))
+    details = _details()
+    band = _box(H, 12, "vs-h-band")
+    event, caption = _event_reference(tr, band, links)
+    event.set_name("history-link-receipt")
+    icon, pair, date, value_date = _fact(band, "calendar", tr("Event date"), links["date"])
 
-    for name, group, occurrences in link_groups(tr, links):
-        section = _box(V, 0, "vs-h-matrix")
-        section.append(fact("destination", name, "vs-h-stripe"))
-        if group:
-            details.append(fact("group", group, "heading"))
-        for item, ports in occurrences:
-            kind = item["kind"]
-            row = fact(kind, item["summary"], "vs-h-rule")
-            if kind in ("added", "removed"):
-                row.add_css_class("vs-h-change")
-                row.add_css_class("vs-h-after")
-            section.append(row)
-            details.append(fact("ports", ports, "numeric"))
-        body.append(section)
+    def reflow(probe):
+        if not probe.get_mapped():
+            return
+        width = band.get_width()
+        required = max(natural(event), natural(caption)) + natural(icon) + 7 + band.get_spacing()
+        columns = width >= required + max(natural(date), natural(value_date))
+        band.set_orientation(H if columns else V)
+        _align(pair, date, value_date, 0 if columns else width - natural(icon) - 7)
+
+    details.append(_responsive(band, reflow))
+    for name, text in link_receipts(tr, links):
+        details.append(fact(name, text, "numeric", "vs-muted"))
+
+    if links["kind"] == "change":
+        grid = _Matrix(tr, body, tr("Visible links"))
+        old, new = links["before_count"], links["after_count"]
+        grid.pair(fact("total", tr("Total"), "heading"), value("before", str(old)),
+                  value("after", str(new), old != new), old != new)
+    elif links["destinations"]:
+        grid = _Matrix(tr, body)
+    if links["destinations"]:
+        details.append(fact("direction", tr("Playback ports → destination ports"), "heading"))
+        for name, group, occurrences in link_groups(tr, links):
+            grid.append(fact("destination", name, "vs-h-stripe"))
+            if group:
+                details.append(fact("group", group, "vs-h-name", "vs-h-extra"))
+            for kind, channel, before, after, ports in occurrences:
+                field = fact(kind, channel, "vs-h-name")
+                field.set_valign(Gtk.Align.CENTER)
+                changed = kind in ("added", "removed")
+                if before is None:
+                    grid.single(field, fact("after", after))
+                else:
+                    grid.pair(field, value("before", before), value("after", after, changed), changed)
+                details.append(fact("ports", ports, "numeric"))
+        details.append(fact("scope", tr("Port numbers apply only to this comparison."), "vs-muted"))
+    if links["after_count"] == 0:
+        body.append(fact("context", tr("No visible links"), "heading", "vs-h-note"))
     return details
 
 
@@ -604,7 +774,7 @@ class Inspector:
     def __init__(self, app):
         self.tr = app.tr
         self.selected = None
-        self.mute_icons = []
+        self.panel = app.root
         self.root = Gtk.Box(
             orientation=V,
             spacing=10,
@@ -628,7 +798,6 @@ class Inspector:
         self.root.append(footer)
 
     def _empty_body(self):
-        self.mute_icons.clear()
         while child := self.body.get_first_child():
             self.body.remove(child)
 
@@ -643,12 +812,10 @@ class Inspector:
         self.technical.set_child(None)
         self.selected = None
 
-    def show(self, record, narrow):
+    def show(self, record):
         # Resize in place. Only a new selection or corrected evidence may
         # replace selectable labels or reset the detail scroll position.
         if self.selected is record:
-            for icon in self.mute_icons:
-                icon.set_visible(not narrow)
             return False
         self.clear()
         self.selected = record
@@ -665,17 +832,14 @@ class Inspector:
         )
         source.add_css_class("vs-h-source")
         self.body.append(source)
+        self.technical.set_label(self.tr("Reception details"))
         if comparison is not None:
             self.technical.set_child(_thread(self.tr, comparison["receipt"]))
-            self.technical.set_label(self.tr("Reception details"))
-            _comparison(self.tr, self.body, comparison, self.mute_icons, record["order_by_rank"])
-            for icon in self.mute_icons:
-                icon.set_visible(not narrow)
+            _comparison(self.tr, self.body, record, self.panel)
             self.footnote.set_text(self.tr("These settings do not measure what you hear."))
         elif record["links"] is not None:
-            self.technical.set_child(_links(self.tr, self.body, record))
-            self.technical.set_label(self.tr("Direct links"))
+            self.technical.set_child(_links(self.tr, self.body, record["links"]))
             self.footnote.set_text(self.tr(
-                "These readings describe the selected event. See Home for current settings. They cannot establish audibility or who made a change."
+                "Only direct links are shown. They do not establish audibility or a physical connection."
             ))
         return True

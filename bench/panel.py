@@ -95,12 +95,13 @@ def check_opening(row, pid):
     return caption, inspector, details
 
 
-def link_groups(before, after, nodes):
-    """Expected folded facts and corresponding port labels from worker endpoints."""
-    ports = {}
+def sides(before, after, stacked):
+    return ["Before", before, "After", after] if stacked else [before, after]
 
-    def port(serial):
-        return ports.setdefault(serial, len(ports) + 1)
+
+def link_table(before, after, nodes, stacked):
+    """Derive the table and disclosure from the worker's ordered port observations."""
+    ports = {}
 
     def state(item):
         return {"Unknown": "State unknown", "Init": "Initializing"}.get(item.state, item.state)
@@ -108,88 +109,106 @@ def link_groups(before, after, nodes):
     def paths(edges):
         result = {}
         for edge in edges:
-            key = edge.node, edge.output, edge.port
-            # These stimuli never create two links between the very same ports.
+            key = edge.node, edge.source, edge.output, edge.port
+            # The private graph uses distinct port pairs with matching channel codes.
             require(key not in result and edge.left == edge.right, "unexpected bench wiring")
             result[key] = edge
-            port(edge.output)
-            port(edge.port)
+            for serial in (edge.output, edge.port):
+                ports.setdefault(serial, len(ports) + 1)
         return result
 
     resumed = before[0] == "Partial"
     old = paths(() if resumed else before[1])
     new = paths(after[1])
+    added = new.keys() - old.keys()
+    removed = old.keys() - new.keys()
+    kept = old.keys() & new.keys()
     groups = {}
-    for key in sorted(old.keys() | new.keys()):
-        edge = new.get(key) or old[key]
-        if resumed:
-            kind = "observed"
-        elif key not in old:
-            kind = "added"
-        elif key not in new:
-            kind = "removed"
+    for role, keys in [("Observed" if resumed else "Added", added),
+                       ("Removed", removed), ("Kept", kept)]:
+        for key in sorted(keys):
+            groups.setdefault(key[0], []).append((role, key, new.get(key) or old[key]))
+
+    if resumed:
+        visible = ["Link tracking resumed", f"Observed at resumption · {len(new)}"]
+    else:
+        if len(old) == 1 and not new:
+            title = "Last visible link removed"
+        elif len(old) == len(new) == 1:
+            title = "Link changed port" if len(groups) == 1 else "Link changed destination"
         else:
-            kind = "kept"
+            title = " · ".join(f"{n} link{'s' if n != 1 else ''} {role}"
+                               for n, role in [(len(added), "added"), (len(removed), "removed")] if n)
+        visible = [title]
+        visible.extend(["Visible links"] if stacked else ["Visible links", "Before", "After"])
+        visible.extend(["Total", *sides(str(len(old)), str(len(new)), stacked)])
 
-        status = state(edge)
-        if kind == "kept" and old[key].state != edge.state:
-            status = f"{state(old[key])} → {status}"
-        fact = f"{edge.left} {kind} · {status}"
-        pair = f"{edge.left} [{ports[edge.output]}] → {edge.right} [{ports[edge.port]}]"
-        group = groups.setdefault((edge.node, destination(edge, nodes)), [])
-        group.append((kind, edge.left, fact, pair))
-
-    for number, ((_, name), items) in enumerate(groups.items(), 1):
+    details = ["Playback ports → destination ports"] if groups else []
+    for index, node in enumerate(sorted(groups), 1):
+        entries = groups[node]
+        _, _, first = entries[0]
+        name = destination(first, nodes)
         if len(groups) > 1:
-            yield f"{number}. {name}", f"Destination {number}"
-        else:
-            yield name, None
-        # A repeated channel name needs the role beside its local port labels.
-        channels = [channel for _, channel, _, _ in items]
-        order = {"added": 0, "removed": 1, "kept": 2, "observed": 2}
-        for kind, channel, fact, pair in sorted(items, key=lambda item: order[item[0]]):
-            if channels.count(channel) > 1:
-                pair = f"{kind.title()} · {pair}"
-            yield fact, pair
+            name = f"{index}. {name}"
+            details.append(f"Destination {index}")
+        visible.append(name)
+        channels = [edge.left for _, _, edge in entries]
+        roles = [(role, edge.left) for role, _, edge in entries]
+        for role, key, edge in entries:
+            pair = f"{edge.left} [{ports[edge.output]}] → {edge.right} [{ports[edge.port]}]"
+            channel = {"FL": "Left (FL)", "FR": "Right (FR)"}[edge.left]
+            if channels.count(edge.left) > 1:
+                channel = pair
+            pair = f"{role} · {pair}"
+            if roles.count((role, edge.left)) > 1:
+                status = state(edge)
+                if key in kept and state(old[key]) != status:
+                    status = f"{state(old[key])} → {status}"
+                pair += f" · {status}"
+            details.append(pair)
+            right = "Removed" if key in removed else f"{role} · {state(edge)}"
+            if resumed or (key in kept and old[key].state == edge.state):
+                visible.extend([channel, right])
+            else:
+                left = "Absent" if key in added else f"Present · {state(old[key])}"
+                visible.extend([channel, *sides(left, right, stacked)])
+    if not new:
+        visible.append("No visible links")
+    if groups:
+        details.append("Port numbers apply only to this comparison.")
+    return visible, details
 
 
 def check_row(row, change, nodes, previous_break):
     """Match every collapsed fact and expanded label to the same worker reception."""
     received, pid, before, after = change
     caption, inspector, details = check_opening(row, pid)
-    receipt, *extra = details.split("|")
-    require(re.fullmatch(rf"Reception {received} · [A-Z][a-z]+ [0-9]{{1,2}}, [0-9]{{4}} · {row[0]}",
-                         receipt), f"wrong link reception: {row}")
+    number, reading, label, date, *extra = details.split("|")
+    require([number, reading, label] == [f"No.\u00a0{received}", "Event reading", "Event date"]
+            and re.fullmatch(r"[A-Z][a-z]+ [0-9]{1,2}, [0-9]{4}", date),
+            f"wrong link reception: {row}")
     references = []
     if after[0] == "Partial":
         expected = "Link tracking|interrupted"
         visible = ["Link tracking interrupted", "The complete set of links is unknown."]
     else:
-        count = len(after[1])
+        stacked = "|Visible links|Before|After|" not in inspector
+        visible, ports = link_table(before, after, nodes, stacked)
         if before[0] == "Partial":
             expected = "Link tracking|resumed"
-            visible = ["Link tracking resumed", f"Observed at resumption · {count}"]
         else:
-            delta = f"{len(before[1])} → {count}"
-            same_count = len(before[1]) == count
-            expected = "Links|Ports changed" if same_count else f"Links|{delta}"
-            visible = [f"Links · {delta}" + (" · Ports changed" if same_count else "")]
+            delta = f"{len(before[1])} → {len(after[1])}"
+            expected = "Links|Ports changed" if len(before[1]) == len(after[1]) else f"Links|{delta}"
             if previous_break:
                 expected += "|After resumption"
-                visible.append("After resumption")
-        if not count:
-            visible.append("No visible links")
+                visible.insert(1, "After resumption")
         if previous_break:
             start, end = previous_break
             references.append(f"Observation interrupted at {start}")
             if end is not None:
                 references.append(f"Resumed at {end}")
-        for fact, ports in link_groups(before, after, nodes):
-            visible.append(fact)
-            if ports:
-                references.append(ports)
-    visible.append("These readings describe the selected event. See Home for current settings. "
-                   "They cannot establish audibility or who made a change.")
+        references.extend(ports)
+    visible.append("Only direct links are shown. They do not establish audibility or a physical connection.")
     require(caption == expected, f"wrong link caption: {row}")
     require(inspector.partition("|")[2].split("|") == visible,
             f"wrong folded link inspector: {row}, expected {visible}")
@@ -209,27 +228,86 @@ def check_history(rows, changes, nodes):
             breaks[pid] = (start, received)
 
 
+def reject_history(rows, changes, nodes, reason):
+    try:
+        check_history(rows, changes, nodes)
+    except ValueError:
+        return
+    raise RuntimeError(f"accepted incorrect GTK history: {reason}")
+
+
+def check_pairings():
+    # The private graph uses one port per channel per destination. Exercise
+    # the checker separately with two FL paths, only one of which pauses.
+    a = Edge(1, 20, 21, "FL", 30, 31, "FL", "Sink", "Active")
+    b = a._replace(link=2, output=22, port=32)
+    c = a._replace(link=3, output=23, port=33, left="FR", right="FR", state="Paused")
+    changes = [(318, "10", ("Ready", (a, b, c)), ("Ready", (b._replace(state="Paused"), a)))]
+    nodes = {30: "speakers"}
+    row = [
+        "20:17:29", "Playback #10", "Game", "Links|3 → 2",
+        "Game  ·  Playback #10|1 link removed|Visible links|Before|After|Total|3|2|"
+        "Logical output · speakers|Right (FR)|Present · Paused|Removed|"
+        "FL [1] → FL [2]|Kept · Active|"
+        "FL [3] → FL [4]|Present · Active|Kept · Paused|"
+        "Only direct links are shown. They do not establish audibility or a physical connection.",
+        "No.\u00a0318|Event reading|Event date|December 29, 2026|Playback ports → destination ports|"
+        "Removed · FR [5] → FR [6]|Kept · FL [1] → FL [2] · Active|"
+        "Kept · FL [3] → FL [4] · Active → Paused|"
+        "Port numbers apply only to this comparison.",
+    ]
+    check_history([row], changes, nodes)
+    mutations = [
+        (4, "Present · Paused|Removed", "Present|Removed · Paused"),
+        (4, "Present · Active|Kept · Paused", "Present · Paused|Kept · Active"),
+        (4, "Kept · Active|FL [3] → FL [4]|Present · Active|Kept · Paused",
+            "Present · Active|Kept · Paused|FL [3] → FL [4]|Kept · Active"),
+        (5, "No.\u00a0318", "No.\u00a0317|Previous reading for this playback|No.\u00a0318"),
+        (5, "Removed · FR", "Added · FR"),
+        (5, "Active → Paused", "Paused → Active"),
+        (5, "Active|Kept · FL [3] → FL [4] · Active → Paused",
+            "Active → Paused|Kept · FL [3] → FL [4] · Active"),
+    ]
+    for column, old, new in mutations:
+        altered = row.copy()
+        altered[column] = row[column].replace(old, new)
+        reject_history([altered], changes, nodes, old)
+    # Cross the two inputs while preserving all port numbers and states.
+    for column in (4, 5):
+        altered = row.copy()
+        swapped = {"FL [2]": "FL [4]", "FL [4]": "FL [2]"}
+        altered[column] = re.sub(r"FL \[[24]\]", lambda m: swapped[m[0]], row[column])
+        reject_history([altered], changes, nodes, "swapped inputs")
+    print(f"Rejected {len(mutations) + 2} faulty synthetic link comparisons.")
+
+
 def check_rejections(rows, changes, nodes):
     # Mutate the captured synthetic inspector text, keeping valid rows as a control.
-    bad = [rows[:-1], [rows[1], rows[0], *rows[2:]]]
+    reject_history(rows[:-1], changes, nodes, "missing event")
+    reject_history([rows[1], rows[0], *rows[2:]], changes, nodes, "event order")
     # A correct technical transcript must not conceal an incorrect summary.
-    bad.append([row[:4] + [row[4].replace("headphones", "speakers"), row[5]] for row in rows])
-    for old, new in [("Playback #", "Playback #0"), ("Reception ", "Reception 0"),
-                     ("Active", "Paused"), ("FL [", "FR ["), ("headphones", "speakers"),
-                     ("After resumption", "Unknown"), ("No visible links", "Partial view"),
-                     ("[1]", "[99]"), (" added ·", " kept ·"), (" removed ·", " kept ·"),
-                     (" observed ·", " added ·"), (" kept ·", " added ·"),
-                     ("Observation interrupted at ", "Observation interrupted at 0"),
-                     ("Resumed at ", "Resumed at 0"), ("Destination 2", "Destination 1")]:
+    bad = [row[:4] + [row[4].replace("headphones", "speakers"), row[5]] for row in rows]
+    reject_history(bad, changes, nodes, "folded destination")
+    mutations = [
+        ("Playback #", "Playback #0"), ("No.\u00a0", "No.\u00a00"),
+        ("Active", "Paused"), ("FL [", "FR ["), ("headphones", "speakers"),
+        ("After resumption", "Unknown"), ("No visible links", "Partial view"),
+        ("[1]", "[99]"), ("Added ·", "Kept ·"), ("|Removed|", "|Kept|"),
+        ("Observed ·", "Added ·"), ("Kept ·", "Added ·"),
+        ("Observation interrupted at ", "Observation interrupted at 0"),
+        ("Resumed at ", "Resumed at 0"), ("Destination 2", "Destination 1"),
+        ("The complete set of links is unknown.", "Total|0"),
+        ("Present · Active", "Present · Paused"),
+    ]
+    for old, new in mutations:
         variant = [[cell.replace(old, new) for cell in row] for row in rows]
-        bad.append(variant)
-    for i, variant in enumerate(bad):
-        try:
-            check_history(variant, changes, nodes)
-        except ValueError:
-            continue
-        raise RuntimeError(f"accepted incorrect GTK history {i}")
-    print(f"Rejected {len(bad)} faulty GTK histories.")
+        reject_history(variant, changes, nodes, old)
+    swapped = deepcopy(rows)
+    reverse = {"Before": "After", "After": "Before"}
+    for row in swapped:
+        row[4] = "|".join(reverse.get(label, label) for label in row[4].split("|"))
+    reject_history(swapped, changes, nodes, "inverted comparison")
+    print(f"Rejected {4 + len(mutations)} faulty GTK histories.")
 
 
 class Client:
@@ -586,42 +664,53 @@ def event_date():
 def check_control_row(row, pid, field, previous, current, before, after, dates):
     caption, inspector, details = check_opening(row, pid)
     check_readings(details, previous, current, 2, dates, SUPPLEMENT)
-    _, header, table = inspector.partition("|Setting|Before|After|")
+    heading, header, table = inspector.partition("|Setting|")
     require(header and inspector.split("|").count("Setting") == 1,
             f"wrong comparison header: {row}")
+    stacked = not table.startswith("Before|After|")
+    table = table.removeprefix("Before|After|")
     expected = []
     a, b = before.levels["A"], after.levels["A"]
     if field == "channels":
         require(inspector.split("|").count("Channels") == 1 and table.startswith("Channels|Left|"),
                 f"wrong channels header: {row}")
         pairs = list(zip(("Left", "Right"), a[2], b[2], strict=True))
+        title = "Levels by side"
+        changed = [pair for pair in pairs if pair[1] != pair[2]]
+        if len(changed) == 1:
+            name, old, new = changed[0]
+            title = f"{name} · Level " + ("rose" if new > old else "fell")
+        elif all(new > old for _, old, new in pairs):
+            title = "Both levels rose"
+        elif all(new < old for _, old, new in pairs):
+            title = "Both levels fell"
+        expected.append("Channels")
     elif field == "mute":
         pairs = [("Mute", "On" if a[1] else "Off", "On" if b[1] else "Off")]
+        title = "Mute turned on" if b[1] else "Mute turned off"
     elif field == "ceiling":
         pairs = [("Ceiling", before.ceilings["A"], after.ceilings["A"])]
+        title = "Ceiling rose" if after.ceilings["A"] > before.ceilings["A"] else "Ceiling fell"
     else:
         pairs = [("Gain", a[0], b[0])]
+        title = "Gain rose" if b[0] > a[0] else "Gain fell"
+    require(heading.partition("|")[2] == title, f"wrong comparison title: {row}")
     for label, old, new in pairs:
+        expected.append(label)
         if field == "mute":
-            summary = "Mute turned " + new.lower()
-            comparison = f"{label}|{old}|{new}"
+            summary = title
+            expected.extend(sides(old, new, stacked))
         else:
             summary = f"{label} {old:g}× → {new:g}×"
             if field == "channels":
                 trend = "↗ Up" if new > old else "↘ Down" if new < old else "Same"
-                comparison = f"{label}|{trend}|{old:g}×"
-                if old == new:
-                    summary = f"{label} {old:g}×"
-                    require(f"|{comparison}|{old:g}×|" not in f"|{table}|",
-                            f"repeated unchanged level: {row}")
-                else:
-                    comparison += f"|{new:g}×"
+                expected.append(trend)
+            if field == "channels" and old == new:
+                summary = f"{label} {old:g}×"
+                expected.append(f"{old:g}×")
             else:
-                comparison = f"{label}|{old:g}×|{new:g}×"
+                expected.extend(sides(f"{old:g}×", f"{new:g}×", stacked))
         require(summary in caption, f"wrong {label} summary: {row}")
-        expected.append(comparison)
-    if field == "channels":
-        expected.insert(0, "Channels")
     expected.append("Unchanged settings")
     for key, label, value in [
         ("gain", "Gain", f"{b[0]:g}×"),
@@ -640,6 +729,7 @@ def control_cases(client, app):
     """Compare one real widget update and one inspector row per stimulus."""
     pid, = [k for k, name in client.names.items() if name == "A"]
     check_empty_supplement()
+    check_pairings()
     initial = client.graph
     check_supplement(initial)
     client.check_controls(check_sort=True)

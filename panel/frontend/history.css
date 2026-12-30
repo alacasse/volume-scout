@@ -114,3 +114,9 @@
 .vs-panel.vs-light:not(.vs-high-contrast) .vs-history .vs-h-muted .vs-h-level { color: #93282c; }
 .vs-panel.vs-light:not(.vs-high-contrast) .vs-history .vs-h-missing { color: #535d62; }
 .vs-panel.vs-light:not(.vs-high-contrast) .vs-history .vs-block { background: #eceeed; color: #212528; border-color: #ef510f; }
+
+/* The fill, unity mark and segmented track must remain distinguishable. */
+.vs-history .vs-h-track { color: alpha(currentColor,.22); }
+.vs-panel.vs-high-contrast .vs-history .vs-h-track > * { color: @window_fg_color; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-history .vs-h-before { color: #51585a; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-history .vs-h-before { color: #bbc3d1; }

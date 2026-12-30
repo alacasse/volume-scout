@@ -299,6 +299,7 @@ class ProfilesTests(unittest.TestCase):
                         set_demo_style(app.root, style)
                         self.wait_for(lambda: draw.called)
                         self.assertEqual(draw.call_args.args[3], 0)
+                        self.assertEqual(draw.call_args.kwargs.get("maximum", 1.5), 1.5)
                         self.assertEqual(draw.call_args.args[-1] is not None, style == "terminal")
                     self.assertTrue(page.columns.get_mapped())
                     self.assertIs(key.get_parent(), parent)
@@ -315,6 +316,8 @@ class ProfilesTests(unittest.TestCase):
         self.assertIs(page.scroll.get_vadjustment(), page.global_position)
 
     def test_refresh_warnings_unknowns_and_shared_keys(self):
+        from frontend.common import Gtk
+
         page = self.page
         page.refresh.emit("clicked")
         self.assertEqual(self.sent, [{"v": 1, "op": "refresh"}])
@@ -327,12 +330,25 @@ class ProfilesTests(unittest.TestCase):
         self.assertEqual(page.status.get_text(), "Refreshing…")
         shared = dict(setting("media.role:Notification"), shared=True, source="Shared · Sender unknown",
                       mute=None, channels=[0, 1], values=["0×", "Unknown", "0 · 1"])
+        self.snapshot["profiles"][1] = dict(
+            setting(ID), mute=True, gain=None, values=["Unknown", "On", "Unknown"],
+        )
         self.snapshot["profiles"].append(shared)
         self.frame.update(scanning=False, profile_diagnostic="Unsupported type")
         page.update(self.frame)
         self.assertTrue(page.refresh.get_sensitive())
         self.assertTrue(page.scan.has_css_class("vs-amber"))
         self.assertIs(page.rows[0], first)
+        for row, title, name in (
+            (first, "Off", "audio-volume-high-symbolic"),
+            (page.rows[1], "On", "audio-volume-muted-symbolic"),
+        ):
+            icon = row.state.get_first_child()
+            self.assertEqual(icon.get_icon_name(), name)
+            self.assertEqual(icon.get_accessible_role(), Gtk.AccessibleRole.PRESENTATION)
+            self.assertEqual(row.state.get_last_child().get_text(), title)
+        # An unknown saved mute state uses just its selectable text.
+        self.assertIs(page.rows[-1].state.get_first_child(), page.rows[-1].selectable[4])
         from frontend.profiles_rows import STACKED, VERTICAL, WIDE
         for layout in (WIDE, STACKED, VERTICAL):
             page.rows[-1].layout(layout)

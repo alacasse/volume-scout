@@ -17,9 +17,9 @@ __all__ = [
     "Adw", "Gdk", "Gio", "GLib", "GObject", "Gtk", "Pango", "cairo",
     "MAX_GAIN", "Notice", "accessible_label", "breakpoint", "condition",
     "draw_color", "draw_gain", "follow_layout",
-    "inset", "label", "panel_style", "preserve_focus", "restore_focus",
+    "inset", "label", "mute_icon_name", "natural", "panel_style", "preserve_focus", "restore_focus",
     "reveal_focus", "scale_description", "scale_help", "scroll", "segmented_gauge",
-    "selection_bounds", "set_demo_style", "setter",
+    "selection_bounds", "set_demo_style", "setter", "text_width",
 ]
 
 
@@ -29,6 +29,23 @@ def accessible_label(widget, text):
 
 def label(text=""):
     return Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+
+
+def natural(widget):
+    return widget.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+
+
+def text_width(widget, text=None):
+    """Measure unwrapped text in the widget's font, even for a hidden caption."""
+    if text is None:
+        text = widget.get_text()
+    return widget.create_pango_layout(text).get_pixel_size()[0]
+
+
+def mute_icon_name(mute: bool | None) -> str:
+    if mute is None:
+        return "dialog-question-symbolic"
+    return "audio-volume-muted-symbolic" if mute else "audio-volume-high-symbolic"
 
 
 def inset(box):
@@ -52,10 +69,11 @@ def draw_color(cr, color, alpha=None):
     cr.set_source_rgba(color.red, color.green, color.blue, color.alpha if alpha is None else alpha)
 
 
-def draw_gain(cr, width, height, gain, accent, extra, ink, track):
+def draw_gain(cr, width, height, gain, accent, extra, ink, track=None, *, maximum=MAX_GAIN):
+    """Use the fixed scale unless comparing gains with a shared larger maximum."""
     segmented = track is not None
     y = height // 2
-    unity = int(width / MAX_GAIN + 0.5)
+    unity = int(width / maximum + 0.5)
     thickness = 8 if segmented else 7
     top = y - thickness / 2
 
@@ -86,7 +104,7 @@ def draw_gain(cr, width, height, gain, accent, extra, ink, track):
         draw_color(cr, ink, 0.16)
     bar(width)
     if gain is not None and gain > 0:
-        end = width * min(gain / MAX_GAIN, 1)
+        end = width * min(gain / maximum, 1)
         draw_color(cr, accent)
         bar(end)
         if end > unity:
@@ -114,7 +132,7 @@ def draw_gain(cr, width, height, gain, accent, extra, ink, track):
         draw_color(cr, accent)
         cr.rectangle(0, y - 4.5, 3, 9)
         cr.fill()
-    elif gain > MAX_GAIN:
+    elif gain > maximum:
         draw_color(cr, extra)
         cr.move_to(width - 5, y - 7)
         cr.line_to(width, y)

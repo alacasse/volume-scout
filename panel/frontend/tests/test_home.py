@@ -201,7 +201,18 @@ class HomeTests(unittest.TestCase):
         self.assertIsNone(reading.matrix.journal)
         self.assertEqual(reading.value.get_text(), "inconnu")
         self.assertEqual(reading.ceiling.get_text(), "0×")
-        self.assertEqual(reading.state.get_text(), "Sourdine activée")
+        for mute, title, icon in (
+            (True, "Sourdine activée", "audio-volume-muted-symbolic"),
+            (None, "Sourdine inconnue", "dialog-question-symbolic"),
+            (False, "Sourdine désactivée", "audio-volume-high-symbolic"),
+        ):
+            unknown["unattributed"][0]["mute"] = mute
+            unknown["unattributed_group"]["measurements"][0].update(measurement(12, None, mute))
+            self.refresh()
+            self.assertEqual(reading.state.get_text(), title)
+            self.assertEqual(reading.mute.get_icon_name(), icon)
+            self.assertEqual(reading.mute.get_tooltip_text(), title)
+            self.assertEqual(reading.mute.has_css_class("vs-amber"), mute is True)
         self.assertFalse(reading.pair.get_visible())
         reading.footer.get_last_child().emit("clicked")
         self.assertEqual(self.actions, [("profiles", dict(app_id=None, opening=12))])
@@ -325,6 +336,7 @@ class HomeTests(unittest.TestCase):
         with patch("frontend.home_reading.draw_gain", wraps=draw_gain) as draw:
             def next_track():
                 wait_for(lambda: draw.called)
+                self.assertEqual(draw.call_args.kwargs.get("maximum", 1.5), 1.5)
                 accent, _, _, track = draw.call_args.args[-4:]
                 if track is not None:
                     self.assertNotEqual(accent.to_string(), track.to_string())
@@ -350,11 +362,11 @@ class HomeTests(unittest.TestCase):
         for color, spec in zip(colors, ("#ff0000", "#00ff00", "#0000ff", "#c7ccca")):
             color.parse(spec)
 
-        def pixel(gain, x, segmented):
+        def pixel(gain, x, segmented, y=10, **scale):
             surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 150, 20)
             track = colors[3] if segmented else None
-            draw_gain(cairo.Context(surface), 150, 20, gain, *colors[:3], track)
-            offset = surface.get_stride() * 10 + 4 * x
+            draw_gain(cairo.Context(surface), 150, 20, gain, *colors[:3], track, **scale)
+            offset = surface.get_stride() * y + 4 * x
             return int.from_bytes(surface.get_data()[offset:offset + 4], sys.byteorder)
 
         for segmented in (False, True):
@@ -367,6 +379,15 @@ class HomeTests(unittest.TestCase):
             self.assertNotEqual(pixel(None, 8, segmented), pixel(0, 8, segmented))
             self.assertEqual(pixel(0, 1, segmented), 0xffff0000)
             self.assertNotEqual(pixel(None, 1, segmented), 0xffff0000)
+            # Only the fixed scale overflows. Sample the arrow above the bar.
+            self.assertEqual(pixel(2, 145, segmented, y=5), 0xff00ff00)
+            self.assertEqual(pixel(3, 145, segmented, y=5, maximum=3), 0)
+            # At 3× full scale, 1× is at 50 px and 2× ends at 100 px.
+            for gain in (2, 3):
+                self.assertEqual(pixel(gain, 50, segmented, maximum=3), 0xff0000ff)
+                self.assertEqual(pixel(gain, 80, segmented, maximum=3), 0xff00ff00)
+            self.assertNotEqual(pixel(2, 120, segmented, maximum=3), 0xff00ff00)
+            self.assertEqual(pixel(3, 120, segmented, maximum=3), 0xff00ff00)
         self.assertEqual(pixel(0.5, 44, True), 0)
         self.assertEqual(pixel(0.52, 51, True), 0xffff0000)
         self.assertEqual(pixel(0.52, 52, True), 0xffc7ccca)

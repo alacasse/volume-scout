@@ -497,14 +497,21 @@ and the counts exclude `#11`. A number without `#` is a text search and
 can also match a time or a reception number. Imported records have no
 opening number here: their titles and keys are always searched as text.
 
-Select a settings event to compare the previous reading (**Before**) with
-the event reading (**After**) for that playback. The time belongs to the
-event. The table highlights changes, lists unchanged settings once and
-separates missing information. For example, when only the ceiling drops,
-you can see the gain and mute state that held across those two readings.
+**Journal** and **History → Window** use the same inspector for all seven
+filters. The time belongs to the selected event. Compare **Before** and
+**After** across a row, or read the labelled values in order when they
+stack. Expand **Reception details** for the evidence behind that event.
 Check **Home** for current settings.
 
-Expand **Reception details** to identify the previous and event readings,
+For settings, the table compares the previous reading for this playback
+with the event reading. It highlights changes, lists unchanged settings
+once and separates missing information. A gain of 0× is a measurement.
+An unknown gain has no measured level. When only the ceiling rises, the
+gain and mute state stay in the unchanged section. Both gain bars in a
+comparison use the same scale, up to the largest of 1.5× and the two
+measurements. This keeps a rise from 2× to 3× visible.
+
+Use **Reception details** to identify the previous and event readings,
 the local event date and the audio connection. The window numbers observations
 across all playbacks in arrival order. A break in the line marks nonconsecutive
 numbers. It does not indicate elapsed time or a loss of tracking. An identical
@@ -536,16 +543,35 @@ Parallel links count separately. If two links share the same endpoints
 and one remains, the inspector shows one removed and one kept.
 
 For example, suppose playback #5 has one FL link to USB speakers and
-reception 111 adds FR to the same destination. With **Direct links**
+reception 111 adds FR to the same destination. With **Reception details**
 collapsed, the inspector names the speakers once, shows FR added and FL
 kept, and reports unknown states if neither link has a known state.
-Expand the disclosure to see reception 111 and the port pairs, for example
-`FL [1] → FL [2]` and `FR [3] → FR [4]`. The bracketed numbers identify
+An unchanged FL link needs just one **Kept** value. When a retained
+link has different states in the two views, both states appear beside
+their respective labels.
+
+Now suppose playback #10 loses its last visible link at reception 318.
+If the link was paused, read the change under its destination as follows.
+
+| Visible links | Before | After |
+| --- | --- | --- |
+| Total | 1 | 0 |
+| Right (FR) | Present · Paused | Removed |
+
+**Paused** describes the old link. It says nothing about the state of
+the playback or speakers. The empty view establishes only that no direct
+link was visible. It cannot establish silence or a physical disconnection.
+
+Expand **Reception details** to see the single event reading (No. 318),
+the event date and `Removed · FR [1] → FR [2]`. Each port pair has a
+role, even if there is only one. The arrow points from the playback
+port to the destination port. The bracketed numbers identify
 ports only within this comparison. The previous link view has no recorded
-reception number. Reception 110 could concern another playback.
+reception number. Reception 317 could concern another playback.
 
 An interruption means the complete set of links is unknown. A resumption
 shows the links observed when coverage returned. They form a new baseline.
+An observed link may already have existed before the interruption.
 Only a complete view with zero links establishes that no link was visible.
 Where available, the disclosure includes interruption and resumption
 reception numbers for context.
@@ -700,5 +726,6 @@ the worker. The same GTK views receive synthetic snapshots and handle
 favorite and refresh actions without saving to disk. The demo frontend
 keeps interface changes local to the window. **Demo → Terminal** previews
 square corners, fine outlines and segmented gain gauges. Home and Saved
-settings share the same gauge drawing code and scale in both styles.
+settings use a fixed 1.5× scale. The [inspector](#journal-and-history)
+uses the same drawing code with a scale shared by the two readings.
 The preview has no saved preference or backend command.

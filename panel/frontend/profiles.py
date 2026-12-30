@@ -1,12 +1,12 @@
 """Read-only saved settings, independent global and contextual searches."""
 
-from .common import Adw, GLib, Gtk, accessible_label, preserve_focus, scroll
+from .common import Adw, GLib, Gtk, accessible_label, natural, preserve_focus, scroll, text_width
 from .profiles_lookup import (
     exact_key, matches, normalized, resolve_origin, scan_indicator, visible_profiles,
 )
 from .profiles_rows import (
     Row, VERTICAL, WIDE, arrangement, column_titles, inset_box, limit_paragraph,
-    natural, secondary, text_label, text_width, vertical,
+    secondary, text_label, vertical,
 )
 
 

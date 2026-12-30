@@ -9,6 +9,7 @@ from .common import (
     breakpoint,
     preserve_focus,
     restore_focus,
+    selection_bounds,
     setter,
 )
 from .history_inspector import Inspector
@@ -95,6 +96,8 @@ class History:
         adaptive.add_breakpoint(narrow)
         preserve_focus(adaptive, self.split)
         self.root.append(adaptive)
+        self._selected_text = None
+        self.split.connect("unmap", self._remember_text)
         self.split.connect("notify::collapsed", self._reflow)
         self.split.connect("notify::show-content", self._layout)
         sidebar.connect("shown", self._returned)
@@ -367,11 +370,21 @@ class History:
         elif first or self.page is not self.archive:
             self._render()
 
+    def _remember_text(self, split):
+        # Collapsing the split selects the whole focused label before
+        # BreakpointBin announces its new breakpoint to preserve_focus.
+        root = split.get_root()
+        target = root and root.get_focus()
+        bounds = selection_bounds(target)
+        self._selected_text = (target, bounds) if bounds and target.is_ancestor(split) else None
+
     def _reflow(self, split, spec):
         self._layout()
-        row = self.list.get_selected_row()
-        if row:
-            self.display.show(self.shown[row.get_index()].record, split.get_collapsed())
+        if self._selected_text:
+            target, bounds = self._selected_text
+            self._selected_text = None
+            if split.get_root() and split.get_root().get_focus() is target:
+                target.select_region(*bounds)
 
     def _layout(self, *_):
         narrow = self.split.get_collapsed()
@@ -541,7 +554,7 @@ class History:
         self.inspector.set_visible(True)
         self.prompt.set_visible(False)
         self.summary.set_text(self.summary_text)
-        if self.display.show(entry.record, self.split.get_collapsed()) and not same_event:
+        if self.display.show(entry.record) and not same_event:
             self.detail_restore.restore(0)
         time = entry.record["time"]
         self.clock.set_visible(bool(time))

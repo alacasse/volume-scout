@@ -201,6 +201,24 @@ def controls(window):
     emit("controls")
 
 
+def folded_readings(inspector, technical, links):
+    assert technical.get_label() == "Reception details"
+    technical.set_expanded(False)
+    assert not technical.get_child().get_mapped()
+    named(inspector, Gtk.Label, "history-link-title" if links else "history-setting-title")
+    labels = [w for w in mapped(inspector, Gtk.Label) if not w.is_ancestor(technical)]
+    for label in labels:
+        if label.get_name() == "history-link-before":
+            # Child order alone cannot detect a grid with reversed attachments.
+            grid = label.get_parent()
+            after = named(grid, Gtk.Label, "history-link-after")
+            layout = grid.get_layout_manager()
+            a, b = layout.get_layout_child(label), layout.get_layout_child(after)
+            assert ((a.get_row() == b.get_row() and a.get_column() < b.get_column())
+                    or (a.get_row() < b.get_row() and a.get_column() == b.get_column()))
+    return "|".join(w.get_text().replace("\n", "|") for w in labels)
+
+
 def technical_readings(technical, links):
     technical.set_expanded(True)
     # Include every mapped label in the disclosure body, even unnamed duplicates.
@@ -243,10 +261,7 @@ def inspect(window):
         assert named(window, Gtk.Label, "history-event-time").get_text() == cell("time")
         inspector = named(window, Gtk.Box, "history-inspector")
         technical = named(inspector, Gtk.Expander, "history-technical")
-        technical.set_expanded(False)
-        assert not technical.get_child().get_mapped()
-        comparison = "|".join(w.get_text().replace("\n", "|") for w in mapped(inspector, Gtk.Label)
-                              if not w.is_ancestor(technical))
+        comparison = folded_readings(inspector, technical, links)
         emit("row", cell("time"), opening, app, cell("summary"), comparison,
              technical_readings(technical, links))
     active, = [w for w in mapped(window, Gtk.ToggleButton)

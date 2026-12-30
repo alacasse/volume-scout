@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 
 from frontend.history_records import Page, Row, reconcile
-from frontend.history_rows import channel_summary
+from frontend.history_rows import channel_summary, link_groups, link_heading
 from frontend.i18n import Translator
 
 french = Translator("fr")
@@ -133,6 +133,41 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual((total, counts), (2, [2, 1, 1, 0, 1, 1, 0, 1]))
             self.assertIs(shown[0], rows[0])
             self.assertEqual(len(shown), 1)
+
+    def test_structured_links_and_search_preserve_both_views(self):
+        sample = event(318, 10, fields=(3,), title="Chromium")
+        record = sample["record"]
+        removed = dict(kind="removed", before=side("FR", 1, 2, "paused", "En pause"),
+                       after=None, summary="Unrelated translation")
+        name = "Sortie logique · USB"
+        group = dict(before=name, after=None, occurrences=[removed])
+        links = record["links"]
+        links.update(kind="change", before_count=1, after_count=0, interrupted_at=None,
+                     destinations=[group])
+        record["search"] += " fr retirée · en pause"
+        self.assertEqual(link_heading(french, links), ("La dernière liaison visible est retirée", []))
+        self.assertEqual(list(next(link_groups(french, links))[2]), [
+            ("removed", "Droite (FR)", "Présente · En pause", "Retirée", "Retirée · FR [1] → FR [2]")
+        ])
+        rows = reconcile([], [sample], french)
+        for term in ("#10", "Nº 318", "FR retirée · En pause", "Présente · En pause", "Droite (FR)",
+                     "Liaisons · 1 → 0", "Aucune liaison visible", "dernière liaison visible"):
+            self.assertEqual(Page(query=term).matching(rows)[2], rows, term)
+        self.assertNotIn("317", rows[0].search)
+        added = dict(kind="added", before=None, after=side("FL", 3, 4))
+        added["after"]["input"].update(label="FR [4]", channel="FR")
+        links.update(after_count=1, destinations=[group, dict(before=None, after=name,
+                                                              occurrences=[added])])
+        self.assertEqual(link_heading(french, links)[0], "La liaison change de destination")
+        old, new = link_groups(french, links)
+        self.assertNotEqual(old[0], new[0])
+        self.assertEqual(next(new[2])[1], "FL → FR")
+        added["after"]["input"].update(label="Port [4]", channel=None)
+        links["after_count"] = 2
+        links["destinations"][1]["occurrences"].append(dict(kind="added", before=None,
+                                                           after=side("FR", 5, 6)))
+        self.assertEqual(link_heading(french, links)[0], "2 liaisons ajoutées · 1 liaison retirée")
+        self.assertEqual(next(list(link_groups(french, links))[1][2])[1], "FL → Port [4]")
 
     def test_same_reception_can_amend_one_opening_without_affecting_another(self):
         other = event(52, 1)
@@ -275,8 +310,11 @@ class HistoryWidgetTests(unittest.TestCase):
             facts = list(labels(h.display.technical.get_child()))
             self.assertFalse(any(selection_bounds(w) for w in facts))
             text = [w.get_text() for w in facts]
-            self.assertEqual(text[-1], "FL [1] → FL [2]")
-            self.assertEqual(text[1:-1], ["Observation interrupted at 301"] +
+            self.assertEqual(text[:4], ["No. 304", "Event reading", "Event date", "January 1, 2026"])
+            self.assertEqual(text[-3:], ["Playback ports → destination ports",
+                                         "Removed · FL [1] → FL [2]",
+                                         "Port numbers apply only to this comparison."])
+            self.assertEqual(text[4:-3], ["Observation interrupted at 301"] +
                              (["Resumed at 303"] if end else []))
             self.assertNotIn("resumed at 302", h.shown[0].search)
             self.assertEqual("resumed at 303" in h.shown[0].search, end is not None)
@@ -337,7 +375,7 @@ class HistoryWidgetTests(unittest.TestCase):
                      if w.get_name() == "history-link-ports"]
             expected = (["Observed · FL [1] → FL [2] · Active",
                          "Observed · FL [3] → FL [4] · Paused"] if resumed else
-                        ["FR [5] → FR [6]", "Kept · FL [1] → FL [2] · Active",
+                        ["Added · FR [5] → FR [6]", "Kept · FL [1] → FL [2] · Active",
                          "Kept · FL [3] → FL [4] · Active → Paused"])
             self.assertEqual(ports, expected)
             self.assertEqual(Page(query=expected[-1]).matching(h.recent)[2], h.shown[:1])
@@ -370,32 +408,28 @@ class HistoryWidgetTests(unittest.TestCase):
 
     def test_mute_and_tracking_ignore_translated_labels(self):
         from frontend.common import Gtk
-        from frontend.history_inspector import _single, _tracking
+        from frontend.history_inspector import _Matrix, _single, _tracking
 
         mute = dict(id="mute", name="Silenced?", value="Off", mute=True, unknown="???")
-        line = _single(mute, False)
-        self.assertTrue(line.has_css_class("vs-h-muted"))
-        self.assertEqual(
-            line.get_first_child().get_next_sibling().get_icon_name(), "audio-volume-muted-symbolic"
-        )
-        disabled = _single(dict(mute, value="On", mute=False), False)
-        self.assertEqual(
-            disabled.get_first_child().get_next_sibling().get_icon_name(),
-            "audio-volume-high-symbolic",
-        )
-        for field, missing in [
-            (dict(mute, mute=None), True),
-            (dict(mute, id="gain", name="Mute", mute=None), False),
-        ]:
-            row = _single(field, missing)
-            self.assertIs(row.get_first_child().get_next_sibling(), row.get_last_child())
+        grid = _Matrix(french, Gtk.Box())
+        for enabled, icon in [(True, "audio-volume-muted-symbolic"),
+                              (False, "audio-volume-high-symbolic"),
+                              (None, "dialog-question-symbolic")]:
+            _single(grid, dict(mute, mute=enabled), enabled is None)
+            line = grid.grid.get_last_child()
+            self.assertEqual(line.has_css_class("vs-h-muted"), bool(enabled))
+            self.assertEqual(line.get_last_child().get_first_child().get_icon_name(), icon)
+        _single(grid, dict(mute, id="gain", name="Mute", mute=None), False)
+        self.assertIsInstance(grid.grid.get_last_child().get_first_child(), Gtk.Label)
+        self.assertIsInstance(grid.grid.get_last_child().get_last_child().get_first_child(), Gtk.Label)
 
         channels = dict(id="channels", name="Mute", value="0×", mute=None, unknown="…")
         for resumed in (True, False):
-            body = Gtk.Box()
+            grid = _Matrix(french, Gtk.Box())
+            body = grid.grid
             _tracking(
                 french,
-                body,
+                grid,
                 dict(
                     affected=["mute", "channels"], fields=[mute, channels], resumed=resumed, note=""
                 ),
@@ -405,9 +439,11 @@ class HistoryWidgetTests(unittest.TestCase):
             last = body.get_last_child()
             for row, field in [(last, channels), (last.get_prev_sibling(), mute)]:
                 known, unknown = (14, 6) if resumed else (6, 14)
-                self.assertEqual(row.get_child_at(known, 0).get_text(), field["value"])
-                self.assertEqual(row.get_child_at(unknown, 0).get_text(), field["unknown"])
-                self.assertTrue(row.get_child_at(unknown, 0).has_css_class("vs-h-missing"))
+                self.assertEqual(next(labels(row.get_child_at(known, 0))).get_text(), field["value"])
+                missing = next(labels(row.get_child_at(unknown, 0)))
+                self.assertEqual(missing.get_text(), field["unknown"])
+                self.assertTrue(missing.has_css_class("vs-h-missing"))
+                self.assertTrue(row.has_css_class("vs-h-change"))
 
     def test_theme_keeps_filtered_row_and_disclosure(self):
         from frontend.common import Adw, GLib, panel_style, selection_bounds, set_demo_style
@@ -439,22 +475,47 @@ class HistoryWidgetTests(unittest.TestCase):
             h.display.technical.set_expanded(False)
             settle()
             facts = list(labels(h.display.body))
-            self.assertEqual([w.get_text() for w in facts], [
-                "Zen  ·  Flux #5", "Liaisons · 1 → 2", "Sortie logique · USB Audio Speakers",
-                "FR ajoutée · État inconnu", "FL conservée · État inconnu",
+            shown = [w.get_text() for w in facts if w.get_mapped()]
+            wide = shown[3] == "Avant"
+            self.assertEqual(shown, [
+                "Zen  ·  Flux #5", "1 liaison ajoutée", "Liaisons visibles",
+                *(["Avant", "Après", "Total", "1", "2"] if wide
+                  else ["Total", "Avant", "1", "Après", "2"]),
+                "Sortie logique · USB Audio Speakers", "Droite (FR)",
+                *(["Absente", "Ajoutée · État inconnu"] if wide
+                  else ["Avant", "Absente", "Après", "Ajoutée · État inconnu"]),
+                "Gauche (FL)", "Conservée · État inconnu",
             ])
-            self.assertTrue(all(w.get_selectable() and w.get_mapped() for w in facts))
+            self.assertTrue(all(w.get_selectable() for w in facts
+                                if w.get_name().startswith("history-link-")))
+            self.assertEqual(h.display.technical.get_label(), "Détails de réception")
             details = h.display.technical.get_child()
             h.display.technical.set_expanded(True)
             settle()
-            ports = list(labels(details))
-            self.assertEqual([w.get_text() for w in ports], [
-                "Réception 111 · 29 décembre 2026 · 12:30:01",
-                "FR [3] → FR [4]", "FL [1] → FL [2]",
+            fields = list(labels(details))
+            self.assertEqual([w.get_text() for w in fields], [
+                "Nº 111", "Relevé de l’événement", "Date de l’événement", "29 décembre 2026",
+                "Ports du flux → ports de la sortie",
+                "Ajoutée · FR [3] → FR [4]", "Conservée · FL [1] → FL [2]",
+                "Les numéros de ports sont propres à cette comparaison.",
             ])
-            self.assertTrue(all(w.get_selectable() for w in ports))
-            ports[1].grab_focus()
-            ports[1].select_region(0, 6)
+            self.assertTrue(all(w.get_selectable() for w in fields))
+            port = next(w for w in fields if w.get_name() == "history-link-ports")
+            port.grab_focus()
+            start = port.get_text().index("FR") + 1
+            port.select_region(start, start + 5)
+            for width in (620, 360, 930):
+                window.set_default_size(width, 620)
+                settle()
+                self.assertIs(window.get_focus(), port)
+                self.assertEqual(selection_bounds(port), (start, start + 5))
+                self.assertEqual(h.page.selected, (111, 5))
+                if width == 360:
+                    self.assertIn("Avant", [w.get_text() for w in facts if w.get_mapped()])
+            self.update(event(113, 5, fields=(3,)), event(112, 5, fields=(3,)), sample)
+            settle()
+            self.assertIs(window.get_focus(), port)
+            self.assertEqual(selection_bounds(port), (start, start + 5))
             for style in ("terminal", "standard"):
                 set_demo_style(self.root, style)
                 for palette in ("vs-light", "vs-dark"):
@@ -471,18 +532,124 @@ class HistoryWidgetTests(unittest.TestCase):
                     self.assertTrue(h.display.technical.get_expanded())
                     self.assertIs(h.display.technical.get_child(), details)
                     self.assertEqual(list(labels(h.display.body)), facts)
-                    self.assertIs(window.get_focus(), ports[1])
-                    self.assertEqual(selection_bounds(ports[1]), (0, 6))
+                    self.assertIs(window.get_focus(), port)
+                    self.assertEqual(selection_bounds(port), (start, start + 5))
 
             self.update(stereo(replacement=True))
-            self.assertIn("Liaisons · 1 → 1 · Ports modifiés", [w.get_text() for w in labels(h.display.body)])
-            self.assertEqual([w.get_text() for w in labels(h.display.technical.get_child())][1:], [
+            body = list(labels(h.display.body))
+            self.assertIn("La liaison change de port", [w.get_text() for w in body])
+            total = next(w for w in body if w.get_name() == "history-link-total")
+            self.assertFalse(total.get_parent().has_css_class("vs-h-change"))
+            self.assertEqual([w.get_text() for w in body if w.get_name() in
+                              ("history-link-added", "history-link-removed")],
+                             ["FL [1] → FL [3]", "FL [1] → FL [2]"])
+            self.assertEqual([w.get_text() for w in labels(h.display.technical.get_child())
+                              if w.get_name() == "history-link-ports"], [
                 "Ajoutée · FL [1] → FL [3]", "Retirée · FL [1] → FL [2]",
             ])
-            h.search.set_text("retirée · fl [1] → fl [2]")
-            self.assertEqual(len(h.shown), 1)
+            for term in ("retirée · fl [1] → fl [2]", "Liaisons · 1 → 1 · Ports modifiés",
+                         "La liaison change de port", "Réception 111 · 29 décembre 2026 · 12:30:01"):
+                h.search.set_text(term)
+                self.assertEqual(len(h.shown), 1)
             h.search.set_text("fr ajoutée")
             self.assertFalse(h.shown)
+
+    def test_comparison_gauges_share_scale_and_style(self):
+        from unittest.mock import patch
+        from frontend import history_inspector
+        from frontend.common import Adw, GLib, Gtk, draw_gain, panel_style, set_demo_style
+
+        panel_style(self.root)
+        window = Adw.Window(content=self.root, default_width=920, default_height=600)
+        self.addCleanup(window.destroy)
+        def settle():
+            loop = GLib.MainLoop()
+            GLib.timeout_add(180, loop.quit)
+            loop.run()
+
+        def widths(widget):
+            if widget.has_css_class("vs-h-track"):
+                yield widget.get_first_child().get_width()
+            child = widget.get_first_child()
+            while child:
+                yield from widths(child)
+                child = child.get_next_sibling()
+
+        sample = event(52, fields=(1, 4, 5))
+        mute = {"name": "Sourdine", "setting": "mute", "values": [False, True],
+                "from": "Désactivée", "to": "Activée"}
+        gain = {"name": "Gain", "setting": "gain", "values": [2, 3], "from": "2×", "to": "3×"}
+        comparison = dict(
+            title="3 settings changed together", main=["Gain 2× → 3×"], notes=[],
+            pairs=[gain, mute],
+            channels=dict(order=None, by_side=True, trends=["same", "down"],
+                          rows=[["Left", "1×", "1×"], ["Right", "1×", "0.5×"]],
+                          levels=[[1, 1], [1, 0.5]]),
+            positions=None, explanation="", tracking=[], baseline_fields=[],
+            identical_fields=[], missing_fields=[],
+            receipt=dict(previous=41, event=52, connection=2, date="January 1, 2026",
+                         supplemental=[], gap=True),
+        )
+        sample["record"]["comparison"] = comparison
+        self.update(sample)
+        window.present()
+        body = self.history.display.body
+        for style in ("standard", "terminal"):
+            with patch.object(history_inspector, "draw_gain", wraps=draw_gain) as draw:
+                set_demo_style(self.root, style)
+                settle()
+            scales = {(call.args[3], call.kwargs["maximum"]) for call in draw.call_args_list}
+            self.assertEqual(scales, {(2, 3), (3, 3), (1, 1.5), (0.5, 1.5)})
+            for call in draw.call_args_list:
+                self.assertEqual(call.args[7] is not None, style == "terminal")
+                self.assertGreaterEqual(call.args[2], 20)
+
+        # At a narrow width a shared channel must track the full width
+        # of each stacked value. Otherwise a lower level can look longer.
+        settings = Gtk.Settings.get_default()
+        font = settings.get_property("gtk-font-name")
+        self.addCleanup(settings.set_property, "gtk-font-name", font)
+        settings.set_property("gtk-font-name", "Adwaita Sans 17")
+        window.set_default_size(360, 720)
+        self.history.split.set_show_content(True)
+        settle()
+        narrow = list(widths(body))
+        self.assertEqual(len(narrow), 5)
+        self.assertGreater(min(narrow), body.get_width() // 2)
+        self.assertEqual(min(narrow), max(narrow))
+        settings.set_property("gtk-font-name", font)
+        window.set_default_size(1190, 720)
+        settle()
+        wide = list(widths(body))
+        self.assertLess(max(wide), body.get_width() // 2)
+        # GtkGrid distributes the remainder by whole pixels per column.
+        self.assertLessEqual(max(wide) - min(wide), 7)
+
+        sample = event(52, fields=(5,))
+        sample["record"]["comparison"] = dict(comparison, title="Levels by side",
+                                               main=["Levels by side"], pairs=[])
+        self.update(sample)
+        self.assertIn("Right · Level fell", [w.get_text() for w in labels(body)])
+        self.assertTrue(Page(query="right · level fell").matching(self.history.recent)[2])
+
+        permutation = event(52, fields=(4, 6))
+        order = dict(before=[[0, 1], [1, 0.5]], after=[[1, 0.5], [0, 1]], same_sides=True)
+        channels = dict(order=order, by_side=True, trends=["same", "same"],
+                        rows=[["Left", "1×", "1×"], ["Right", "0.5×", "0.5×"]],
+                        levels=[[1, 1], [0.5, 0.5]])
+        permutation["record"].update(order_by_rank=False, comparison=dict(
+            comparison, title="2 settings changed together", main=["Mute turned on"],
+            pairs=[mute], channels=channels, positions=["FL · FR", "FR · FL"],
+        ))
+        self.update(permutation)
+        for width, size in ((360, "Adwaita Sans 17"), (1190, font)):
+            settings.set_property("gtk-font-name", size)
+            window.set_default_size(width, 720)
+            settle()
+            text = [w.get_text() for w in labels(body) if w.get_mapped()]
+            after_heading = text[text.index("Received order · by side") + 1:]
+            self.assertEqual([t for t in after_heading if t in ("Before", "After")],
+                             ["Before", "After"] if width == 360 else [])
 
     def test_mixed_event_expiry_replaces_facts_and_filter_counts(self):
         from frontend.common import Gtk

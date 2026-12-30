@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .history_rows import captions, link_groups, link_heading, link_receipts
+from .history_rows import captions, channel_title, link_aliases, link_groups, link_heading, link_receipts
 
 FILTERS = ("all", "gain", "ceiling", "links", "mute", "channels", "map", "tracking")
 
@@ -27,14 +27,24 @@ class Row:
             terms += " " + regular.lower()
             if compact:
                 terms += " " + compact.lower()
+            if title := channel_title(record, tr):
+                terms += " " + title.lower()
         links = record["links"]
         if links is not None:
             title, notes = link_heading(tr, links)
-            extra = [title, *notes]
-            extra.extend(text for _, text in link_receipts(tr, links, record["time"]))
+            extra = [title, *notes, *link_aliases(tr, links, record["time"])]
+            extra.extend([tr("No. {number}", number=links["event"]), tr("Event reading"), tr("Event date")])
+            if links["destinations"]:
+                extra.append(tr("Playback ports → destination ports"))
+            if links["kind"] == "change":
+                extra.extend([tr("Visible links"), tr("Total")])
+            if links["after_count"] == 0:
+                extra.append(tr("No visible links"))
+            extra.extend(text for _, text in link_receipts(tr, links))
             for name, group, items in link_groups(tr, links):
                 extra.append(name)
-                extra.extend(ports for _, ports in items)
+                for _, channel, before, after, ports in items:
+                    extra.extend([channel, before or "", after, ports])
                 if group:
                     extra.append(group)
             terms += " " + " ".join(extra).lower()

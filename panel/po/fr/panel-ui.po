@@ -792,3 +792,78 @@ msgstr "Observée · {ports}"
 #, python-brace-format
 msgid "{ports} · {state}"
 msgstr "{ports} · {state}"
+
+msgid "Last visible link removed"
+msgstr "La dernière liaison visible est retirée"
+
+msgid "Link changed port"
+msgstr "La liaison change de port"
+
+msgid "Link changed destination"
+msgstr "La liaison change de destination"
+
+#, python-brace-format
+msgid "{n} link added"
+msgid_plural "{n} links added"
+msgstr[0] "{n} liaison ajoutée"
+msgstr[1] "{n} liaisons ajoutées"
+
+#, python-brace-format
+msgid "{n} link removed"
+msgid_plural "{n} links removed"
+msgstr[0] "{n} liaison retirée"
+msgstr[1] "{n} liaisons retirées"
+
+msgid "Left (FL)"
+msgstr "Gauche (FL)"
+
+msgid "Right (FR)"
+msgstr "Droite (FR)"
+
+msgid "Visible links"
+msgstr "Liaisons visibles"
+
+msgid "Total"
+msgstr "Total"
+
+msgid "Absent"
+msgstr "Absente"
+
+msgid "Removed"
+msgstr "Retirée"
+
+#, python-brace-format
+msgid "Present · {state}"
+msgstr "Présente · {state}"
+
+#, python-brace-format
+msgid "Added · {state}"
+msgstr "Ajoutée · {state}"
+
+#, python-brace-format
+msgid "Kept · {state}"
+msgstr "Conservée · {state}"
+
+#, python-brace-format
+msgid "Observed · {state}"
+msgstr "Observée · {state}"
+
+msgid "Playback ports → destination ports"
+msgstr "Ports du flux → ports de la sortie"
+
+msgid "Port numbers apply only to this comparison."
+msgstr "Les numéros de ports sont propres à cette comparaison."
+
+msgid "Only direct links are shown. They do not establish audibility or a physical connection."
+msgstr "Seules les liaisons directes sont visibles. Elles ne permettent de conclure ni à un branchement physique ni à ce qu’on entend."
+
+#, python-brace-format
+msgid "{channel} · Level rose"
+msgstr "{channel} · Le niveau monte"
+
+#, python-brace-format
+msgid "{channel} · Level fell"
+msgstr "{channel} · Le niveau baisse"
+
+msgid "An index identifies the position in the list, not a speaker."
+msgstr "Le rang indique seulement la position dans la liste."
