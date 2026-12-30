@@ -5,6 +5,11 @@ offline. The command uses the [native session](../docs/architecture.md#native-pi
 and needs no GTK, daemon, panel, preferences, profiles or history. It never
 requests an audio change.
 
+Run it directly for standalone capture or existing files. The optional
+[local MCP server](../mcp/README.md) runs this same executable for new
+agent-guided sessions. It manages private paths, early stop and expiry.
+It cannot open a file you supply. The CLI has no MCP dependency.
+
 ## Build and check
 
 From the repository root, use the [native build prerequisites](../docs/testing.md#prerequisites).

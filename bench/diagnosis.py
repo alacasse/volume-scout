@@ -1,9 +1,8 @@
-"""Synthetic controls and an independent pw-dump witness for the CLI bench."""
+"""Synthetic controls and an independent pw-dump witness for the diagnosis bench."""
 
 from contextlib import redirect_stdout
 import json
 import os
-from pathlib import Path
 import re
 import select
 import stat
@@ -12,12 +11,12 @@ import sys
 import time
 
 import links
+from cli_launcher import DIRECTORY, command
 from relay import Relay
-from run import DIAGNOSE, RELAY, REMOTE, readonly, sandbox
+from run import RELAY, REMOTE
 from trace import require
 
 SOCKET = f"{RELAY}/{REMOTE}"
-DIRECTORY = Path("/capture")
 OUTPUT = DIRECTORY / "session"
 STOP = DIRECTORY / "stop"
 
@@ -56,15 +55,21 @@ class Witness:
                 self.set("gain", 0.5)
         self.confirm("after reproduction")
 
+    def stimulate(self, trial, disconnect, wait_for_exit):
+        self.confirm("ready")
+        if trial == "quota":
+            self.set("gain", 0.125)
+            # Keep the writer connected and defer the next pw-dump until
+            # the client exits. Registry churn while it closes can reset
+            # the relay with unrelated unread messages.
+            self.set("gain", 0.5, after_write=wait_for_exit)
+        elif trial != "duration":
+            self.reproduce(trial, disconnect)
 
-def command(operation):
-    # Read runs with no mounted relay, even if the server still exists.
-    args = [*sandbox(RELAY), *readonly(DIAGNOSE)]
-    if operation == "capture":
-        args.extend([*readonly(RELAY), "--bind", str(DIRECTORY), str(DIRECTORY)])
-    else:
-        args.extend(readonly(DIRECTORY))
-    return [*args, "--", DIAGNOSE, operation]
+    def restore(self):
+        if self.current.levels != self.initial.levels:
+            self.set("gain", 0.5)
+        self.initial.confirm(self.app)
 
 
 def read(*filters, path=OUTPUT, invalid=False):
@@ -79,6 +84,16 @@ def read(*filters, path=OUTPUT, invalid=False):
     result.check_returncode()
     log("read", filters, result.stdout.decode().strip())
     return result.stdout
+
+
+def ready_openings(record):
+    ids = {o["opening"] for o in record["openings"]}
+    fields = {"gain", "ceiling", "mute", "channels", "map"}
+    require(len(record["openings"]) == len(ids) == 2 and
+            all(type(o["opening"]) is int and o["opening"] > 0 and
+                set(o) == fields | {"opening"} and all(o[key] is True for key in fields)
+                for o in record["openings"]), "missing initial readings")
+    return ids
 
 
 class Capture:
@@ -97,11 +112,7 @@ class Capture:
         record = json.loads(self.ready)
         require(record["event"] == "ready" and self.running() and not OUTPUT.exists(),
                 "no ready during capture or premature file")
-        self.openings = {o["opening"] for o in record["openings"]}
-        require(len(record["openings"]) == len(self.openings) == 2 and
-                all(o == dict(opening=o["opening"], gain=True, ceiling=True, mute=True,
-                              channels=True, map=True)
-                    for o in record["openings"]), "missing initial readings")
+        self.openings = ready_openings(record)
         self.relay.verify()
         log("live", self.ready.decode().strip())
 
@@ -131,17 +142,31 @@ class Capture:
         return result
 
 
-def verify_report(capture, trial):
-    """Cross-check every cited reception without assuming opening order."""
+def verify_cli(capture, trial):
     data = read()
     require(data == read(), "unstable summary")
-    summary = json.loads(data)
-    end = summary["end"]
-    require(summary["version"] == 1 and summary["ready"] and summary["omitted"] == 0
+
+    def select_rows(opening, first=None, last=None):
+        selection = ["--opening", str(opening)]
+        if first is not None:
+            selection.extend(["--from", str(first), "--to", str(last)])
+        return json.loads(read(*selection))
+
+    verify_report(capture, trial, select_rows, json.loads(data))
+
+
+def verify_report(capture, trial, select_rows, summary=None):
+    """Use only the client's replies. Direct detail needs no global summary."""
+    details = {number: select_rows(number) for number in sorted(capture.openings)}
+    reference = summary if summary is not None else next(iter(details.values()))
+    end = reference["end"]
+    require(reference["version"] == reference["epoch"] == 1 and reference["ready"]
             and end["reason"] == capture.reason and end["tail_uncertain"] is True,
             "incorrect summary or termination")
-    ids = {o["opening"] for o in summary["openings"]}
-    require(ids == capture.openings and len(summary["openings"]) == 2, "inventory mismatch")
+    if summary is not None:
+        ids = {o["opening"] for o in summary["openings"]}
+        require(ids == capture.openings and len(summary["openings"]) == 2
+                and summary["omitted"] == 0, "inventory mismatch")
     if trial == "duration":
         require(2000 <= end["elapsed_ms"] <= capture.wall_ms < 5000, "wrong idle capture duration")
     expected = {
@@ -153,13 +178,16 @@ def verify_report(capture, trial):
                   "duration": [], "quota": [0.125]}[trial]:
         expected["A"].append({**expected["A"][0], field: value})
     changes = []
-    latest = 0
-    for opening in summary["openings"]:
-        number = opening["opening"]
-        selection = ["--opening", str(number)]
-        detail = json.loads(read(*selection))["readings"]
+    receptions = set()
+    for number, report in details.items():
+        opening, = report["openings"]
+        require(opening["opening"] == number and "last_reset" not in opening
+                and (summary is None or opening in summary["openings"])
+                and all(report[key] == reference[key] for key in ("version", "epoch", "ready", "end"))
+                and "changes" not in report and "omitted" not in report, "wrong detail metadata")
+        detail = report["readings"]
         require(detail and opening["closed"] is None and opening["count"] == len(detail)
-                and opening["first"] == detail[0]["received"] <= summary["ready"]
+                and opening["opened"] < opening["first"] == detail[0]["received"] < reference["ready"]
                 and opening["last"] == detail[-1]["received"], "missing or misindexed readings")
         name, = [k for k, steps in expected.items() if steps[0]["gain"] == detail[0]["gain"]]
         steps = expected.pop(name)
@@ -167,46 +195,50 @@ def verify_report(capture, trial):
         for i, row in enumerate(detail):
             received = row["received"]
             before = detail[i - 1]["received"] if i else None
-            require(row["opening"] == number and row["before"] == before
+            require(type(received) is int and received not in receptions
+                    and row["opening"] == number and row["before"] == before
                     and (before is None or received > before) and not row["invalid"]
                     and row["map"] == ["3", "4"] and not row["interrupted"]
-                    and not row["resumed"], "wrong reading or comparison")
+                    and not row["resumed"] and "reset_before" not in row,
+                    "wrong reading or comparison")
+            receptions.add(received)
             current = {key: row[key] for key in steps[0]}
             changed = bool(actual and current != actual[-1])
             require(row["changed"] == ([field] if changed else []), "incorrect change")
             if not actual or changed:
                 actual.append(current)
             if changed:
-                require(received > summary["ready"], "stimulus reported before readiness")
+                require(received > reference["ready"], "stimulus reported before readiness")
                 changes.append(dict(opening=number, before=before, received=received,
                                     changed=[field], interrupted=[], resumed=[]))
-                window = read(*selection, "--from", str(before), "--to", str(received))
-                require(json.loads(window)["readings"] == detail[i-1:i+1], "unverifiable citation")
-            latest = max(latest, received)
-        require(actual == steps, f"CLI disagrees with witness on {name}: {actual}")
-    require(summary["changes"] == changes and end["last_received"] == latest, "wrong summary")
+                window = select_rows(number, before, received)
+                require(window == {**report, "readings": detail[i-1:i+1]}, "unverifiable citation")
+        require(actual == steps, f"report disagrees with witness on {name}: {actual}")
+        log("verified", name, "opening", number, "received",
+            [(r["received"], r["gain"], r["ceiling"]) for r in detail])
+    changes.sort(key=lambda change: change["received"])
+    latest = max(receptions)
+    require((summary is None or summary["changes"] == changes)
+            and end["last_received"] == latest, "wrong summary")
     if trial == "3":
         require(end["break_received"] > latest, "missing loss boundary")
+    else:
+        require(end["break_received"] is None, "unexpected loss boundary")
+
+
+TRIALS = (("1", "stop"), ("2", "stop"), ("3", "lost"),
+          ("duration", "duration"), ("quota", "quota"))
 
 
 def automatic(stack, stop, witness):
-    for trial, reason in [("1", "stop"), ("2", "stop"), ("3", "lost"),
-                          ("duration", "duration"), ("quota", "quota")]:
+    for trial, reason in TRIALS:
         limited = trial == "quota"
         capture = Capture(stack, stop, 2 if trial == "duration" else 20,
                           1024 if limited else 4194304)
-        witness.confirm("ready")
-        if limited:
-            witness.set("gain", 0.125)
-            # Keep the writer connected and defer the next pw-dump until
-            # the client exits. Registry churn while it closes can reset
-            # the relay with unrelated unread messages.
-            witness.set("gain", 0.5, after_write=lambda: capture.process.wait(timeout=4))
-        elif trial != "duration":
-            witness.reproduce(trial, capture.disconnect)
+        witness.stimulate(trial, capture.disconnect, lambda: capture.process.wait(timeout=4))
         capture.finish(request=reason == "stop")
         require(capture.reason == reason, f"expected {reason}, got {capture.reason}")
-        verify_report(capture, trial)
+        verify_cli(capture, trial)
         if trial == "1":
             broken = DIRECTORY / "incomplete"
             broken.write_bytes(OUTPUT.read_bytes()[:-12])
@@ -216,9 +248,7 @@ def automatic(stack, stop, witness):
         witness.confirm("after offline reads")
         OUTPUT.unlink()
         STOP.unlink(missing_ok=True)
-        if witness.current.levels != witness.initial.levels:
-            witness.set("gain", 0.5)
-        witness.initial.confirm(witness.app)
+        witness.restore()
         print(f"Diagnosis trial {trial} passed ({reason}).")
 
 
@@ -284,7 +314,7 @@ def interactive(stack, stop, witness, trial):
                 require(capture.reason in (("lost",) if trial == "3" else ("duration", "stop")),
                         "unexpected end")
                 log("supervisor verification")
-                verify_report(capture, trial)
+                verify_cli(capture, trial)
             witness.confirm("exit")
             log("trial complete", trial, "reproduced", reproduced)
             return

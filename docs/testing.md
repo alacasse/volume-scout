@@ -18,6 +18,9 @@ is a separate, explicit step.
   Configuration storage tests need advisory directory locks and hard links.
 - Keep [config.example.toml](config.example.toml) available. Both the
   configuration and observer tests include it at compile time.
+- For the MCP [stdio tests](../mcp/tests/stdio.rs), provide Python 3.10+
+  at `/usr/bin/python3` to run the [synthetic CLI](../mcp/tests/fixture.py).
+  The shipped server and diagnostic CLI do not require Python.
 - For `audio-pipewire`, `native`, `cli` and `panel`, supply a C compiler, `pkg-config`, the
   headers and link libraries for PipeWire and SPA, and libclang with its
   resource headers for bindgen. Check both modules with
@@ -44,13 +47,22 @@ tools/check observer
 ```
 
 `list` validates the full public inventory, including the native backend,
-the panel, the CLI, the diagnostic skill, the examples and the bench
-scripts, and prints it in sorted order.
+the panel, the CLI, the MCP server, the diagnostic skill, the examples
+and the bench scripts, and prints it in sorted order.
 It does not build anything. A package check copies the selected inputs
 and local library dependencies to a temporary tree, including uncommitted
 changes. Missing inputs or symlinks in their paths fail the check. Extra
 files are ignored. Use `tools/check all` to run `audio-engine`, `core`,
 `config` and `observer` from one copy without PipeWire, GTK or the bench.
+
+Run `tools/check mcp` separately for the [stdio server](../mcp/README.md).
+It uses the server's own lockfile. The check rejects local dependencies,
+PipeWire and GTK in the server's Cargo graph. It needs no audio service.
+Check argument validation, cancellation, early endings, errors, oversized
+reports and cleanup with disposable files. To verify idle expiry, keep
+the transport open after capture ends and send **no further request**.
+Observe cleanup independently of any subsequent `unknown_capture` result.
+A natural end of observation is distinct from expiry of the retained file.
 
 With the native prerequisites, run these checks separately.
 
@@ -132,6 +144,7 @@ as errors. Run each package separately to exercise its own test suites.
 | [observer](../observer/tests) | File reads, startup, direct connections and ordered updates to the catalog |
 | [native](../native/src/tests.rs) | Discovery, ordered playback and graph changes, and reconnection with a pending scan |
 | [cli](../cli/src/main.rs) | Bounded capture, stop conditions and offline inspection |
+| [mcp](../mcp/README.md) | Tool arguments, child lifetime, report selection and private capture cleanup |
 
 The observer suites cover [history](../observer/tests/history.rs),
 [startup](../observer/tests/startup.rs),
@@ -557,22 +570,21 @@ desktop audio changes or persistence of user preferences.
 
 ## Check a diagnosis end to end
 
-Use the [isolated diagnostic bench](diagnosis-bench.md) for the live
-CLI checks. Verify that the ready signal arrives while capture is
-running, before the stimulus. Record the independent graph readings,
-the stop reason and the opening and reception numbers used to verify
-the report. A missing stimulus invalidates that trial. Check a gain
-change on one playback, a ceiling round trip at constant gain and a
-loss of observation separately.
+Run the [isolated diagnostic bench](diagnosis-bench.md) separately
+for the CLI and MCP. Require a live ready signal before the stimulus.
+Check each change against independent graph readings. Verify the actual
+opening and reception numbers, the stable control, the stop reason and
+any loss boundary. A missing stimulus invalidates the trial. Check
+direct detail without a prior summary and verify cleanup before teardown.
 
-To test the [diagnostic skill](../skills/volume-scout-diagnose/SKILL.md),
-give a fresh agent the symptom and access only to the isolated
-demonstration. Keep the expected results and the witness trace separate.
-Follow the [permission and disclosure steps](diagnosis.md). Confirm
-that the agent invokes the CLI, waits for readiness, continues through
-a user reply and reads back the cited measurements. Report offline
-inspection alone separately if the client cannot keep capture running.
-Never substitute desktop audio or a personal capture.
+For the [skill](../skills/volume-scout-diagnose/SKILL.md), report a
+[human trial](diagnosis-bench.md#supervise-a-two-turn-mcp-trial)
+separately. A passing protocol exchange cannot establish that a named
+client preserved the session across a real human reply, enforced a
+refusal or delivered the complete evidence to the model. Keep the
+[standalone CLI trial](diagnosis-bench.md#supervise-an-interactive-trial)
+available for clients that can follow a running command. Report offline
+inspection separately. Never substitute desktop audio or personal data.
 
 ## Isolated PipeWire bench
 
@@ -832,6 +844,7 @@ tools/check all
 
 For backend changes, also run `tools/check audio-pipewire`,
 `tools/check native` and `tools/check cli` inside that export.
+For diagnosis changes, include `tools/check cli` and `tools/check mcp`.
 For desktop changes, run `tools/check panel` there as well. The export
 must include `panel/desktop.py` and the SVG under `panel/frontend/icons`.
 Report the isolated bench separately from package checks.

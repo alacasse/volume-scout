@@ -18,6 +18,7 @@ REMOTE = "scout-test"
 LINK_CASES = ("disconnect-first", "connect-first")
 PANEL = "/panel-test"
 DIAGNOSE = "/volume-scout-diagnose"
+MCP = "/volume-scout-mcp"
 X11 = Path("/tmp/.X11-unix")
 GTK_DATA = ("/usr/share/fonts", "/usr/share/icons/Adwaita", "/usr/share/icons/hicolor",
             "/usr/share/glib-2.0/schemas")
@@ -151,20 +152,41 @@ def start_display(stack):
     print("Private Xvfb and nested GTK display verified.", flush=True)
 
 
-def interactive(cmd, witness):
+def interactive(cmd, witness, *, mcp=False):
     # Only pipes enter the sandbox. In particular, don't inherit a host tty
     # or give the driver a descriptor for the supervisor's evidence file.
+    trigger = Path(str(witness) + ".reproduce")
+    if mcp and os.path.lexists(trigger):
+        raise ValueError("expected a fresh supervisor trigger path")
     fd = os.open(witness, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb", buffering=0) as evidence, subprocess.Popen(
+    with os.fdopen(fd, "wb", buffering=0) as evidence:
+        if not mcp:
+            return supervise(cmd, evidence)
+        # A one-way control pipe is separate from the client's MCP stream.
+        # Neither host path is mounted. Only the supervisor watches the trigger.
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb"), os.fdopen(writer, "wb", buffering=0) as control:
+            return supervise([*cmd, str(reader)], evidence, (reader,), control, trigger)
+
+
+def supervise(cmd, evidence, pass_fds=(), control=None, trigger=None):
+    with subprocess.Popen(
         cmd, env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        pass_fds=pass_fds,
     ) as child:
         deadline = time.monotonic() + 420
-        remaining = 4096
+        remaining = 1048576 if control else 4096
         inputs = [child.stdout, child.stderr, sys.stdin]
         try:
             while child.stdout in inputs or child.stderr in inputs:
-                ready, _, _ = select.select(inputs, [], [], max(0, deadline - time.monotonic()))
-                if not ready or time.monotonic() >= deadline:
+                if trigger and os.path.lexists(trigger):
+                    info = trigger.lstat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_size != 0:
+                        raise ValueError("expected an empty supervisor trigger file")
+                    control.write(b"1")
+                    trigger = None
+                ready, _, _ = select.select(inputs, [], [], .1)
+                if time.monotonic() >= deadline:
                     raise TimeoutError("interactive trial timed out")
                 for source in ready:
                     data = os.read(source.fileno(), 4096)
@@ -197,12 +219,15 @@ def main():
     mode.add_argument("--wireplumber", action="store_true", help="check private persistence alone")
     mode.add_argument("--panel", type=Path, help="run the GTK test executable on private Xvfb")
     mode.add_argument("--diagnose", type=Path, help="exercise the diagnosis CLI on a private server")
+    parser.add_argument("--mcp", type=Path, help="use this MCP server with --diagnose")
     parser.add_argument("--trial", choices=("1", "2", "3"), help="interactive diagnosis trial")
     parser.add_argument("--witness", type=Path, help="new supervisor log for --trial")
     parser.add_argument("--xvfb", type=Path, help="override /usr/bin/Xvfb for --panel")
     parser.add_argument("--case", choices=("C1", "B0", "R1", *LINK_CASES, "diagnosis"),
                         help="run one subscription or direct-link check")
     options = parser.parse_args()
+    if options.mcp and not options.diagnose:
+        parser.error("--mcp requires --diagnose")
     if options.xvfb and not options.panel:
         parser.error("--xvfb requires --panel")
     if (options.trial or options.witness) and not (options.trial and options.witness and options.diagnose):
@@ -219,6 +244,14 @@ def main():
         cmd.extend(readonly(HERE / name, "/bench/" + name))
     if options.diagnose or options.case == "diagnosis":
         cmd.extend(readonly(HERE / "diagnosis.py", "/bench/diagnosis.py"))
+        cmd.extend(readonly(HERE / "cli_launcher.py", "/bench/cli_launcher.py"))
+    if options.mcp:
+        binary = options.mcp.resolve()
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            parser.error("expected an executable volume-scout-mcp file")
+        cmd.extend(readonly(binary, MCP))
+        for script in ("mcp_client.py", "mcp_trial.py"):
+            cmd.extend(readonly(HERE / script, "/bench/" + script))
     if options.diagnose:
         binary = options.diagnose.resolve()
         if not binary.is_file() or not os.access(binary, os.X_OK):
@@ -258,9 +291,9 @@ def main():
         cmd.extend(readonly(binary, "/scout-bench"))
     cmd.extend(["--", PYTHON, "-ESB", "/bench/scenario.py", *namespaces()])
     if options.diagnose:
-        cmd.append("--diagnose")
+        cmd.append("--mcp" if options.mcp else "--diagnose")
         if options.trial:
-            return interactive([*cmd, options.trial], options.witness)
+            return interactive([*cmd, options.trial], options.witness, mcp=bool(options.mcp))
     if options.panel:
         cmd.append("--panel")
     if options.self_test:

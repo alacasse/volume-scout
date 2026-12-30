@@ -124,20 +124,21 @@ To remove those two files and keep the build and preferences, run
 
 ## Investigate with your agent
 
-Build the [diagnostic CLI](cli/README.md) with the
-[native prerequisites](docs/testing.md#prerequisites). This does not
-start a capture or install anything for your agent.
+Ask your agent which setting changed when the music got quieter. With
+the [diagnostic skill](skills/volume-scout-diagnose/SKILL.md) and a
+[local MCP server](mcp/README.md), the agent can start a short observation,
+wait for you to reproduce the change and check the readings on your
+next reply. This requires a client that keeps the server alive between
+turns. See the [Codex CLI setup example](mcp/README.md#example-for-the-local-codex-cli).
 
-```sh
-cargo build --locked --manifest-path cli/Cargo.toml
-```
+[Decide what to share](docs/diagnosis.md#decide-what-to-share) first.
+Settings from unrelated playbacks may appear, even though no audio is
+recorded. Even readiness reveals activity. You can decline the global
+summary and authorize only a specific opening and range.
 
-Give your agent the [diagnostic skill](skills/volume-scout-diagnose/SKILL.md)
-and the location of `cli/target/debug/volume-scout-diagnose`. Follow the
-[diagnosis guide](docs/diagnosis.md) to agree on what to record locally
-and which excerpts the agent may see. A capture can include settings for
-other visible playbacks, but no audio samples. Wait for readiness before
-reproducing the symptom. The CLI can also inspect a finished file offline.
+You can also [run the CLI on its own](docs/diagnosis.md#run-from-a-terminal)
+or [inspect a finished file offline](docs/diagnosis.md#verify-a-claim-offline).
+Neither requires MCP or an agent.
 
 | Package | Use it to |
 | --- | --- |
@@ -145,6 +146,7 @@ reproducing the symptom. The CLI can also inspect a finished file offline.
 | [`audio-pipewire`](audio-pipewire/src/lib.rs) | Supply playback events from a connected PipeWire socket without loading Volume Scout. |
 | [`volume-scout-panel`](panel/src/main.rs) | Compare current playbacks, inspect changes and saved settings, and save favorites. |
 | [`volume-scout-diagnose`](cli/src/main.rs) | Capture a bounded observation on request or inspect its readings offline. |
+| [`volume-scout-mcp`](mcp/README.md) | Manage a private CLI capture and query selected evidence over stdio. |
 | [`volume-scout-core`](core/src/lib.rs) | Recognize applications, group identities and track playbacks and favorites in memory. |
 | [`volume-scout-config`](config/src/lib.rs) | Load, validate and explicitly save [TOML preferences](docs/configuration.md). |
 | [`volume-scout-observer`](observer/src/lib.rs) | Read history and saved profiles and feed playback events to the catalog. |
@@ -167,10 +169,11 @@ and favorites stay the same. No GTK or audio session is required.
 For playback tracking alone, see the [standalone client](audio-pipewire/examples/minimal.rs).
 It uses only the two audio libraries from this repository.
 
-Run `tools/check all` for the engine, core, config and observer. With the PipeWire
-development files, `tools/check audio-pipewire` checks the adapter and
-`tools/check native` also builds the bench client and `tools/check cli`
-checks diagnosis without GTK. With GLib development files and GNU gettext,
+Run `tools/check all` for the engine, core, config and observer. Run
+`tools/check mcp` separately for the server. With PipeWire development
+files, `tools/check audio-pipewire` checks the adapter, `tools/check native`
+also builds the bench client and `tools/check cli` checks diagnosis
+without GTK. With GLib development files and GNU gettext,
 `tools/check panel` checks the Rust backend and the headless Python tests.
 None connects to an audio server.
 The [isolated bench](docs/testing.md#isolated-pipewire-bench)
