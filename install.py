@@ -22,6 +22,7 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = Path.home() / ".local/opt/volume-scout"
 PANEL = Path("bin/volume-scout-panel")
+UI = Path("bin/volume-scout-ui")
 CLI = Path("bin/volume-scout-diagnose")
 SKILL = Path("skills/volume-scout-diagnose/SKILL.md")
 MANIFEST = ".manifest.json"
@@ -39,41 +40,46 @@ def helper(name):
 
 
 def preflight():
-    # Check the interpreter the installed panel and uninstaller will use.
+    # Check the interpreter the installed uninstaller will use.
     if (not sys.flags.isolated or sys.prefix != sys.base_prefix
             or not os.path.samefile(sys.executable, "/usr/bin/python3")):
         raise ValueError("Run /usr/bin/python3 -I install.py install with your chosen options")
     if sys.version_info < (3, 11):
         raise ValueError("Volume Scout requires Python 3.11 or later")
-    tools = ("cargo", "rustc", "cc", "pkg-config", "msgfmt", "/usr/bin/msgfmt")
+    tools = ("cargo", "rustc", "cc", "pkg-config", "msgfmt", "glib-compile-resources")
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
         raise ValueError("Missing required tools: " + ", ".join(missing))
     subprocess.run(["pkg-config", "--print-errors", "--exists",
-                    "libpipewire-0.3", "libspa-0.2", "glib-2.0"], check=True)
-    try:
-        import cairo
-        import gi
-        gi.disable_legacy_autoinit()
-        gi.require_foreign("cairo")
-        gi.require_version("GdkPixbuf", "2.0")
-        gi.require_version("Gtk", "4.0")
-        gi.require_version("Adw", "1")
-        from gi.repository import Adw, GdkPixbuf, Gtk
-    except (ImportError, ValueError) as error:
-        raise ValueError(f"Missing GTK, libadwaita or Python bindings: {error}") from error
-    if not any(fmt.get_name() == "svg" for fmt in GdkPixbuf.Pixbuf.get_formats()):
-        raise ValueError("Missing SVG image loader")
-    if Gtk.get_minor_version() < 10 or Adw.get_minor_version() < 4:
-        raise ValueError("Volume Scout requires GTK 4.10+ and libadwaita 1.4+")
+                    "libpipewire-0.3", "libspa-0.2", "glib-2.0",
+                    "gtk4 >= 4.10", "libadwaita-1 >= 1.4"], check=True)
+
+
+def check_svg(icon):
+    # Check the actual SVG loader without starting GTK or requiring Python bindings.
+    pixbuf = ctypes.CDLL("libgdk_pixbuf-2.0.so.0")
+    load = pixbuf.gdk_pixbuf_new_from_file_at_size
+    load.restype = ctypes.c_void_p
+    image = load(os.fsencode(icon), 48, 48, None)
+    if not image:
+        raise ValueError("Cannot load the application icon. Check the SVG image loader.")
+    pixbuf.g_object_unref(ctypes.c_void_p(image))
 
 
 def prepare(stage, target):
-    for package, binary in (("panel", PANEL), ("cli", CLI)):
+    inventory = helper("tools/check")
+    resources = inventory["catalogs"](HERE)
+    icon = inventory["regular"](HERE, Path("ui") / ICON)
+    check_svg(icon)
+    (stage / ICON.parent).mkdir(parents=True)
+    shutil.copyfile(icon, stage / ICON)
+    for package, binary in (("panel", PANEL), ("ui", UI), ("cli", CLI)):
         command = ["cargo", "build", "--locked", "--release",
                    "--manifest-path", HERE / package / "Cargo.toml", "--target-dir", target]
         if package == "panel":
             command.extend(["--features", "installed"])
+        elif package == "ui":
+            command.extend(["--features", inventory["ui_features"]()])
         subprocess.run(command, cwd=HERE, check=True)
         built = target / "release" / binary.name
         if not os.access(built, os.X_OK):
@@ -81,10 +87,6 @@ def prepare(stage, target):
         (stage / binary.parent).mkdir(exist_ok=True)
         shutil.copy(built, stage / binary)
 
-    inventory = helper("tools/check")
-    resources = {f"panel/{name}" for name in inventory["LIBRARIES"]["panel"]
-                 if name.startswith("frontend/")}
-    resources.update(inventory["catalogs"](HERE))
     for name in sorted(resources | {str(SKILL)}):
         source = inventory["regular"](HERE, name)
         destination = stage / name.removeprefix("panel/")
@@ -165,7 +167,7 @@ def owned(path, hashes):
 def register(previous, stage, rollback):
     desktop = helper("panel/desktop.py")
     base = desktop_base(previous)
-    assets = {base / ICON: (stage / "frontend" / ICON).read_bytes(),
+    assets = {base / ICON: (stage / ICON).read_bytes(),
               base / LAUNCHER: desktop["launcher_bytes"](ROOT / PANEL)}
     for path in assets:
         if path.resolve() != path or path.is_symlink() or (path.exists() and not owned(path, previous)):

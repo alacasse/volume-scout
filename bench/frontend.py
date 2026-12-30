@@ -1,4 +1,4 @@
-"""Check Python tests by name, with GTK cases restricted to the private display."""
+"""Run the Rust UI entry point and widget tests on the bench's private display."""
 
 import json
 import os
@@ -6,106 +6,39 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
-import unittest
 
 
-HEADLESS = """
-test_history.HistoryTests.test_hash_number_matches_only_the_live_opening_in_scope_and_counts
-test_history.HistoryTests.test_journal_scope_and_header_follow_identity_not_just_opening_or_name
-test_history.HistoryTests.test_mixed_reception_counts_once_and_keeps_context_under_each_filter
-test_history.HistoryTests.test_structured_links_and_search_preserve_both_views
-test_history.HistoryTests.test_same_reception_can_amend_one_opening_without_affecting_another
-test_history.HistoryTests.test_multi_channel_summary_includes_late_changes
-test_history.HistoryTests.test_compact_captions_preserve_tracking_and_search
-test_home.MeasurementTests.test_highlights_limit_openings_and_keep_independent_facts
-test_home.MeasurementTests.test_exact_playback_search
-test_home.MeasurementTests.test_short_columns_and_surplus
-test_home.MeasurementTests.test_partial_positions_and_links_compare_only_proven_facts
-test_home.MeasurementTests.test_pin_and_isolation_follow_backend_order_and_matches
-test_i18n.CatalogTests.test_catalog_format_and_coverage
-test_i18n.CatalogTests.test_resource_only_language_and_plural_rules
-test_preferences.PreferencesTests.test_prompt_only_after_final_effective_language_change
-test_preferences.PreferencesTests.test_restart_waits_for_favorite_and_rechecks_unseen_events
-test_preferences.PreferencesTests.test_favorite_failure_suppresses_prompt_in_either_order
-test_preferences.PreferencesTests.test_failed_restart_keeps_observing
-test_preferences.PreferencesTests.test_last_change_waits_for_confirmation
-test_preferences.PreferencesTests.test_failure_rolls_back_and_cancels_close
-test_preferences.PreferencesTests.test_demo_read_only_and_unavailable_language
-test_preferences.PreferencesTests.test_preference_reply_cannot_finish_a_favorite
-test_profiles.LookupTests.test_translated_missing_origin
-test_profiles.LookupTests.test_only_the_current_opening_can_supply_its_criteria
-test_profiles.LookupTests.test_exact_keys_are_distinct_from_free_search
-test_profiles.LookupTests.test_unknown_or_masked_scans_never_supply_rows
-test_protocol.ProtocolTests.test_restart_requires_explicit_request_and_saved_language
-test_protocol.ProtocolTests.test_line_framing_and_strict_utf8
-test_protocol.ProtocolTests.test_one_outstanding_exchange_and_large_frames_on_pipes
-test_protocol.ProtocolTests.test_eof_stops_the_channel
-test_protocol.SessionTests.test_close_waits_for_save_and_stays_open_on_failure
-test_protocol.SessionTests.test_immediate_demo_result_then_quit_ack
-test_protocol.SessionTests.test_save_completion_can_arrive_on_a_refresh
-test_protocol.SessionTests.test_rejected_favorite_does_not_close
-test_protocol.SessionTests.test_invalid_session_is_never_applied
-""".split()
-
+# Also checked by tools/check ui, without opening a display. Each test gets
+# a fresh GTK main thread. The driver separately runs the two bench tests.
 GRAPHICAL = """
-test_history.JournalRestartTests.test_later_preserves_zen_selection_and_restart_warns_even_when_filtered
-test_history.HistoryWidgetTests.test_link_repair_replaces_open_disclosure_then_withdrawal_clears_it
-test_history.HistoryWidgetTests.test_journal_scope_restores_window_and_import_independently
-test_history.HistoryWidgetTests.test_mute_and_tracking_ignore_translated_labels
-test_history.HistoryWidgetTests.test_comparison_gauges_share_scale_and_style
-test_history.HistoryWidgetTests.test_theme_keeps_filtered_row_and_disclosure
-test_history.HistoryWidgetTests.test_mixed_event_expiry_replaces_facts_and_filter_counts
-test_home.HomeTests.test_accessible_states_track_drawers_pin_and_playback_groups
-test_home.HomeTests.test_filter_preserves_drawer_selection_and_scoped_actions
-test_home.HomeTests.test_unknown_activity_and_saving_disable_independent_controls
-test_home.HomeTests.test_unattributed_playback_has_no_journal_or_implicit_identity
-test_home.HomeTests.test_closed_wide_playback_releases_its_widgets
-test_home.HomeTests.test_comparison_plurals_and_channel_decimals
-test_home.HomeTests.test_live_theme_preserves_pin_and_redraws_meters
-test_home.HomeTests.test_both_meters_show_zero_unknown_unity_and_overflow
-test_preferences.DialogTests.test_desktop_identity_and_bundled_icon
-test_preferences.DialogTests.test_restart_dialog_tracks_all_events_and_close_is_later
-test_preferences.DialogTests.test_native_and_legacy_dialogs
-test_preferences.DialogTests.test_theme_changes_are_live_and_language_waits
-test_profiles.ProfilesTests.test_empty_first_scan_then_visible_settings
-test_profiles.ProfilesTests.test_context_is_independent_of_global_search_and_scroll
-test_profiles.ProfilesTests.test_exact_match_survives_a_missing_profile_but_not_a_closed_opening
-test_profiles.ProfilesTests.test_free_search_survives_loss_of_source
-test_profiles.ProfilesTests.test_resize_preserves_selectable_labels
-test_profiles.ProfilesTests.test_theme_switch_keeps_the_selected_key_and_search
-test_profiles.ProfilesTests.test_refresh_warnings_unknowns_and_shared_keys
-test_window.WindowTests.test_palette_contrast_and_style_preserve_navigation_and_selection
-test_window.WindowTests.test_long_tab_translation_drives_the_breakpoint_in_both_directions
-test_window.WindowTests.test_compact_tabs_keep_whole_words_with_large_text
-test_window.WindowTests.test_navigation_waits_for_data_and_applies_once_per_activation
-test_window.WindowTests.test_shortcuts_and_return_to_origin
-test_window.WindowTests.test_diagnostics_remain_selectable_and_warning_is_nonblocking
-test_window.WindowTests.test_favorite_blocks_duplicate_requests_and_keeps_saving_status
-test_window.WindowTests.test_label_selection_survives_focus_transfer
-test_window_demo.DemoTests.test_demo_controls
-test_window_demo.DemoTests.test_studio_availability
+focus::tests::rapid_reflows_keep_first_selection_until_tab_or_click
+focus::tests::restoring_offscreen_selection_respects_manual_scroll
+history::tests::links_and_reflow
+history::tests::navigation_and_expiry
+history::tests::settings_and_reflow
+home::tests::cards_and_sources
+home::tests::studio
+profiles::tests::resize_copy_and_theme
+profiles::tests::search_and_refresh
+tests::demo_controls
+tests::dialogs_and_identity
+tests::first_settings_visit_preserves_keyboard_intent
+tests::measured_navigation_and_palette
+tests::navigation_and_diagnostics
+tests::refresh_button_tracks_the_session_across_navigation
+tests::restart_warning
+tests::unavailable_language_rollback
 """.split()
 
 
-class Results(unittest.TextTestResult):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.passed = set()
-
-    def addSuccess(self, test):
-        self.passed.add(test.id())
-        super().addSuccess(test)
-
-
-def check_entry_point(settings=None):
-    # Run the real directory bootstrap from the empty sandbox working
-    # directory. A second poll proves the demo accepted the first reply.
-    # No real backend or GUI test instrumentation is involved here.
-    command = [sys.executable, "-I", "-B", "/frontend", "--demo"]
-    if settings:
-        command.extend(["--preferences", json.dumps(settings, ensure_ascii=False)])
-    lang = settings["lang"] if settings else "en"
-    with subprocess.Popen(command,
+def check_entry_point(lang):
+    # Match the launcher's private startup settings. A second poll proves
+    # the production UI accepted the first reply without corrupting stdout.
+    languages = json.loads(Path("/po/LINGUAS.json").read_text(encoding="utf-8"))
+    settings = dict(appearance="system", language="system", lang=lang, languages=languages,
+                    version="1.0.0", license="MIT", error=None, editable=True)
+    command = ["/volume-scout-ui", "--demo", "--preferences", json.dumps(settings)]
+    with subprocess.Popen(command, env=dict(os.environ, LANGUAGE=lang),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
             for _ in range(2):
@@ -121,28 +54,17 @@ def check_entry_point(settings=None):
 
 
 def main():
-    private = bool(sys.argv[1:])
-    if private:
-        runpy.run_path("/bench/run.py")["check_inside"]("/run/relay", sys.argv[1:], panel=True)
-        check_entry_point()
-        os.environ["VOLUME_SCOUT_TEST_DISPLAY"] = "1"
-        parent = Path("/")
-    else:
-        os.environ.pop("VOLUME_SCOUT_TEST_DISPLAY", None)
-        parent = Path(__file__).resolve().parents[1] / "panel"
-    sys.path.insert(0, str(parent))
-    if private:
-        from frontend.preferences import defaults
-        check_entry_point(dict(defaults("fr"), version="1.0.0", license="MIT"))
-        runpy.run_path("/bench/preferences.py")["check_selector"]()
-    suite = unittest.defaultTestLoader.discover(str(parent / "frontend/tests"))
-    result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
-    expected = set(HEADLESS + GRAPHICAL)
-    skipped = {test.id() for test, _ in result.skipped}
-    if not result.wasSuccessful() or skipped != (set() if private else set(GRAPHICAL)):
-        sys.exit(f"Frontend test failure or unexpected skips: {sorted(skipped)}")
-    if expected - skipped - result.passed:
-        sys.exit(f"Missing frontend tests: {sorted(expected - skipped - result.passed)}")
+    runpy.run_path("/bench/run.py")["check_inside"]("/run/relay", sys.argv[1:], panel=True)
+    for lang in ("en", "fr"):
+        check_entry_point(lang)
+    runpy.run_path("/bench/preferences.py")["check_selector"]()
+    for case in GRAPHICAL:
+        result = subprocess.run(["/ui-test", "--ignored", "--exact", case, "--format", "pretty"],
+                                stdout=subprocess.PIPE, text=True, timeout=20)
+        print(result.stdout, end="", flush=True)
+        result.check_returncode()
+        if f"test {case} ... ok" not in result.stdout.splitlines():
+            sys.exit(f"Missing or skipped GTK test: {case}")
 
 
 if __name__ == "__main__":

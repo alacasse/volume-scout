@@ -4,12 +4,12 @@ use crate::{
     i18n::Lang,
     model::{Snapshot, stereo, stereo_reversed},
 };
-use serde_json::{Map, Value as Json, json};
+#[cfg(test)]
+use serde_json::json;
 use std::{cmp::Ordering, collections::BTreeMap};
 use volume_scout_core::{Playback, PlaybackId};
 use volume_scout_observer::{Connections, Coverage, GraphId, LinkState};
-
-pub(super) const FIELDS: usize = 8;
+use volume_scout_panel_contract::{FIELDS, Fact, FactItem, Facts};
 
 pub(super) fn titles(lang: Lang) -> [&'static str; FIELDS] {
     [
@@ -92,40 +92,48 @@ enum Value {
     Route(Vec<GraphId>, Vec<Wire>),
 }
 
-type Facts = Map<String, Json>;
-
 impl Value {
     // A key identifies one comparable observation. Unavailable evidence
     // supplies no key, even if another part of this field was observed.
     fn facts(&self) -> Facts {
         let mut facts = Facts::new();
         match self {
-            Self::Number(n) => facts.insert("value".into(), json!(n)),
-            Self::Mute(m) => facts.insert("value".into(), json!(m)),
-            Self::Channels(v) => facts.insert("value".into(), json!(v)),
+            Self::Number(n) => facts.insert("value".into(), Fact::Number(*n)),
+            Self::Mute(m) => facts.insert("value".into(), Fact::Bool(*m)),
+            Self::Channels(v) => facts.insert(
+                "value".into(),
+                Fact::Sequence(v.iter().copied().map(FactItem::Level).collect()),
+            ),
             Self::Positions(map) => {
                 for (index, label) in map.iter().enumerate() {
                     if !label.is_empty() {
-                        facts.insert(index.to_string(), json!(label));
+                        facts.insert(index.to_string(), Fact::Label(label.clone()));
                     }
                 }
-                facts.insert("length".into(), json!(map.len()))
+                facts.insert("length".into(), Fact::Count(map.len() as u64))
             }
             Self::Route(nodes, wires) => {
                 let id = |g: &GraphId| format!("{}:{}:{}", g.epoch.0, g.serial.0, g.generation);
                 facts.insert(
                     "nodes".into(),
-                    nodes.iter().map(|node| Json::String(id(node))).collect(),
+                    Fact::Sequence(nodes.iter().map(|node| FactItem::Node(id(node))).collect()),
                 );
                 let mut inputs = Vec::with_capacity(wires.len());
                 let mut complete = self.complete().then(|| Vec::with_capacity(wires.len()));
                 for (i, wire) in wires.iter().enumerate() {
                     let node = id(&wire.node);
                     let input = id(&wire.input);
-                    inputs.push(json!([node, input]));
+
                     if let Some(all) = &mut complete {
-                        all.push(json!([node, input, wire.from, wire.to, wire.state]));
+                        all.push(FactItem::Wire(
+                            node.clone(),
+                            input.clone(),
+                            wire.from.clone(),
+                            wire.to.clone(),
+                            wire.state,
+                        ));
                     }
+                    inputs.push(FactItem::Input(node, input));
                     // Wires are sorted by destination and input. Repeated
                     // inputs can only be compared as a complete multiset.
                     if (i > 0 && wires[i - 1].input == wire.input)
@@ -136,19 +144,19 @@ impl Value {
                         continue;
                     }
                     if let Some(from) = &wire.from {
-                        facts.insert(format!("{i}.from"), json!(from));
+                        facts.insert(format!("{i}.from"), Fact::Label(from.clone()));
                     }
                     if let Some(to) = &wire.to {
-                        facts.insert(format!("{i}.to"), json!(to));
+                        facts.insert(format!("{i}.to"), Fact::Label(to.clone()));
                     }
                     if let Some(state) = wire.state {
-                        facts.insert(format!("{i}.state"), json!(state));
+                        facts.insert(format!("{i}.state"), Fact::Count(state.into()));
                     }
                 }
                 if let Some(all) = complete {
-                    facts.insert("wires".into(), Json::Array(all));
+                    facts.insert("wires".into(), Fact::Sequence(all));
                 }
-                facts.insert("inputs".into(), Json::Array(inputs))
+                facts.insert("inputs".into(), Fact::Sequence(inputs))
             }
         };
         facts
@@ -465,7 +473,7 @@ mod tests {
         open[2].gain = Some(0.99999);
         data.positions
             .insert(open[3].id, vec!["UNK".into(), "4".into()]);
-        let result = super::super::group(FR, None, &open, &data);
+        let result = json!(super::super::group(FR, None, &open, &data));
         let rows = &result["measurements"];
         assert!(rows[0].get("values").is_none());
         assert_eq!(
@@ -667,15 +675,15 @@ mod tests {
         links.push(links[0].clone());
         let original = route(&view).unwrap();
         let facts = original.facts();
-        assert_eq!(facts["inputs"].as_array().unwrap().len(), 3);
-        assert_eq!(facts["inputs"][0], facts["inputs"][1]);
+        assert_eq!(json!(facts["inputs"]).as_array().unwrap().len(), 3);
+        assert_eq!(json!(facts["inputs"])[0], json!(facts["inputs"])[1]);
         assert!(
             facts
                 .keys()
                 .all(|key| !key.starts_with("0.") && !key.starts_with("1."))
         );
         assert!(facts.contains_key("2.state"));
-        assert_eq!(facts["wires"].as_array().unwrap().len(), 3);
+        assert_eq!(json!(facts["wires"]).as_array().unwrap().len(), 3);
 
         // A difference among repeated inputs is provable only if both
         // routes have complete evidence. Enumeration order is irrelevant.

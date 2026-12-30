@@ -1,18 +1,34 @@
 //! Compare only the two supplied readings. A missing map never inherits sides.
 use super::{Lang, Levels, exact};
+use volume_scout_panel_contract::{self as wire, Trend};
 
-#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Channels {
     pub(super) title: String,
-    #[serde(skip)]
     pub(super) summary: String,
-    #[serde(skip)]
     pub(super) note: String,
     pub(super) rows: Vec<(String, String, String)>,
     pub(super) levels: Vec<Option<[f64; 2]>>,
-    pub(super) trends: Vec<Option<&'static str>>,
+    pub(super) trends: Vec<Option<Trend>>,
     pub(super) order: Option<Order>,
     pub(super) by_side: bool,
+}
+
+impl From<Channels> for wire::Channels {
+    fn from(ch: Channels) -> Self {
+        Self {
+            title: ch.title,
+            rows: ch.rows,
+            levels: ch.levels,
+            trends: ch.trends,
+            by_side: ch.by_side,
+            order: ch.order.map(|o| wire::Order {
+                same_sides: o.same_sides(),
+                before: o.before,
+                after: o.after,
+            }),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -25,7 +41,7 @@ impl Channels {
 }
 
 /// Each column lists (side, level) in the order received.
-#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Order {
     before: [(usize, f64); 2],
     after: [(usize, f64); 2],
@@ -63,9 +79,9 @@ pub(super) fn compare(lang: Lang, before: &Levels, after: &Levels) -> Channels {
     let trend = |a: f64, b: f64| {
         use std::cmp::Ordering::*;
         Some(match b.partial_cmp(&a)? {
-            Greater => "up",
-            Less => "down",
-            Equal => "same",
+            Greater => Trend::Up,
+            Less => Trend::Down,
+            Equal => Trend::Same,
         })
     };
     let (title, note) = match (stereo(before), stereo(after)) {
@@ -221,14 +237,14 @@ mod tests {
         let preserved = compare(FR, &a, &b);
         assert!(preserved.by_side);
         assert!(compare(EN, &a, &c).by_side);
-        assert_eq!(preserved.trends, [Some("same"); 2]);
+        assert_eq!(preserved.trends, [Some(Trend::Same); 2]);
         assert_eq!(preserved.levels, [Some([0., 0.]), Some([0.5, 0.5])]);
         let diagram = preserved.order.unwrap();
         assert!(diagram.same_sides() && !diagram.same_ranks());
         assert_eq!(diagram.before, [(0, 0.), (1, 0.5)]);
         assert_eq!(diagram.after, [(1, 0.5), (0, 0.)]);
         let swapped = compare(EN, &b, &c);
-        assert_eq!(swapped.trends, [Some("up"), Some("down")]);
+        assert_eq!(swapped.trends, [Some(Trend::Up), Some(Trend::Down)]);
         assert_eq!(swapped.levels, [Some([0., 0.5]), Some([0.5, 0.])]);
         let diagram = swapped.order.unwrap();
         assert!(!diagram.same_sides() && diagram.same_ranks());
@@ -253,7 +269,10 @@ mod tests {
             [0, 1, 2, 3].map(|i| ranks.unchanged(i)),
             [false, true, false, false]
         );
-        assert_eq!(ranks.trends, [Some("up"), Some("same"), Some("down"), None]);
+        assert_eq!(
+            ranks.trends,
+            [Some(Trend::Up), Some(Trend::Same), Some(Trend::Down), None]
+        );
         let missing = levels(&[0., 1.], &[]);
         let known = levels(&[1., 0.], &["FL", "FR"]);
         let stable = compare(EN, &known, &levels(&[1., 0.5], &["FL", "FR"]));

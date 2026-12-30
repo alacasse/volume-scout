@@ -73,38 +73,69 @@ LIBRARIES = {
         src/startup.rs
         src/storage.rs
     """.split(),
+    "panel-contract": """
+        Cargo.toml
+        src/cards.rs
+        src/history.rs
+        src/lib.rs
+        src/profiles.rs
+    """.split(),
+    "ui": """
+        Cargo.toml
+        build.rs
+        icons.gresource.xml
+        icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg
+        src/bench/history.rs
+        src/bench/home.rs
+        src/bench/mod.rs
+        src/bench/selector.rs
+        src/common.css
+        src/common.rs
+        src/demo.rs
+        src/dialogs.rs
+        src/focus.rs
+        src/gauge.rs
+        src/history.css
+        src/history.rs
+        src/history/inspector.rs
+        src/history/links.rs
+        src/history/matrix.rs
+        src/history/model.rs
+        src/history/receipt.rs
+        src/history/rows.rs
+        src/history/tests.rs
+        src/home.css
+        src/home.rs
+        src/home/cards.rs
+        src/home/comparison.rs
+        src/home/comparison/sizing.rs
+        src/home/matrix.rs
+        src/home/model.rs
+        src/home/reading.rs
+        src/home/tests.rs
+        src/home/widgets.rs
+        src/i18n.rs
+        src/i18n/resources.py
+        src/i18n/tests.rs
+        src/main.rs
+        src/navigation.rs
+        src/profiles.css
+        src/profiles.rs
+        src/profiles/lookup.rs
+        src/profiles/row.rs
+        src/profiles/tests.rs
+        src/profiles/tests/fixtures.rs
+        src/profiles/tests/lookup.rs
+        src/session.rs
+        src/session/tests.rs
+        src/session/transport.rs
+        src/tests.rs
+        src/window.rs
+    """.split(),
     "panel": """
         Cargo.toml
         build.rs
         desktop.py
-        frontend/__init__.py
-        frontend/__main__.py
-        frontend/common.css
-        frontend/common.py
-        frontend/demo.py
-        frontend/dialogs.py
-        frontend/focus.py
-        frontend/history.css
-        frontend/history.py
-        frontend/history_inspector.py
-        frontend/history_records.py
-        frontend/history_rows.py
-        frontend/home.css
-        frontend/home.py
-        frontend/home_cards.py
-        frontend/home_comparison.py
-        frontend/home_measurements.py
-        frontend/home_reading.py
-        frontend/home_widgets.py
-        frontend/i18n.py
-        frontend/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg
-        frontend/preferences.py
-        frontend/profiles.css
-        frontend/profiles.py
-        frontend/profiles_lookup.py
-        frontend/profiles_rows.py
-        frontend/protocol.py
-        frontend/window.py
         src/backend.rs
         src/bench.rs
         src/cards.rs
@@ -117,7 +148,6 @@ LIBRARIES = {
         src/history/tests.rs
         src/i18n.rs
         src/i18n/catalog.rs
-        src/i18n/compile.py
         src/i18n/diagnostics.rs
         src/i18n/readings.rs
         src/main.rs
@@ -147,7 +177,7 @@ LIBRARIES = {
 }
 
 DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
-BINARIES = {"panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
+BINARIES = {"ui": "volume-scout-ui", "panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
 LIST_ONLY = {
     "install.py", "bench/installation.py",
     "bench/diagnosis.py", "bench/gtk.py", "bench/links.py", "bench/panel.py", "bench/relay.py",
@@ -162,7 +192,9 @@ LOCAL = {
     "config": ("core",),
     "observer": ("audio-engine", "core", "config"),
     "native": ("audio-engine", "audio-pipewire", "core", "observer"),
-    "panel": ("core", "config", "observer", "native"),
+    "panel-contract": (),
+    "ui": ("panel-contract",),
+    "panel": ("core", "config", "observer", "native", "panel-contract"),
     "cli": ("audio-engine", "core", "native", "observer"),
 }
 EXTERNAL = {
@@ -172,6 +204,8 @@ EXTERNAL = {
     "config": ("toml_edit", "toml_parser"),
     "observer": ("serde", "serde_json"),
     "native": ("serde_json",),
+    "panel-contract": ("serde", "serde_json"),
+    "ui": ("glib", "gtk4", "libadwaita", "rustix", "serde_json", "syn"),
     "panel": ("glib", "rustix", "serde", "serde_json", "tempfile"),
     "cli": ("rustix", "serde", "serde_json", "tempfile"),
 }
@@ -183,17 +217,12 @@ FIXTURES = {
     "config": (EXAMPLE, "config/tests/common/mod.rs"),
     "observer": (EXAMPLE,),
     "native": ("native/examples/scout-bench.rs",),
+    "panel-contract": (),
+    "ui": ("bench/frontend.py", "tools/compile-catalogs.py"),
     "panel": (
-        "bench/frontend.py",
         "bench/preferences.py",
-        "panel/frontend/tests/test_history.py",
-        "panel/frontend/tests/test_home.py",
-        "panel/frontend/tests/test_i18n.py",
-        "panel/frontend/tests/test_preferences.py",
-        "panel/frontend/tests/test_profiles.py",
-        "panel/frontend/tests/test_protocol.py",
-        "panel/frontend/tests/test_window.py",
-        "panel/frontend/tests/test_window_demo.py",
+        "tools/compile-catalogs.py",
+        "ui/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg",
     ),
     "cli": (),
 }
@@ -399,6 +428,17 @@ startup_defaults_missing_files_independently_without_creating_them
 """.split(),
     },
     "native": {},
+    "panel-contract": {
+        "v1": """
+actions_use_the_v1_spelling_and_integer_handles_without_precision_loss
+explicit_null_is_a_valid_idle_frame_but_missing_fields_are_not
+known_zero_unknown_and_empty_destinations_are_independent
+positional_arrays_cannot_impersonate_panel_objects
+preference_acknowledgement_is_distinct_from_saves_and_restart
+startup_preserves_both_the_saved_choice_and_the_effective_language
+""".split(),
+    },
+    "ui": {},
     "panel": {},
     "cli": {
         "command": """
@@ -410,6 +450,45 @@ capture_requires_explicit_bounds_and_new_files
 }
 
 UNIT_TESTS = {
+    "ui": """
+gauge::tests::gauge_scale_and_markers
+history::tests::captions_and_aliases
+history::tests::corrections_by_opening
+history::tests::exact_opening_and_import
+history::tests::journal_identity
+history::tests::link_search_and_occurrences
+history::tests::mixed_counts_and_selection
+home::reading::tests::only_confirmed_stereo_changes_the_display_order
+home::reading::tests::tiny_levels_keep_nonzero_digits_in_both_languages
+home::tests::comparison_plurals
+home::tests::exact_playback_search
+home::tests::highlights_limit_openings_and_keep_independent_facts
+home::tests::partial_positions_and_links_compare_only_proven_facts
+home::tests::pin_and_isolation_follow_backend_order_and_matches
+home::tests::short_columns_and_surplus
+i18n::tests::catalog_format_and_coverage
+i18n::tests::parameters_are_inserted_only_once
+i18n::tests::resource_only_language_and_plural_rules
+i18n::tests::window_catalog_and_fallback
+profiles::tests::lookup::exact_keys_are_distinct_from_free_search
+profiles::tests::lookup::only_the_current_opening_can_supply_its_criteria
+profiles::tests::lookup::translated_missing_origin
+profiles::tests::lookup::unknown_or_masked_scans_never_supply_rows
+session::tests::choices_respect_read_only_and_preserve_unavailable_language
+session::tests::demo_is_per_window_and_delivers_each_frame_even_in_a_burst
+session::tests::eof_truncation_corruption_or_incompatible_reply_disables_actions
+session::tests::latest_pair_waits_for_confirmation_and_failure_restores_last_success
+session::tests::lost_session_uses_the_window_language
+session::tests::missing_save_error_never_confirms_a_favorite_or_closes_the_window
+session::tests::only_final_effective_language_prompts_and_later_keeps_polling
+session::tests::ordered_pipe_waits_for_large_frame_and_preserves_state_on_null
+session::tests::prior_poll_cannot_acknowledge_favorite_and_refresh_can_complete_it
+session::tests::refresh_waits_for_a_post_acknowledgement_frame
+session::tests::rejected_action_is_recoverable_missing_favorite_result_is_fatal
+session::tests::simultaneous_writes_settle_independently_in_both_orders
+session::tests::startup_requires_exact_args_and_valid_catalogs
+session::tests::unseen_event_reprompts_failed_handover_recovers_and_retry_closes_on_ack
+""".split(),
     "cli": """
 capture::tests::common_example_discovery_through_reopening
 capture::tests::withdraw_before_and_after_ready_even_without_a_change
@@ -437,12 +516,14 @@ compatibility::tests::missing_duplicate_and_conflicting_registrations_never_sele
 backend::tests::resolve_relative_xdg_values_against_defaults_only
 backend::tests::profile_warnings_errors_and_recovery_are_localized_without_private_values
 backend::tests::offline_refresh_masks_forgotten_keys_and_preserves_the_last_complete_read
+backend::tests::queued_refresh_keeps_older_frames_busy_until_worker_publication
 backend::tests::absent_socket_keeps_favorites_editable_and_shutdown_drains_saves
 backend::tests::unavailable_config_cannot_acknowledge_a_successful_write
 backend::tests::group_favorite_survives_offline_reloads_and_failed_edits
 cli::only_explicit_stdio_or_no_arguments_allow_live_observation
 cli::resource_location_matches_the_build
-cli::frontend_and_catalogs_share_one_root_without_source_fallback
+cli::missing_sibling_never_falls_back_to_a_source_or_path_lookup
+cli::native_ui_locale_requires_an_installed_utf8_match
 cli::demo_help_lists_the_studio_and_playback_shortcuts_in_both_languages
 demo::tests::studio_adds_22_comparable_openings_without_changing_zen
 demo::tests::zen_profiles_match_both_supplied_criteria_without_claiming_ownership
@@ -483,6 +564,9 @@ recent::tests::late_reservation_repairs_older_changes_after_another_gap_and_mark
 recent::tests::marker_and_measurement_quotas_expire_independently
 recent::tests::channel_bursts_share_readings_and_expire_only_their_changes
 recent::tests::epoch_change_resets_the_series_and_rejects_late_samples
+protocol::tests::replacement_requires_a_complete_initial_poll_and_replies_on_one_line
+protocol::tests::studio_crosses_the_actual_line_protocol_with_partial_evidence_intact
+protocol::tests::withdrawn_application_handle_cannot_target_the_next_card
 protocol::tests::malformed_requests_never_start_observation_or_consume_the_next_line
 protocol::tests::demo_exposes_exact_receptions_and_keeps_shared_keys_unattributed
 protocol::tests::demo_favorites_finish_in_one_reply_and_reconnect_keeps_handles
@@ -589,6 +673,7 @@ tests::discovery_waits_for_registry_bindings_and_subscriptions_in_order
 tests::failed_sync_invalidates_discovery
 tests::unavailable_props_clear_measurements_without_closing_the_node
 tests::late_bind_error_only_ignored_for_removed_proxy
+tests::only_interrupted_waits_preserve_the_connection_on_iteration_error
 tests::registry_and_connection_errors_report_gap_and_loss
 tests::removed_pending_subscription_can_fail_once_without_losing_other_playbacks
 tests::core_error_requires_exact_diagnostic_and_retired_unanswered_subscription
@@ -660,7 +745,7 @@ def catalogs(root):
 
 def inputs(package, root=Path(".")):
     paths = {f"{package}/Cargo.lock", *FIXTURES[package]}
-    if package == "panel":
+    if package in ("panel", "ui"):
         paths.update(catalogs(root))
     paths.update(f"{package}/tests/{suite}.rs" for suite in TESTS[package])
     for library in libraries(package):
@@ -681,6 +766,15 @@ def inventory(mode, root=Path(".")):
         if name == "tools/check" and not os.access(path, os.X_OK):
             raise ValueError(f"not executable: {name}")
     return sorted(paths)
+
+
+def ui_features():
+    # Keep the 1.4-compatible build on older systems and use newer dialogs
+    # where the installed development libraries provide them.
+    for version in ("1.8", "1.5"):
+        if subprocess.run(["pkg-config", f"--atleast-version={version}", "libadwaita-1"]).returncode == 0:
+            return "adw-" + version.replace(".", "-")
+    return ""
 
 
 def cargo(package, command, *args, capture=False):
@@ -714,8 +808,10 @@ def check_manifest(package):
     # The catalog compiler reuses three runtime dependencies at build time.
     # Require both declarations and reject any additional build dependency.
     development = {"tempfile"}
-    if package == "native":
+    if package in ("native", "panel-contract"):
         development.add("serde_json")
+    if package == "ui":
+        development.add("syn")
     dependencies = {(name, "dev" if name in development else None): path
                     for name, path in expected.items()}
     if package == "panel":
@@ -728,16 +824,20 @@ def check_manifest(package):
 
 
 def test(package, required, *target):
-    args = ("--frozen", "--all-features", *target, "--")
-    if package == "panel":
-        # Only the private launcher may run this test. Check its registration
-        # without running it, then explicitly exclude it from the ordinary run.
-        bench = "bench::integrated"
-        ignored = cargo(package, "test", *args, "--list", "--ignored", "--exact", bench,
-                        capture=True)
-        if f"{bench}: test" not in ignored.splitlines():
-            raise ValueError(f"missing or not ignored: {bench}")
-        args += ("--skip", bench)
+    features = ("--features", ui_features()) if package == "ui" else ("--all-features",)
+    args = ("--frozen", *features, *target, "--")
+    if package in ("panel", "ui"):
+        # Never initialize GTK or start the private bench in a package check.
+        expected = {"bench::integrated"}
+        if package == "ui":
+            expected.add("bench::selector")
+            expected.update(runpy.run_path("bench/frontend.py")["GRAPHICAL"])
+        ignored = cargo(package, "test", *args, "--list", "--ignored", capture=True)
+        registered = set(re.findall(r"^([\w:]+): test$", ignored, re.MULTILINE))
+        if registered != expected:
+            raise ValueError(f"unexpected or missing ignored tests: {sorted(registered ^ expected)}")
+        for name in sorted(expected):
+            args += ("--skip", name)
     output = cargo(package, "test", *args, "--format", "pretty", capture=True)
     passed = re.findall(r"^test ([\w:]+) \.\.\. ok$", output, re.MULTILINE)
     missing = set(required) - set(passed)
@@ -781,31 +881,44 @@ dependencies = ["audio-engine", "audio-pipewire"]
     cargo(client, "build", "--frozen")
 
 
+def check_graph(package, metadata):
+    # Inspect resolved build, runtime and test dependencies, including
+    # transitive packages and renamed dependencies under their real names.
+    local = {str(Path(name).resolve() / "Cargo.toml"): crate_name(name)
+             for name in libraries(package)}
+    for dep in metadata["packages"]:
+        name = dep["name"]
+        if dep["source"] is None:
+            if local.get(dep["manifest_path"]) != name:
+                raise ValueError(f"unexpected local dependency for {package}: {name}")
+        elif name.startswith(("volume-scout-", "audio-engine", "audio-pipewire")):
+            raise ValueError(f"unexpected product dependency for {package}: {name}")
+        if package != "ui" and name.startswith(
+                ("gtk", "gdk", "gsk", "libadwaita", "pango", "cairo", "graphene")):
+            raise ValueError(f"unexpected desktop dependency for {package}: {name}")
+        if package in ("panel-contract", "ui") and name.startswith(
+                ("pipewire", "libspa", "wireplumber")):
+            raise ValueError(f"unexpected audio dependency for {package}: {name}")
+
+
 def check(package):
     if package not in ("audio-engine", "core"):
         cargo(package, "fetch", "--locked")
-    if package in ("audio-pipewire", "observer", "native", "panel", "cli"):
+    if package in ("audio-pipewire", "observer", "native", "panel", "cli", "panel-contract", "ui"):
         # Keep the feature and duplicate-version diagnostics for the full dependency graph.
         cargo(package, "tree", "--frozen", "-e", "features")
         cargo(package, "tree", "--frozen", "-d")
-        metadata = cargo(package, "metadata", "--frozen", "--format-version", "1", capture=True)
-        if package in ("cli", "panel"):
-            desktop = {"gtk4", "gdk4", "gsk4", "gdk-pixbuf", "libadwaita", "pango", "cairo"}
-            desktop.update({f"{name}-sys" for name in desktop})
-            desktop.update({"cairo-rs", "cairo-sys-rs"})
-            if package == "cli":
-                desktop.add(BINARIES["panel"])
-            for dep in json.loads(metadata)["packages"]:
-                if dep["name"] in desktop:
-                    raise ValueError(f"unexpected desktop dependency for {package}: {dep['name']}")
+        metadata = cargo(package, "metadata", "--frozen", "--all-features", "--format-version", "1",
+                         capture=True)
+        if package in ("cli", "panel", "panel-contract", "ui"):
+            check_graph(package, json.loads(metadata))
     cargo(package, "fmt", "--all", "--", "--check")
-    cargo(package, "build", "--frozen")
-    if package == "panel":
+    build_features = ("--features", ui_features()) if package == "ui" else ()
+    cargo(package, "build", "--frozen", *build_features)
+    if package in ("panel", "ui"):
         for name in inputs(package):
             if name.endswith(".py"):
                 compile(Path(name).read_bytes(), name, "exec")
-        subprocess.run([sys.executable, "-I", "-B", "bench/frontend.py"], check=True,
-                       env={"PATH": os.defpath, "HOME": str(Path.cwd()), "LANG": "C.UTF-8"})
     if package == "audio-pipewire":
         cargo(package, "build", "--frozen", "--example", "minimal")
         check_client()
@@ -817,7 +930,8 @@ def check(package):
         test(package, required, "--test", suite)
     if package not in BINARIES:
         cargo(package, "test", "--frozen", "--all-features", "--doc")
-    cargo(package, "clippy", "--frozen", "--all-targets", "--all-features", "--", "-D", "warnings")
+    cargo(package, "clippy", "--frozen", "--all-targets", *(build_features or ("--all-features",)),
+          "--", "-D", "warnings")
     if package == "panel":
         executable = Path(os.environ["CARGO_TARGET_DIR"]) / "debug" / BINARIES[package]
         runpy.run_path("bench/preferences.py")["check"](cargo, executable)
@@ -826,11 +940,14 @@ def check(package):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", *LIBRARIES, "all"),
+    parser.add_argument("mode", choices=("list", "ui-features", *LIBRARIES, "all"),
                         help="all checks audio-engine, core, config and observer. "
                              "audio-pipewire, native, cli and panel need the PipeWire SDK. "
-                             "Panel also needs GLib development files and GNU msgfmt.")
+                             "Panel needs GLib, ui needs GTK and libadwaita. Both need GNU msgfmt.")
     mode = parser.parse_args().mode
+    if mode == "ui-features":
+        print(ui_features())
+        return
     paths = inventory(mode)
     if mode == "list":
         print(*paths, sep="\n")

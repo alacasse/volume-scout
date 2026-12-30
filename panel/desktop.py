@@ -16,6 +16,9 @@ def entry(binary):
     binary = binary.resolve(strict=True)
     if binary.name != "volume-scout-panel" or not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError("expected an executable volume-scout-panel")
+    ui = binary.with_name("volume-scout-ui")
+    if not ui.is_file() or not os.access(ui, os.X_OK):
+        raise ValueError(f"expected an executable sibling: {ui}")
     return launcher_bytes(binary)
 
 
@@ -77,7 +80,7 @@ def main():
             return
     else:
         desktop = entry(options.binary)
-        replace(icon, (Path(__file__).resolve().parent / "frontend" / ICON).read_bytes())
+        replace(icon, (Path(__file__).resolve().parents[1] / "ui" / ICON).read_bytes())
     refresh_theme(base / THEME)
     if options.binary is not None:
         replace(launcher, desktop)

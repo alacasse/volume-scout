@@ -10,7 +10,9 @@ in [observer](observer/src/lib.rs). The product [session](native/src/lib.rs)
 owns the catalog and orders audio and profile replies. Keep panel data
 and actions in the [Rust backend](panel/src/main.rs). Put widgets,
 layout, drawing, theme rules and interaction state in the
-[Python frontend](panel/frontend). Keep
+[Rust frontend](ui/src/main.rs). Exchange typed messages through
+[panel-contract](panel-contract/src/lib.rs). Keep GTK out of the backend
+and file, catalog and PipeWire access out of the UI. Keep
 capture limits, the private file format and offline queries in
 [cli](cli/README.md). The [skill](skills/volume-scout-diagnose/SKILL.md)
 guides consent, reproduction and evidence selection. Use the CLI for
@@ -35,18 +37,19 @@ Never access a user's audio session or change settings to run a check.
 
 Keep `tools/check all` independent of PipeWire headers and services.
 Run `tools/check audio-pipewire` and `tools/check native` for backend changes,
-`tools/check cli` for diagnosis and `tools/check panel` for the desktop
-client. Check both clients against the [same synthetic readings](docs/observation-example.md)
+`tools/check cli` for diagnosis and `tools/check panel-contract`,
+`tools/check panel` and `tools/check ui` for the desktop client.
+Check both clients against the [same synthetic readings](docs/observation-example.md)
 when changing [comparison rules](observer/src/comparison.rs). A successful
 offline query does not prove a client saw readiness in time to guide
 a reproduction. Use the [diagnosis bench](docs/diagnosis-bench.md)
 to check that exchange. Report the [interactive trial](docs/testing.md#check-a-diagnosis-end-to-end)
 separately from automated checks.
-Register Python tests in
-[the frontend runner](bench/frontend.py). Keep `bench::integrated`
-ignored and Rust hooks under `#[cfg(test)]`. Keep GTK instrumentation
-in [the external driver](bench/gtk.py). Only the
-[isolated GTK bench](docs/testing.md#integrated-gtk-panel) may run it.
+Register headless Rust tests in [tools/check](tools/check) and ignored
+widget tests in [the frontend runner](bench/frontend.py). Keep the
+integrated tests ignored and all GTK instrumentation behind `#[cfg(test)]`
+in [the UI bench](ui/src/bench/mod.rs). Only the
+[isolated GTK bench](docs/testing.md#integrated-gtk-panel) may run them.
 Keep the protocol for the
 [bench client](native/examples/scout-bench.rs) in the example. The
 [Python driver](bench/run.py) checks its output against independent graph
@@ -64,20 +67,21 @@ only resource changes.
 
 1. Add an entry with a stable locale `id` and a `name` written in that
    language. The panel saves the ID, so keep it stable across releases.
-2. Under `panel/po/<id>/`, supply `panel-ui.po` for Python and
-   `panel-rust.po` for Rust. Use the [French catalogs](panel/po/fr) as
+2. Under `panel/po/<id>/`, supply `panel-ui.po` for widgets and
+   `panel-rust.po` for backend messages. Use the [French catalogs](panel/po/fr) as
    examples. Set the language and plural rules for the new locale.
    Translate complete messages, including diagnostics and accessible
    names. Preserve named placeholders and message contexts.
-3. Check that `tools/check list` includes both files, rebuild the panel
-   and run `tools/check panel`. In the [isolated GTK bench](docs/testing.md#integrated-gtk-panel),
+3. Check that `tools/check list` includes both files, rebuild both binaries
+   and run `tools/check panel` and `tools/check ui`. In the [isolated GTK bench](docs/testing.md#integrated-gtk-panel),
    check a selection across two launches with disposable settings,
    including both a widget and a Rust diagnostic.
 
-The build compiles the Rust messages. The frontend loads its catalog at
-startup using GNU `/usr/bin/msgfmt` and Python gettext. Keep decisions about data
-in typed fields, so translating a label cannot change how a reading is
-interpreted.
+Each build invokes [the catalog compiler](tools/compile-catalogs.py)
+with Python and GNU `msgfmt`. Keep both PO files installed. The launcher
+uses them to check which translations are available when a window opens.
+Keep decisions about data in typed fields, so translating a label cannot
+change how a reading is interpreted.
 
 ## Recognize a playback
 

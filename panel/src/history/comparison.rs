@@ -1,26 +1,9 @@
 //! Distinguish retained changes, missing measurements and new references.
 use super::{Fields, Lang, channels, exact, mute};
-use serde::Serialize;
 use volume_scout_observer::{Comparison, FieldChange, Levels};
+use volume_scout_panel_contract::{self as wire, Field, Pair, Setting};
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(tag = "setting", content = "values", rename_all = "lowercase")]
-enum Setting {
-    Gain(f64, f64),
-    Ceiling(()),
-    Mute(bool, bool),
-}
-
-#[derive(Serialize)]
-struct Pair {
-    name: &'static str,
-    from: String,
-    to: String,
-    #[serde(flatten)]
-    setting: Setting,
-}
-
-#[derive(Serialize)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Evidence {
     pub(super) main: Vec<String>,
     notes: Vec<Note>,
@@ -42,13 +25,11 @@ pub(super) struct Evidence {
 
 // Channel evidence can describe a tracking event even when one side
 // of the comparison is absent. Keep every index available to the client.
-#[derive(Serialize)]
-#[serde(untagged)]
+#[cfg_attr(test, derive(Clone))]
 enum Note {
     Fact(String),
     Channels {
         channels: Vec<(String, String, String)>,
-        #[serde(skip)]
         terms: String,
     },
 }
@@ -139,7 +120,7 @@ fn unchanged(lang: Lang, c: &Comparison) -> Context {
     }
 }
 
-#[derive(Serialize)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Tracking {
     resumed: bool,
     title: &'static str,
@@ -149,20 +130,7 @@ pub(super) struct Tracking {
     affected: Vec<&'static str>,
 }
 
-// Field identity must survive arbitrary translations, including collisions.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Field {
-    Gain,
-    Ceiling,
-    Mute,
-    Left,
-    Right,
-    Channels,
-    Map,
-}
-
-#[derive(Serialize)]
+#[cfg_attr(test, derive(Clone))]
 struct Measurement {
     id: Field,
     name: &'static str,
@@ -171,7 +139,12 @@ struct Measurement {
     unknown: &'static str,
 }
 
-impl Field {
+trait FieldText {
+    fn name(self, lang: Lang) -> &'static str;
+    fn unknown(self, lang: Lang) -> &'static str;
+    fn reading(self, lang: Lang, value: String) -> Measurement;
+}
+impl FieldText for Field {
     fn name(self, lang: Lang) -> &'static str {
         match self {
             Self::Gain => lang.tr("Gain"),
@@ -343,7 +316,7 @@ impl Evidence {
                 let to = exact(lang, new);
                 changes.push(super::delta(lang, name, &from, &to));
                 pairs.push(Pair {
-                    name,
+                    name: name.into(),
                     from,
                     to,
                     setting: if gain {
@@ -366,7 +339,7 @@ impl Evidence {
                 .to_owned(),
             );
             pairs.push(Pair {
-                name: lang.tr("Mute"),
+                name: lang.tr("Mute").into(),
                 from: state(lang, a.mute).into(),
                 to: state(lang, b.mute).into(),
                 setting: Setting::Mute(old, new),
@@ -627,6 +600,72 @@ impl Evidence {
             channels,
             positions,
             tracking,
+        }
+    }
+}
+
+impl From<Measurement> for wire::FieldValue {
+    fn from(m: Measurement) -> Self {
+        Self {
+            id: m.id,
+            name: m.name.into(),
+            value: m.value,
+            mute: m.mute,
+            unknown: m.unknown.into(),
+        }
+    }
+}
+
+fn labels(values: Vec<(&str, String)>) -> Vec<(String, String)> {
+    values
+        .into_iter()
+        .map(|(name, value)| (name.into(), value))
+        .collect()
+}
+
+impl From<Tracking> for wire::Tracking {
+    fn from(t: Tracking) -> Self {
+        Self {
+            resumed: t.resumed,
+            title: t.title.into(),
+            note: t.note.into(),
+            fields: t.fields.into_iter().map(Into::into).collect(),
+            values: labels(t.values),
+            affected: t.affected.into_iter().map(str::to_owned).collect(),
+        }
+    }
+}
+
+impl From<Evidence> for wire::Evidence {
+    fn from(e: Evidence) -> Self {
+        Self {
+            main: e.main,
+            title: e.title,
+            mute_text: e.mute_text.map(str::to_owned),
+            notes: e
+                .notes
+                .into_iter()
+                .map(|n| match n {
+                    Note::Fact(text) => wire::Note::Fact(text),
+                    Note::Channels { channels, .. } => wire::Note::Channels { channels },
+                })
+                .collect(),
+            missing_fields: e.missing_fields.into_iter().map(Into::into).collect(),
+            identical_fields: e.identical_fields.into_iter().map(Into::into).collect(),
+            baseline_fields: e.baseline_fields.into_iter().map(Into::into).collect(),
+            missing: e
+                .missing
+                .into_iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+            receipt: e.receipt.into(),
+            identical: labels(e.identical),
+            pairs: e.pairs,
+            channels: e.channels.map(Into::into),
+            positions: e.positions,
+            baseline: labels(e.baseline),
+            tracking: e.tracking.into_iter().map(Into::into).collect(),
+            explanation: e.explanation,
         }
     }
 }

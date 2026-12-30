@@ -18,17 +18,19 @@ with PipeWire for live observation. Installing does not start observation
 or change your assistant's settings.
 
 **1. Get the prerequisites.** On Fedora Workstation, the system packages
-for a source build are:
+for a source build with Rust 1.92 or later are:
 
 ```sh
 sudo dnf install git cargo rust gcc pkgconf-pkg-config clang-devel \
-  pipewire-devel glib2-devel gettext python3-gobject python3-cairo gtk4 libadwaita
+  pipewire-devel glib2-devel gettext python3 gtk4-devel libadwaita-devel
 ```
 
 Only the system package step needs administrator privileges. On other
 distributions see the [build and runtime requirements](docs/testing.md#prerequisites).
-Keep Python 3.11+, GTK 4.10+, libadwaita 1.4+, the Python GTK and Cairo
-bindings, gettext and the GLib and PipeWire runtime libraries installed.
+The panel runs with GTK 4.10+, libadwaita 1.4+, SVG support, GLib
+and the PipeWire runtime libraries. Python 3.11+ is used for the source
+build, installation and removal. The installed panel and CLI run without
+Python or gettext tools.
 
 **2. Get the source.** [Download the ZIP](https://github.com/alacasse/volume-scout/archive/refs/heads/main.zip)
 and open a terminal in the extracted folder, or use Git:
@@ -117,15 +119,16 @@ With the [panel prerequisites](docs/testing.md#prerequisites), build from
 the repository root.
 
 ```sh
-cargo build --locked --manifest-path panel/Cargo.toml
+cargo build --locked --manifest-path panel/Cargo.toml --target-dir panel/target
+cargo build --locked --manifest-path ui/Cargo.toml --target-dir panel/target \
+  --features "$(tools/check ui-features)"
 ```
 
-With Cargo's default target directory, the executable is
-`panel/target/debug/volume-scout-panel`. It starts the
-[Python frontend](panel/frontend) with `python3` from your PATH. Keep
-the frontend, its CSS and the [translation resources](panel/po) at
-their build-time source paths. Rebuild after moving the checkout or
-changing the catalogs. Start with fictional data first.
+Keep both binaries together. The launcher starts the adjacent
+[volume-scout-ui](ui/src/main.rs) by absolute path. The UI embeds the
+styles and icon. Development builds check the [translation resources](panel/po)
+at their build-time location. Rebuild both packages after moving the
+checkout or changing the catalogs. Start with fictional data first.
 
 ```sh
 panel/target/debug/volume-scout-panel --demo
@@ -165,10 +168,10 @@ These commands are for **development builds only**. If you installed
 with `install.py`, manage the launcher with that installer instead.
 
 The window and **About Volume Scout** load the magnifying glass from
-[the frontend](panel/frontend/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg),
+[the frontend](ui/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg),
 including in the demo. For the desktop to match windows to that icon in
 the taskbar and overview, register the normal panel after building it.
-From the repository root, using Cargo's default debug build, run
+From the repository root, using the debug build above, run
 
 ```sh
 python3 -I panel/desktop.py install panel/target/debug/volume-scout-panel
@@ -180,7 +183,7 @@ This writes or replaces two files under `$XDG_DATA_HOME` (default
 - `applications/io.github.alacasse.VolumeScout.desktop`
 - `icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg`
 
-The launcher opens the live panel. Keep the checkout and executable in
+The launcher opens the live panel. Keep the checkout and both executables in
 place. You can pass a different build path, including spaces. Avoid
 `%`, `=`, tabs and line breaks in the executable path. After moving the
 checkout, rebuild and register again. Reopen the panel and refresh any
@@ -246,9 +249,11 @@ It uses only the two audio libraries from this repository.
 Run `tools/check all` for the engine, core, config and observer.
 With PipeWire development files, `tools/check audio-pipewire` checks the
 adapter, `tools/check native` also builds the bench client and
-`tools/check cli` checks diagnosis without GTK. With GLib development
-files and GNU gettext,
-`tools/check panel` checks the Rust backend and the headless Python tests.
+`tools/check cli` checks diagnosis without GTK. Run `tools/check panel-contract`
+for the shared message types. With GLib development files and GNU
+gettext, `tools/check panel` checks the backend and launcher. With
+the [window prerequisites](docs/testing.md#prerequisites),
+`tools/check ui` checks the Rust frontend without a display.
 None connects to an audio server.
 The [isolated bench](docs/testing.md#isolated-pipewire-bench)
 is a separate check that creates synthetic streams on a disposable server.

@@ -15,6 +15,7 @@ use volume_scout_observer::{
     Direction, Endpoint, Epoch, Event, GraphEvent, GraphId, Identity, Levels, Link, LinkState,
     LivePlaybacks, Node, NodeKind, Port, Serial, StreamId,
 };
+use volume_scout_panel_contract::Action;
 
 const CHROMIUM: &str = "org.chromium.Chromium";
 const FIREFOX: &str = "org.mozilla.firefox";
@@ -59,18 +60,6 @@ fn zen_levels(step: u8) -> Levels {
         },
         ..Default::default()
     }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    Zen,
-    Studio,
-    Gain,
-    Ceiling,
-    Links,
-    Tracking,
-    Connection,
 }
 
 impl Demo {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::connection::{Discovery, Target, Targets, classify};
+use crate::connection::{Discovery, Target, Targets, classify, iteration_event};
 use audio_engine::{Levels, Serial, StreamId};
 use pipewire::core::PW_ID_CORE;
 
@@ -13,6 +13,22 @@ fn stream(epoch: u64, serial: u64) -> StreamId {
 // Negative Linux errno values as delivered by the native core listener.
 const NO_ENTRY: i32 = -2;
 const STALE: i32 = -116;
+
+#[test]
+fn only_interrupted_waits_preserve_the_connection_on_iteration_error() {
+    const INTERRUPTED: i32 = -4;
+    for result in [0, 1, 4, INTERRUPTED] {
+        assert!(iteration_event(result).is_none());
+    }
+    for result in [-1, -5, -9, -11, -32, i32::MIN] {
+        assert!(matches!(iteration_event(result), Some(Event::Lost)));
+    }
+    // A server-reported core error is not an interrupted local wait.
+    assert!(matches!(
+        classify(&mut Targets::<()>::new(), PW_ID_CORE, INTERRUPTED, ""),
+        Some(Event::Lost)
+    ));
+}
 
 #[test]
 fn discovery_waits_for_registry_bindings_and_subscriptions_in_order() {

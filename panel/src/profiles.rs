@@ -9,25 +9,27 @@ use crate::{
 };
 use glib::Unichar;
 use lookup::{Origin, typed_key, visible};
+#[cfg(test)]
 use serde_json::{Value, json};
 use volume_scout_core::{
     ApplicationId, IdentityId, PlaybackId, ProfileKey, ProfileScope, ProfileStatus, SavedProfile,
 };
+use volume_scout_panel_contract::{self as wire, ProfileKind};
 
-pub(crate) fn origin(
+pub(crate) fn lookup_origin(
     lang: Lang,
     data: &Snapshot,
     history_failed: bool,
     app: Option<ApplicationId>,
     opening: Option<PlaybackId>,
-) -> Value {
+) -> wire::Origin {
     let origin = Origin::resolve(lang, data, app, opening);
     let profiles = visible(data, history_failed);
     let available = !profiles.is_empty();
     // Exact criteria preserve case, accents and whitespace. Their order follows
     // the member criteria, independently of the order of saved profiles.
     let keys: Vec<_> = origin.keys.iter().map(typed_key).collect();
-    let mut reasons = serde_json::Map::new();
+    let mut reasons = std::collections::BTreeMap::new();
     for (typed, key) in keys.iter().zip(&origin.keys) {
         let found = profiles.iter().any(|(profile, _)| profile.key == *key);
         reasons.insert(
@@ -35,53 +37,57 @@ pub(crate) fn origin(
             origin.explanation(lang, Some(key), available, found).into(),
         );
     }
-    json!({
-        "title": origin.title,
-        "keys": keys,
-        "multiple": origin.multiple,
-        "initial_query": origin.initial_query(profiles),
-        "reason": origin.explanation(lang, None, available, false),
-        "exact_reasons": reasons,
-    })
+    wire::Origin {
+        keys,
+        multiple: origin.multiple,
+        initial_query: origin.initial_query(profiles),
+        reason: origin.explanation(lang, None, available, false).into(),
+        exact_reasons: reasons,
+        title: origin.title,
+    }
 }
 
-pub(crate) fn profiles(lang: Lang, data: &Snapshot, history_failed: bool) -> Value {
+pub(crate) fn profile_rows(
+    lang: Lang,
+    data: &Snapshot,
+    history_failed: bool,
+) -> Vec<wire::Profile> {
     visible(data, history_failed)
         .iter()
         .map(|(profile, owner)| {
             let key = typed_key(&profile.key);
             let (kind, value) = match &profile.key {
-                ProfileKey::AppId(s) => ("app_id", s.as_str()),
-                ProfileKey::AppName(s) => ("app_name", s.as_str()),
-                ProfileKey::SharedNotification => ("shared_notification", "Notification"),
-                ProfileKey::MediaName(s) => ("media_name", s.as_str()),
-                ProfileKey::MediaRole(s) => ("media_role", s.as_str()),
-                ProfileKey::NodeName(s) => ("node_name", s.as_str()),
+                ProfileKey::AppId(s) => (ProfileKind::AppId, s.as_str()),
+                ProfileKey::AppName(s) => (ProfileKind::AppName, s.as_str()),
+                ProfileKey::SharedNotification => (ProfileKind::SharedNotification, "Notification"),
+                ProfileKey::MediaName(s) => (ProfileKind::MediaName, s.as_str()),
+                ProfileKey::MediaRole(s) => (ProfileKind::MediaRole, s.as_str()),
+                ProfileKey::NodeName(s) => (ProfileKind::NodeName, s.as_str()),
             };
             let scope = profile.scope.map(|scope| match scope {
-                ProfileScope::Dedicated => "dedicated",
-                ProfileScope::Shared => "shared",
+                ProfileScope::Dedicated => wire::ProfileScope::Dedicated,
+                ProfileScope::Shared => wire::ProfileScope::Shared,
             });
             let (name, why) = description(lang, &profile.key);
             let source = attribution(lang, profile, *owner, &data.apps);
             let search = normalized(&format!("{name} {key} {source} {why}"));
-            json!({
-                "key": key,
-                "kind": kind,
-                "value": value,
-                "scope": scope,
-                "identity": owner.map(|id| id.0),
-                "gain": profile.gain,
-                "mute": profile.mute,
-                "channels": profile.channels,
-                "name": name,
-                "why": why,
-                "source": source,
-                "shared": shared(profile),
-                "linked": owner.is_some(),
-                "values": values(lang, profile),
-                "search": search,
-            })
+            wire::Profile {
+                key,
+                kind,
+                value: value.into(),
+                scope,
+                identity: owner.map(|id| wire::IdentityId(id.0)),
+                gain: profile.gain,
+                mute: profile.mute,
+                channels: profile.channels.clone(),
+                name: name.into(),
+                why: why.into(),
+                source,
+                shared: shared(profile),
+                linked: owner.is_some(),
+                values: values(lang, profile),
+                search,
+            }
         })
         .collect()
 }
@@ -182,4 +188,21 @@ fn normalized(text: &str) -> String {
         .chars()
         .filter(|c| !c.is_mark())
         .collect()
+}
+
+// Existing wire assertions exercise the serialized shape as well as the projection.
+#[cfg(test)]
+fn origin(
+    lang: Lang,
+    data: &Snapshot,
+    hidden: bool,
+    app: Option<ApplicationId>,
+    opening: Option<PlaybackId>,
+) -> Value {
+    json!(lookup_origin(lang, data, hidden, app, opening))
+}
+
+#[cfg(test)]
+fn profiles(lang: Lang, data: &Snapshot, hidden: bool) -> Value {
+    json!(profile_rows(lang, data, hidden))
 }

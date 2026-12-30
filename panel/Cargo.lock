@@ -766,6 +766,14 @@ dependencies = [
  "volume-scout-core",
  "volume-scout-native",
  "volume-scout-observer",
+ "volume-scout-panel-contract",
+]
+
+[[package]]
+name = "volume-scout-panel-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

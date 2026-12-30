@@ -3,6 +3,15 @@ use crate::i18n::{EN, FR};
 use crate::recent::demo_entries;
 
 use std::rc::Rc;
+
+// Exercise the v1 field names and nullable values after projection.
+fn live(lang: Lang, entry: &Entry) -> Value {
+    json!(super::live(lang, entry))
+}
+fn imported(lang: Lang, index: usize, entry: &HistoryEntry) -> Value {
+    json!(super::imported(lang, index, entry))
+}
+
 // Reference queries exercise the search text and retained categories
 // independently of the frontend's journal and selection state.
 // Only an explicit change of filter can choose a new first match.

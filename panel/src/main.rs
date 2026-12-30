@@ -16,10 +16,12 @@ mod recent;
 use i18n::Lang;
 use protocol::serve;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+#[cfg(any(feature = "installed", test))]
+use std::path::Path;
 use std::{
     ffi::OsString,
     io::{self, BufReader},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio},
 };
 
@@ -58,51 +60,134 @@ struct Window {
     lang: Lang,
 }
 
-// Resolve once, including for language restarts. Never look for code in
-// the working directory, or fall back to the checkout after installation.
-fn resource_root() -> io::Result<PathBuf> {
-    #[cfg(feature = "installed")]
-    let root = std::env::current_exe()?
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| io::Error::other("Missing panel installation directory"))?
-        .to_owned();
-    #[cfg(not(feature = "installed"))]
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if !root.is_absolute() {
-        return Err(io::Error::other("Expected an absolute panel resource path"));
-    }
-    Ok(root)
+// Resolve both paths once. Language restarts reuse the same sibling,
+// independently of the current directory or PATH.
+struct Resources {
+    root: PathBuf,
+    frontend: PathBuf,
+    locales: NativeLocales,
 }
 
-fn frontend_command(root: &Path, lang: Lang, demo: bool) -> io::Result<Command> {
-    let frontend = root.join("frontend");
-    if !frontend.join("__main__.py").is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!(
-                "{} {}",
-                lang.tr("Panel frontend missing."),
-                frontend.display()
-            ),
-        ));
-    }
-    #[cfg(feature = "installed")]
-    let mut command = Command::new("/usr/bin/python3");
-    #[cfg(not(feature = "installed"))]
-    let mut command = Command::new("python3");
-    command.args(["-I", "-B"]).arg(frontend);
-    if demo {
-        command.arg("--demo");
-    }
-    Ok(command)
+// Native gettext ignores LANGUAGE under C/POSIX. Probe the optional locale
+// inventory before starting observation. Even a failed probe must never be
+// retried during handover while the old worker is still observing.
+#[derive(Default)]
+struct NativeLocales {
+    installed: String,
+    all: Option<String>,
 }
 
-fn spawn(root: &Path, preferences: preferences::Preferences, demo: bool) -> io::Result<Window> {
+impl NativeLocales {
+    fn detect() -> Self {
+        let get = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+        let all = get("LC_ALL");
+        let messages = all
+            .clone()
+            .or_else(|| get("LC_MESSAGES"))
+            .or_else(|| get("LANG"));
+        if !matches!(
+            messages.as_deref().unwrap_or("C").split('.').next(),
+            Some("C" | "POSIX")
+        ) {
+            return Self::default();
+        }
+        let installed = Command::new("/usr/bin/locale")
+            .arg("-a")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        Self { installed, all }
+    }
+
+    fn apply(&self, command: &mut Command, lang: Lang) {
+        let language = lang.id().replace('-', "_");
+        command.env("LANGUAGE", &language);
+        if let Some(locale) = matching_locale(&language, &self.installed) {
+            if let Some(all) = &self.all {
+                command.env_remove("LC_ALL").env("LANG", all);
+            }
+            command.env("LC_MESSAGES", locale);
+        }
+    }
+}
+
+impl Resources {
+    fn locate() -> io::Result<Self> {
+        let executable = std::env::current_exe()?;
+        #[cfg(feature = "installed")]
+        let root = executable
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("Missing panel installation directory"))?
+            .to_owned();
+        #[cfg(not(feature = "installed"))]
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if !root.is_absolute() || !executable.is_absolute() {
+            return Err(io::Error::other("Expected absolute panel resource paths"));
+        }
+        Ok(Self {
+            root,
+            frontend: executable.with_file_name("volume-scout-ui"),
+            locales: NativeLocales::detect(),
+        })
+    }
+
+    fn command(&self, lang: Lang, demo: bool) -> io::Result<Command> {
+        if !self.frontend.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "{} {}",
+                    lang.tr("Panel frontend missing."),
+                    self.frontend.display()
+                ),
+            ));
+        }
+        let mut command = Command::new(&self.frontend);
+        if demo {
+            command.arg("--demo");
+        }
+        self.locales.apply(&mut command, lang);
+        Ok(command)
+    }
+}
+
+fn matching_locale<'a>(language: &str, installed: &'a str) -> Option<&'a str> {
+    installed
+        .lines()
+        .filter(|name| {
+            let Some((base, encoding)) = name.split_once('.') else {
+                return false;
+            };
+            encoding.replace('-', "").eq_ignore_ascii_case("utf8")
+                && (base.eq_ignore_ascii_case(language)
+                    || base
+                        .split_once('_')
+                        .is_some_and(|(id, _)| id.eq_ignore_ascii_case(language)))
+        })
+        .min_by_key(|name| {
+            // Keep the reference defaults for the two bundled languages.
+            let region = match language {
+                "en" => "en_US",
+                "fr" => "fr_FR",
+                _ => language,
+            };
+            !name.split('.').next().unwrap().eq_ignore_ascii_case(region)
+        })
+}
+
+fn spawn(
+    resources: &Resources,
+    preferences: preferences::Preferences,
+    demo: bool,
+) -> io::Result<Window> {
     let lang = preferences.lang;
-    let mut child = frontend_command(root, lang, demo)?
+    let mut child = resources
+        .command(lang, demo)?
         .arg("--preferences")
-        .arg(preferences.startup().to_string())
+        .arg(serde_json::to_string(&preferences.startup())?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -118,12 +203,12 @@ fn spawn(root: &Path, preferences: preferences::Preferences, demo: bool) -> io::
 }
 
 impl Window {
-    fn replacement(root: &Path, expected: Lang) -> io::Result<Self> {
-        let preferences = preferences::Preferences::open(root, false);
+    fn replacement(resources: &Resources, expected: Lang) -> io::Result<Self> {
+        let preferences = preferences::Preferences::open(&resources.root, false);
         if !preferences.can_restart_as(expected) {
             return Err(io::Error::other("Saved language no longer available"));
         }
-        let mut next = spawn(root, preferences, false)?;
+        let mut next = spawn(resources, preferences, false)?;
         if let Err(error) = next.ready() {
             let _ = next.child.kill();
             let _ = next.child.wait();
@@ -146,8 +231,12 @@ impl Window {
 }
 
 fn launch(demo: bool) -> io::Result<()> {
-    let root = resource_root()?;
-    let mut window = spawn(&root, preferences::Preferences::open(&root, demo), demo)?;
+    let resources = Resources::locate()?;
+    let mut window = spawn(
+        &resources,
+        preferences::Preferences::open(&resources.root, demo),
+        demo,
+    )?;
     loop {
         let Window {
             mut child,
@@ -159,7 +248,7 @@ fn launch(demo: bool) -> io::Result<()> {
         let mut next = None;
         // Hold this worker and its pipes until the replacement can observe.
         let result = protocol::run(session, input, output, |expected| {
-            next = Some(Window::replacement(&root, expected)?);
+            next = Some(Window::replacement(&resources, expected)?);
             Ok(())
         });
         if result.is_err() {
@@ -218,7 +307,13 @@ mod cli {
 
     #[test]
     fn resource_location_matches_the_build() {
-        let root = resource_root().unwrap();
+        let Resources { root, frontend, .. } = Resources::locate().unwrap();
+        assert_eq!(
+            frontend,
+            std::env::current_exe()
+                .unwrap()
+                .with_file_name("volume-scout-ui")
+        );
         #[cfg(feature = "installed")]
         assert_eq!(
             root,
@@ -229,40 +324,79 @@ mod cli {
     }
 
     #[test]
-    fn frontend_and_catalogs_share_one_root_without_source_fallback() {
+    fn missing_sibling_never_falls_back_to_a_source_or_path_lookup() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Volume Scout");
-        let frontend = root.join("frontend");
+        let frontend = root.join("bin");
+        let resources = Resources {
+            root: root.clone(),
+            frontend: frontend.join("volume-scout-ui"),
+            locales: NativeLocales::default(),
+        };
         let fr = root.join("po/fr");
         std::fs::create_dir_all(&frontend).unwrap();
         std::fs::create_dir_all(&fr).unwrap();
-        let error = frontend_command(&root, i18n::EN, true).unwrap_err();
+        let error = resources.command(i18n::EN, true).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         let has_french = || {
             let startup = preferences::Preferences::open(&root, true).startup();
-            startup["languages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|lang| lang["id"] == "fr")
+            startup.languages.iter().any(|lang| lang.id == "fr")
         };
         assert!(!has_french());
         std::fs::write(fr.join("panel-ui.po"), "").unwrap();
         std::fs::write(fr.join("panel-rust.po"), "").unwrap();
         assert!(has_french());
-        std::fs::write(frontend.join("__main__.py"), "").unwrap();
-        let command = frontend_command(&root, i18n::FR, true).unwrap();
-        #[cfg(feature = "installed")]
-        assert_eq!(command.get_program(), "/usr/bin/python3");
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            [
-                Path::new("-I"),
-                Path::new("-B"),
-                &frontend,
-                Path::new("--demo")
-            ]
-        );
+        std::fs::write(&resources.frontend, "").unwrap();
+        let command = resources.command(i18n::FR, true).unwrap();
+        assert_eq!(command.get_program(), resources.frontend.as_os_str());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--demo"]);
+        let language = command
+            .get_envs()
+            .find(|(k, _)| *k == "LANGUAGE")
+            .unwrap()
+            .1;
+        assert_eq!(language.unwrap(), "fr");
+        let normal = resources.command(i18n::EN, false).unwrap();
+        assert_eq!(normal.get_args().count(), 0);
+    }
+
+    #[test]
+    fn native_ui_locale_requires_an_installed_utf8_match() {
+        let locales = "C.utf8\nfr_CA.utf8\nfr_FR.ISO-8859-1\nfr_FR.UTF-8\n";
+        assert_eq!(matching_locale("fr", locales), Some("fr_FR.UTF-8"));
+        assert_eq!(matching_locale("fr_CA", locales), Some("fr_CA.utf8"));
+        assert_eq!(matching_locale("qaa", locales), None);
+
+        // Initial launch and repeated handovers must use the same inventory,
+        // including when the optional locale program was unavailable.
+        let mut resources = Resources {
+            root: PathBuf::new(),
+            frontend: std::env::current_exe().unwrap(),
+            locales: NativeLocales {
+                installed: "en_XA.utf8\nfr_XB.utf8\n".into(),
+                all: Some("C.UTF-8".into()),
+            },
+        };
+        for (lang, locale) in [
+            (i18n::FR, "fr_XB.utf8"),
+            (i18n::EN, "en_XA.utf8"),
+            (i18n::FR, "fr_XB.utf8"),
+        ] {
+            let child = resources.command(lang, false).unwrap();
+            let env = |key: &str| child.get_envs().find(|(k, _)| *k == key).unwrap().1;
+            assert_eq!(env("LANGUAGE").unwrap(), lang.id());
+            assert_eq!(env("LC_MESSAGES").unwrap(), locale);
+            assert_eq!(env("LANG").unwrap(), "C.UTF-8");
+            assert_eq!(env("LC_ALL"), None);
+        }
+        resources.locales.installed.clear();
+        for lang in [i18n::FR, i18n::EN, i18n::FR] {
+            let child = resources.command(lang, false).unwrap();
+            assert_eq!(child.get_envs().count(), 1);
+            let (key, value) = child.get_envs().next().unwrap();
+            assert_eq!(key, "LANGUAGE");
+            assert_eq!(value.unwrap(), lang.id());
+        }
     }
 
     #[test]

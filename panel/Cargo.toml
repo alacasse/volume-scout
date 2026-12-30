@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 [features]
-# Load frontend/ and po/ beside bin/ instead of from the source tree.
+# Resolve installed panel resources relative to the executable.
 installed = []
 
 [dependencies]
@@ -15,6 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rustix = { version = "1", features = ["event", "net"] }
 volume-scout-core = { path = "../core" }
+volume-scout-panel-contract = { path = "../panel-contract" }
 volume-scout-config = { path = "../config" }
 volume-scout-observer = { path = "../observer" }
 volume-scout-native = { path = "../native" }

@@ -309,7 +309,13 @@ registry sync or a failed bind to a still-visible node, causes `Gap`.
 A missing or stale proxy error for an already removed opening can be
 ignored while its removal is being synchronized.
 
-Core errors cause `Lost` with one narrow exception. The backend accepts
+If a signal interrupts a local PipeWire loop wait (`-EINTR`), the
+adapter returns control to the caller with the connection intact.
+The caller can process queued events and check its deadlines. Other
+negative iteration results cause `Lost`.
+
+Errors reported by the PipeWire core, including `-EINTR`, cause `Lost`
+with one narrow exception. The backend accepts
 PipeWire 1.6.12's exact `-ENOENT` diagnostic `unknown resource <proxy> op:1`
 once if it still holds that local proxy after removal and the
 `subscribe_params` request has had no reply. [Synthetic tests](../audio-pipewire/src/tests.rs)
@@ -611,41 +617,41 @@ the result and stays open on failure so you can read the diagnostic.
 
 ### Panel data flow
 
-Each window has its own Rust process and Python frontend. The
-[launcher](../panel/src/main.rs) starts `python3 -I -B` with the absolute
-path of the frontend directory. The [installer](../install.py) enables
-the panel's `installed` feature. The executable in `bin/` locates
-`frontend/` and `po/` under the parent of `bin/` and uses
-`/usr/bin/python3` directly, including on a language
-restart. It never searches the working directory or falls back to the
-build tree. Development builds use the panel source directory. The two
-processes exchange UTF-8 JSON Lines over anonymous pipes. No shared
+Each window has two Rust processes. The [launcher](../panel/src/main.rs)
+starts `volume-scout-ui` beside its own executable, including on a
+language restart. It never looks for a UI on PATH or in the working
+directory. The [installer](../install.py) enables the backend's
+`installed` feature so it looks for `po/` under the parent of `bin/`.
+Development builds use the panel source directory for this inventory.
+The two processes exchange UTF-8 JSON Lines v1 over anonymous pipes.
+[Shared types](../panel-contract/src/lib.rs) define startup settings,
+requests, replies and views without GTK or the audio engine. No shared
 panel service or network listener is involved.
 
 The GTK application ID, Wayland app ID, X11 window class, icon name
 and [desktop entry](../README.md#add-the-desktop-launcher-optional)
 share `io.github.alacasse.VolumeScout`. The frontend keeps
 `G_APPLICATION_NON_UNIQUE` so launches and language restarts can overlap.
-GTK searches the bundled hicolor directory first. The shell needs its
-own entry and icon in the user's data directory to associate windows
-independently of Python or the working directory.
+The UI embeds the icon as a GTK resource. The shell needs its own entry
+and icon in the user's data directory to associate windows.
 
 The launcher sends both stored choices, the available languages and the
 effective language at startup. In system mode it uses GLib's language
 order, trying regional variants before their base language and falling
-back to English. Rust and Python use separate gettext catalogs for the
-same language. The frontend sets the language before initializing GTK
-and checks the language of each reply. The Journal uses field IDs and
+back to English. The [catalog compiler](../tools/compile-catalogs.py) builds
+separate UI and backend messages from the same language inventory. The
+launcher supplies the effective language before GTK starts. The UI
+checks the language of each reply. The Journal uses field IDs and
 the mute value (on, off or unknown) to interpret readings independently
 of translated labels.
 
-Before loading GTK, the [Python entry point](../panel/frontend/__main__.py)
+Before initializing GTK, the [UI](../ui/src/main.rs)
 duplicates the original stdout pipe for requests and redirects native
 stdout to stderr. This keeps library diagnostics out of the protocol.
-The [channel](../panel/frontend/protocol.py) writes to that private
+The [channel](../ui/src/session/transport.rs) writes to that private
 descriptor and reads replies on stdin, one exchange at a time off the
 GTK thread. The first poll starts observation or the demo. The
-[window](../panel/frontend/window.py) checks
+[window](../ui/src/main.rs) checks
 for updates every 40 ms when idle. A reply with a null update leaves
 the previous snapshot in place. Actions can also return a new snapshot.
 When closing during a save, the frontend waits for the result before
@@ -665,8 +671,8 @@ warning. A failed preference or concurrent favorite save leaves the
 window open without a restart prompt.
 
 Only the live window can request a restart. Its Rust launcher reloads
-preferences, verifies the intended language and starts another isolated
-Python frontend. The replacement must send its initial poll within ten
+preferences, verifies the intended language and starts another
+UI process. The replacement must send its initial poll within ten
 seconds and the launcher must start a new worker and answer the poll
 before it acknowledges shutdown to the old window. Startup failure
 leaves the previous worker and pipes available. Other instances have
@@ -722,14 +728,14 @@ The worker publishes the latest
 The [projection](../panel/src/projection.rs) gives the window stable
 application handles, readings, comparison evidence, [localized
 descriptions](../panel/src/i18n.rs) and the available actions. GTK can
-skip intermediate frames. The [frontend](../panel/frontend) keeps cards
+skip intermediate frames. The [frontend](../ui/src/main.rs) keeps cards
 by application handle and manages navigation, filters, selection, focus
 and scrolling. It builds GTK and libadwaita widgets and draws with Cairo.
-Rust has no GTK dependency.
+The backend has no GTK dependency.
 
 Each page adapts to the available space and its content. For example,
 the window measures the translated tabs to decide when to stack their
-icons above the labels. The [common helpers](../panel/frontend/common.py)
+icons above the labels. The [common helpers](../ui/src/common.rs)
 apply a light or dark palette to the root independently of high contrast.
 In high contrast, the desktop supplies the accessible colors. Changing
 appearance leaves the page widgets and their layout rules in place.

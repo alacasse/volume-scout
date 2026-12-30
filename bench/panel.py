@@ -236,6 +236,18 @@ def reject_history(rows, changes, nodes, reason):
     raise RuntimeError(f"accepted incorrect GTK history: {reason}")
 
 
+def check_round_trip(rows, changes, nodes, start):
+    # These are the newest eight changes. Identical endpoints would also
+    # result from suppressing the entire trip or replaying the earlier one.
+    require(len(changes) == start + 8 and start >= 8, "missing controlled trip")
+    check_history(rows, changes, nodes)
+    reject_history(rows[8:], changes, nodes, "coalesced round trip")
+    reject_history(rows[8:16] + rows[8:], changes, nodes, "replayed slow round trip")
+    reject_history(rows[:3] + rows[4:5] + rows[3:4] + rows[5:], changes, nodes,
+                   "reordered turnaround")
+    print("Matched all eight held changes in GTK and rejected three faulty round trips.", flush=True)
+
+
 def check_pairings():
     # The private graph uses one port per channel per destination. Exercise
     # the checker separately with two FL paths, only one of which pauses.
@@ -454,6 +466,8 @@ class Client:
                 else:
                     require(not self.frames, "GTK lost inventory")
             elif event in ("held", "released"):
+                require(self.taken is None and (event == "released") == self.held,
+                        "unexpected poll gate transition")
                 self.held = event == "held"
             elif event == "sources":
                 report, = fields
@@ -520,7 +534,7 @@ class Client:
                 require(fields == ["Positions  0", "Settings tracking  0", "Links  0"],
                         f"wrong disabled filters: {fields}")
             else:
-                require(event in ("opened", "filtered", "home", "end", "resized", "switched"),
+                require(event in ("opened", "filtered", "home", "ui-exited", "end", "resized", "switched"),
                         f"unexpected {event}")
             if condition(event):
                 return
@@ -583,7 +597,8 @@ class Client:
               f"pw-dump and GTK: {self.views}, mapped cards: {self.cards}.", flush=True)
 
     def finish(self):
-        self.command("quit", "end")
+        self.command("quit", "ui-exited")
+        self.wait(lambda e: e == "end")
         require(self.taken is None, "unapplied worker snapshot")
         self.process.stdin.close()
         require(self.process.wait(timeout=5) == 0 and self.queue.get(timeout=2) == ["eof"],
@@ -889,6 +904,10 @@ def run(stack, app, config, stop, player_a):
     print(f"Controlled round trip between GTK frames {start} and {start+1}", flush=True)
     client.cards.clear()
     client.command("cards", "cards")
+    client.command("history", "opened")
+    check_round_trip(client.history("links"), client.changes, client.nodes, before)
+    client.rows = []
+    client.command("home", "home")
     move("speakers", "headphones", True)
     graph = client.graph
     start = len(client.changes)

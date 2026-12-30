@@ -21,7 +21,9 @@ DIAGNOSE = "/volume-scout-diagnose"
 X11 = Path("/tmp/.X11-unix")
 GTK_DATA = ("/usr/share/fonts", "/usr/share/icons/Adwaita", "/usr/share/icons/hicolor",
             "/usr/share/glib-2.0/schemas")
-MSGFMT = "/usr/bin/msgfmt"
+UI = "/volume-scout-ui"
+UI_TEST = "/ui-test"
+UI_QAA = "/ui-qaa-test"
 
 
 def readonly(source, target=None):
@@ -99,16 +101,16 @@ def client_command(program, *, probe_display=False):
             "XDG_STATE_HOME": "/inputs/state",
         }.items():
             args.extend(["--setenv", name, value])
-        # The package parent is the sandbox root. Keep it read-only.
-        args.extend(readonly("/frontend"))
+        args.extend(readonly(UI_TEST))
         args.extend(readonly("/po"))
-        args.extend(readonly(MSGFMT))
         args.extend(readonly("/bench/run.py"))
         if program == PANEL:
             args.extend(readonly(PYTHON))
             args.extend(readonly("/bench/gtk.py"))
             program = PYTHON
         else:
+            args.extend(readonly(UI))
+            args.extend(readonly(UI_QAA))
             args.extend(readonly("/bench/frontend.py"))
             args.extend(readonly("/bench/preferences.py"))
         args.extend(["--remount-ro", "/"])
@@ -141,7 +143,7 @@ def start_display(stack):
     )
     display = stack.enter_context(subprocess.Popen(
         ["Xvfb", "-displayfd", "1", "-nolisten", "tcp", "-noreset",
-         "-screen", "0", "1280x900x24"], stdout=subprocess.PIPE,
+         "-screen", "0", "2160x1200x24"], stdout=subprocess.PIPE,
     ))
     stack.callback(display.terminate)
     ready, _, _ = select.select([display.stdout], [], [], 5)
@@ -195,7 +197,10 @@ def main():
     mode.add_argument("binary", type=Path, nargs="?")
     mode.add_argument("--self-test", action="store_true", help="exercise the driver alone")
     mode.add_argument("--wireplumber", action="store_true", help="check private persistence alone")
-    mode.add_argument("--panel", type=Path, help="run the GTK test executable on private Xvfb")
+    mode.add_argument("--panel", type=Path, help="backend test executable for the integrated GTK bench")
+    parser.add_argument("--ui", type=Path, help="production UI executable for --panel")
+    parser.add_argument("--ui-test", type=Path, help="UI test executable for --panel")
+    parser.add_argument("--ui-qaa-test", type=Path, help="UI test executable with the additional catalog")
     mode.add_argument("--diagnose", type=Path, help="exercise the diagnosis CLI on a private server")
     parser.add_argument("--trial", choices=("1", "2", "3"), help="interactive diagnosis trial")
     parser.add_argument("--witness", type=Path, help="new supervisor log for --trial")
@@ -203,6 +208,9 @@ def main():
     parser.add_argument("--case", choices=("C1", "B0", "R1", *LINK_CASES, "diagnosis"),
                         help="run one subscription or direct-link check")
     options = parser.parse_args()
+    panel_inputs = (options.panel, options.ui, options.ui_test, options.ui_qaa_test)
+    if any(panel_inputs) and not all(panel_inputs):
+        parser.error("--panel requires --ui, --ui-test and --ui-qaa-test together")
     if options.xvfb and not options.panel:
         parser.error("--xvfb requires --panel")
     if (options.trial or options.witness) and not (options.trial and options.witness and options.diagnose):
@@ -227,13 +235,11 @@ def main():
     if options.panel:
         for script in ("panel.py", "gtk.py", "frontend.py", "preferences.py"):
             cmd.extend(readonly(HERE / script, "/bench/" + script))
-        cmd.extend(readonly(MSGFMT))
-        # Bind only the reviewed source and test files, never caches or
-        # unrelated files under the developer's frontend directory.
-        inventory = runpy.run_path(str(HERE.parent / "tools/check"))["inventory"]
-        for name in inventory("panel", HERE.parent):
-            if name.startswith(("panel/frontend/", "panel/po/")):
-                cmd.extend(readonly(HERE.parent / name, name.removeprefix("panel")))
+        # Never bind a developer's source tree, caches or unlisted files.
+        checks = runpy.run_path(str(HERE.parent / "tools/check"))
+        for name in sorted(checks["catalogs"](HERE.parent)):
+            source = checks["regular"](HERE.parent, name)
+            cmd.extend(readonly(source, name.removeprefix("panel")))
         for path in (*GTK_DATA, "/usr/share/X11/xkb"):
             system_tree(path)
             cmd.extend(readonly(path))
@@ -242,7 +248,8 @@ def main():
         cmd.extend(readonly("/usr/bin/pw-metadata"))
         cmd.extend(readonly("/usr/bin/sh", "/bin/sh"))
         for source, target in [(options.xvfb or Path("/usr/bin/Xvfb"), "/usr/bin/Xvfb"),
-                               (options.panel, PANEL)]:
+                               (options.panel, PANEL), (options.ui, UI),
+                               (options.ui_test, UI_TEST), (options.ui_qaa_test, UI_QAA)]:
             if not source.is_file() or not os.access(source, os.X_OK):
                 parser.error(f"expected an executable file: {source}")
             cmd.extend(readonly(source.resolve(), target))

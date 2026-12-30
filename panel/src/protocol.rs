@@ -2,46 +2,15 @@
 //! pipe backpressure cannot hold its latest-frame lock or block observation.
 use crate::{
     backend::{Backend, Command, StartError, Update},
-    demo::{Action, Demo},
+    demo::Demo,
     i18n::Lang,
     preferences::Preferences,
     projection::Applications,
 };
-use serde::Deserialize;
+#[cfg(test)]
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufWriter, Read, Write};
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
-    Poll {
-        v: u8,
-    },
-    Favorite {
-        v: u8,
-        app: u64,
-        value: bool,
-    },
-    Refresh {
-        v: u8,
-    },
-    Demo {
-        v: u8,
-        action: Action,
-    },
-    Preferences {
-        v: u8,
-        appearance: String,
-        language: String,
-    },
-    Restart {
-        v: u8,
-        warned: bool,
-    },
-    Quit {
-        v: u8,
-    },
-}
+use volume_scout_panel_contract::{Reply, Request, VERSION};
 
 enum Source {
     Live(Backend),
@@ -113,14 +82,14 @@ impl Session {
         let busy = lang.tr("Saving favorites…");
         let invalid = lang.tr("Invalid panel request.");
         let accepted = match request {
-            Request::Quit { v: 1 } => {
+            Request::Quit { v: VERSION } => {
                 return if self.pending {
                     Err(busy)
                 } else {
                     Ok(Outcome::Quit)
                 };
             }
-            Request::Restart { v: 1, warned } if !self.demo => {
+            Request::Restart { v: VERSION, warned } if !self.demo => {
                 if self.pending {
                     return Err(busy);
                 }
@@ -139,7 +108,7 @@ impl Session {
                 return Ok(Outcome::Restart { next, warned });
             }
             Request::Preferences {
-                v: 1,
+                v: VERSION,
                 appearance,
                 language,
             } => {
@@ -149,7 +118,7 @@ impl Session {
                 // a favorite during the write, the next poll owns its result.
                 return Ok(Outcome::PreferencesSaved(preferences.next_lang()));
             }
-            Request::Poll { v: 1 } => {
+            Request::Poll { v: VERSION } => {
                 if self.source.is_none() {
                     self.source = Some(if self.demo {
                         Source::Demo(Box::new(Demo::new(lang)))
@@ -159,7 +128,11 @@ impl Session {
                 }
                 true
             }
-            Request::Favorite { v: 1, app, value } => {
+            Request::Favorite {
+                v: VERSION,
+                app,
+                value,
+            } => {
                 if !self.editable {
                     return Err(lang.tr("Favorites cannot be edited."));
                 }
@@ -174,10 +147,10 @@ impl Session {
                     .send(Command::Favorite(id, value));
                 self.pending
             }
-            Request::Refresh { v: 1 } => {
+            Request::Refresh { v: VERSION } => {
                 self.source.as_mut().ok_or(invalid)?.send(Command::Refresh)
             }
-            Request::Demo { v: 1, action } => {
+            Request::Demo { v: VERSION, action } => {
                 let Some(Source::Demo(demo)) = &mut self.source else {
                     return Err(invalid);
                 };
@@ -195,21 +168,27 @@ impl Session {
 
     #[cfg(test)]
     fn reply(&mut self, line: &[u8]) -> Value {
-        self.reply_with(line, |_| panic!("unexpected restart"))
+        json!(self.reply_with(line, |_| panic!("unexpected restart")))
     }
 
-    fn reply_with(&mut self, line: &[u8], restart: impl FnOnce(Lang) -> io::Result<()>) -> Value {
+    fn reply_with(&mut self, line: &[u8], restart: impl FnOnce(Lang) -> io::Result<()>) -> Reply {
         let lang = self.lang;
         let result = serde_json::from_slice(line)
             .map_err(|_| lang.tr("Invalid panel request."))
             .and_then(|request| self.apply(request));
-        let mut reply = json!({
-            "v":1, "lang":lang.id(), "demo":self.demo,
-            "ok":result.is_ok(), "error":result.err(), "quit":result == Ok(Outcome::Quit),
-            "pending":self.pending, "update":null,
-        });
+        let mut reply = Reply {
+            v: VERSION,
+            lang: lang.id().into(),
+            demo: self.demo,
+            ok: result.is_ok(),
+            error: result.err().map(str::to_owned),
+            quit: result == Ok(Outcome::Quit),
+            pending: self.pending,
+            update: None,
+            next_lang: None,
+        };
         if let Ok(Outcome::PreferencesSaved(next)) = result {
-            reply["next_lang"] = next.id().into();
+            reply.next_lang = Some(next.id().into());
         }
         // An unacknowledged first event may already be queued in the
         // worker or on the pipe when the user clicks Restart.
@@ -229,8 +208,8 @@ impl Session {
                 self.has_events = !frame.recent.is_empty();
                 self.editable = frame.editable;
                 let studio = matches!(source, Source::Demo(demo) if demo.can_add_studio());
-                reply["update"] = self.apps.update(lang, &frame, self.demo, studio);
-                reply["pending"] = self.pending.into();
+                reply.update = Some(self.apps.update(lang, &frame, self.demo, studio));
+                reply.pending = self.pending;
             }
         }
         if let Ok(Outcome::Restart { next, warned }) = result {
@@ -240,12 +219,13 @@ impl Session {
             }
             if let Err(error) = restart(next) {
                 eprintln!("Volume Scout: {error}");
-                reply["ok"] = false.into();
-                reply["error"] = lang
-                    .tr("Could not restart Volume Scout. Your current session is still open.")
-                    .into();
+                reply.ok = false;
+                reply.error = Some(
+                    lang.tr("Could not restart Volume Scout. Your current session is still open.")
+                        .into(),
+                );
             } else {
-                reply["quit"] = true.into();
+                reply.quit = true;
             }
         }
         reply
@@ -260,16 +240,17 @@ impl Session {
         };
         if !matches!(
             serde_json::from_slice(&bytes[..end]),
-            Ok(Request::Poll { v: 1 })
+            Ok(Request::Poll { v: VERSION })
         ) {
             return Err(io::Error::other("Invalid initial panel request"));
         }
         let reply = self.reply_with(&bytes[..end], |_| unreachable!());
         input.consume(end + 1);
-        if reply["ok"] != true {
+        if !reply.ok {
             return Err(io::Error::other("Cannot start panel observation"));
         }
-        writeln!(output, "{reply}")?;
+        serde_json::to_writer(&mut *output, &reply)?;
+        output.write_all(b"\n")?;
         output.flush()
     }
 }
@@ -311,7 +292,7 @@ pub(crate) fn run(
         serde_json::to_writer(&mut output, &reply)?;
         output.write_all(b"\n")?;
         output.flush()?;
-        if reply["quit"] == true {
+        if reply.quit {
             return Ok(());
         }
     }
@@ -368,6 +349,105 @@ mod tests {
         assert_eq!(replies[7]["update"]["status_text"], "Données fictives");
         assert!(replies[8]["update"].is_null());
         assert_eq!(replies[9]["quit"], true);
+    }
+
+    #[test]
+    fn studio_crosses_the_actual_line_protocol_with_partial_evidence_intact() {
+        use volume_scout_panel_contract::{Action, OpeningId};
+
+        let commands = [
+            Request::Poll { v: VERSION },
+            Request::Demo {
+                v: VERSION,
+                action: Action::Studio,
+            },
+            Request::Quit { v: VERSION },
+        ];
+        let mut input = Vec::new();
+        for request in &commands {
+            serde_json::to_writer(&mut input, request).unwrap();
+            input.push(b'\n');
+        }
+        let mut bytes = Vec::new();
+        serve(crate::i18n::EN, true, &input[..], &mut bytes).unwrap();
+        assert!(bytes.ends_with(b"\n"));
+        let mut lines = bytes[..bytes.len() - 1].split(|b| *b == b'\n');
+        let mut exchange = |request: &Request| {
+            let line = lines.next().unwrap();
+            let reply: Reply = serde_json::from_slice(line).unwrap();
+            assert!(reply.valid_for(request, "en", true) && reply.ok);
+            // No emitted field can disappear while decoding a complete frame.
+            assert_eq!(json!(reply), serde_json::from_slice::<Value>(line).unwrap());
+            reply
+        };
+        assert!(exchange(&commands[0]).update.unwrap().can_add_studio);
+        let update = exchange(&commands[1]).update.unwrap();
+        assert!(!update.can_add_studio);
+        let group = &update
+            .snapshot
+            .apps
+            .iter()
+            .find(|app| app.group.measurements.len() == 22)
+            .unwrap()
+            .group;
+        assert_eq!(group.orders.len(), 9);
+        assert!(
+            group
+                .identical
+                .contains(&(13..=18).map(OpeningId).collect())
+        );
+        let row = |id| {
+            group
+                .measurements
+                .iter()
+                .find(|r| r.id == OpeningId(id))
+                .unwrap()
+        };
+        assert!(row(25).known[0]);
+        assert!(!row(31).known[0] && !row(32).known[0]);
+        assert!(!row(33).known[7] && !row(34).known[6]);
+        assert!(exchange(&commands[2]).quit);
+        assert!(lines.next().is_none());
+    }
+
+    #[test]
+    fn replacement_requires_a_complete_initial_poll_and_replies_on_one_line() {
+        let mut session = Session::new(crate::i18n::FR, true);
+        let mut bytes = Vec::new();
+        for mut input in [
+            &b""[..],
+            POLL,
+            b"{\"op\":\"quit\",\"v\":1}\n",
+            b"{\"op\":\"poll\",\"v\":2}\n",
+        ] {
+            assert!(session.ready(&mut input, &mut bytes).is_err());
+            assert!(session.source.is_none() && bytes.is_empty());
+        }
+        let input = [POLL, b"\n", QUIT, b"\n"].concat();
+        let mut remaining = &input[..];
+        session.ready(&mut remaining, &mut bytes).unwrap();
+        assert_eq!(remaining, [QUIT, b"\n"].concat());
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        let reply: Reply = serde_json::from_slice(&bytes).unwrap();
+        assert!(reply.valid_for(&Request::Poll { v: VERSION }, "fr", true));
+        assert!(reply.ok && reply.update.is_some());
+    }
+
+    #[test]
+    fn withdrawn_application_handle_cannot_target_the_next_card() {
+        let mut session = Session::new(crate::i18n::EN, true);
+        let mut frame = Demo::new(session.lang).take().unwrap();
+        let first = session.apps.update(session.lang, &frame, true, false);
+        session.editable = true;
+        session.source = Some(Source::Demo(Box::new(Demo::new(session.lang))));
+        assert_eq!(first.snapshot.apps[0].id.0, 1);
+        frame.snapshot.apps.remove(0);
+        let updated = session.apps.update(session.lang, &frame, true, false);
+        assert_eq!(updated.snapshot.apps[0].id, first.snapshot.apps[1].id);
+        let rejected = session.reply(FAVORITE);
+        assert_eq!(rejected["ok"], false);
+        assert_eq!(rejected["pending"], false);
+        assert!(rejected["update"].is_null());
     }
 
     #[test]
@@ -532,8 +612,8 @@ mod tests {
         let in_flight = session.reply(RESTART);
         assert!(in_flight["quit"] == false && in_flight["update"].is_null());
         let failed = session.reply_with(WARNED, |_| Err(io::Error::other("startup failed")));
-        assert!(failed["quit"] == false && failed["ok"] == false);
-        assert!(failed["error"].as_str().unwrap().contains("still open"));
+        assert!(!failed.quit && !failed.ok);
+        assert!(failed.error.unwrap().contains("still open"));
         assert_eq!(session.reply(POLL)["ok"], true);
         let system = br#"{"v":1,"op":"preferences","appearance":"light","language":"system"}"#;
         assert_eq!(session.reply(system)["next_lang"], "en");
@@ -543,7 +623,7 @@ mod tests {
             assert_eq!(next, crate::i18n::FR);
             Ok(())
         });
-        assert!(success["quit"] == true && success["ok"] == true);
+        assert!(success.quit && success.ok);
     }
 
     #[test]

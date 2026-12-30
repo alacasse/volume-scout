@@ -3,8 +3,8 @@
 Run [tools/check](../tools/check) from the repository root as a regular
 user. Package checks use synthetic data and temporary files. None needs
 a display or a running audio server. The `audio-pipewire`, `native`,
-`cli` and `panel` checks need PipeWire development files. GTK is needed
-to open a window and run the graphical tests.
+`cli` and `panel` checks need PipeWire development files. The `ui` check needs GTK
+development files. Only graphical trials need a display.
 The [isolated bench](#isolated-pipewire-bench)
 is a separate, explicit step.
 
@@ -22,23 +22,28 @@ is a separate, explicit step.
   headers and link libraries for PipeWire and SPA, and libclang with its
   resource headers for bindgen. Check both modules with
   `pkg-config --modversion libpipewire-0.3 libspa-0.2`.
-- For the Rust panel backend, also provide GLib development files.
-  Check with `pkg-config --modversion glib-2.0`. The translation build
-  and tests need Python 3.11+ and GNU gettext's `msgfmt` on PATH.
-  The frontend uses `/usr/bin/msgfmt` to load translated catalogs into
-  memory without writing to the source tree.
-- For the window, provide GTK 4.10+, libadwaita 1.4+ and the corresponding
-  GObject introspection typelibs, including GdkX11 for X11 window class
-  support, and an SVG loader. The `python3` on PATH must be able to
-  load PyGObject, pycairo and the PyGObject Cairo bindings in isolated
-  mode (`-I`), without a user site directory or `PYTHONPATH`.
+- For `panel`, also provide GLib development files. Check with
+  `pkg-config --modversion glib-2.0`.
+- For `ui`, provide GTK 4.10+ and libadwaita 1.4+ development files,
+  `glib-compile-resources` and SVG support. Check with
+  `pkg-config --modversion gtk4 libadwaita-1`. The installer and checks
+  use `tools/check ui-features` to select the available dialog APIs.
+  Expect `adw-1-8` on 1.8+, `adw-1-5` on 1.5–1.7 and an empty feature
+  list on 1.4.
+- The locked GTK and GLib crates require Rust 1.92 or later. Both
+  desktop binaries compile their own translations with Python 3.11+
+  and GNU gettext's `msgfmt` on PATH. The installer and standalone
+  uninstaller use `/usr/bin/python3`. The installed UI embeds CSS, its
+  icon and translated messages, and uses the native GTK, Cairo and
+  libadwaita libraries without Python bindings.
 
 ## Installation checks
 
 Run `/usr/bin/python3 -I bench/installation.py` with Python 3.11+ on Linux.
 It uses a disposable home, synthetic Cargo outputs and a stub for the
 development prerequisites in the lifecycle tests. It checks failed and
-successful upgrades, desktop registration, ownership conflicts and removal
+successful upgrades, including a previous directory-based frontend with
+and without a launcher, desktop registration, ownership conflicts and removal
 after the sources are gone. It does not build or launch the real app.
 
 For a real [installation](../README.md#install-on-linux), use a clean
@@ -48,7 +53,10 @@ cache available for the build. Test the following in order:
 
 1. Install with `--desktop`. Make the export inaccessible. From another
    directory, start the installed demo in French. Verify the title, icon
-   and translated controls. Validate the installed entry with
+   and translated controls. Check that the actual child executable is
+   `bin/volume-scout-ui`, even with a same-named file in the working
+   directory and on PATH. Temporarily move the sibling away, confirm
+   failure without fallback, then restore it. Validate the installed entry with
    `desktop-file-validate`, then run `gtk4-launch io.github.alacasse.VolumeScout`
    and check the language restart with no desktop audio sockets exposed.
    Do not register a development build over this launcher.
@@ -56,9 +64,13 @@ cache available for the build. Test the following in order:
    permission to read a finished synthetic capture. Check the CLI path
    and report against the [command fixture](../cli/tests/command.rs).
 3. Upgrade from a second clean export. Check that the launcher remains
-   usable and preferences survive. Make the second export inaccessible
+   usable and preferences survive. Verify the UI executable and icon
+   again after restarting in a new language. Check both PO files for
+   each translation in `po/` next to `bin/`. Make the second export inaccessible
    and run the installed `uninstall` command. Check that the menu entry,
    icon and binaries are gone and that personal files are unchanged.
+   Repeat the upgrade without desktop registration in a fresh home and
+   confirm that no launcher or external icon appears.
 
 ## Package checks
 
@@ -119,16 +131,28 @@ in ordinary observations. A missing gain alone interrupts only that
 field's comparison. At the capture deadline, a late exclusion may still
 withdraw evidence, but a new reading must not extend the capture.
 
-With the panel prerequisites, run `tools/check panel`. It builds the
-backend, rejects graphics dependencies in its Cargo graph and tests the
-worker, file handling, projections, localized text, demo data and recent
-history. It checks Python syntax and runs [headless frontend tests](../bench/frontend.py)
-on synthetic frames and pipes. Only the registered graphical cases
-may be skipped. No package check initializes GTK.
+Check each desktop package separately.
+
+```sh
+tools/check panel-contract
+tools/check panel
+tools/check ui
+```
+
+`panel-contract` checks the message types without GTK or audio libraries.
+`panel` checks the worker, file handling, projections, localized text,
+demo data and recent history. Its test tree includes the icon for desktop
+registration and a test client for launcher checks, with no UI sources.
+`ui` checks the frontend's display-independent behavior without the
+backend sources or PipeWire SDK. Both builds share [catalogs](../panel/po)
+and a [compiler](../tools/compile-catalogs.py). The resolved Cargo graph
+must keep desktop dependencies out of the CLI, backend and contract,
+and domain and audio crates out of the UI and contract. The CLI must
+also stay independent of all three desktop packages.
+
 The [launcher check](../bench/preferences.py) builds a disposable copy
 with an extra language supplied entirely through the inventory and two
-catalogs. A test client replaces the frontend entry point only in that
-copy. It exchanges JSON with the real launcher from a different directory,
+catalogs. A test client stands in for the sibling UI only in that copy. It exchanges JSON with the real launcher from a different directory,
 changes both preferences, reopens the panel and checks a translated Rust
 diagnostic. It also checks a missing and restored catalog, invalid settings,
 the demo and private protocol modes, and unchanged audio files under
@@ -138,8 +162,9 @@ observation and continued polling in the original process if the new
 frontend exits before its first poll. The same check registers and removes
 the desktop files in a temporary data directory and verifies the icon
 bytes and quoted absolute path to the normal executable.
-The check lists the ignored `bench::integrated` test to verify its
-registration, then explicitly skips it. Use the [demo](#inspect-the-demo)
+The checks verify the names and ignored status of the integrated and
+[widget tests](../bench/frontend.py) before running the headless suites.
+No package check initializes GTK. Use the [demo](#inspect-the-demo)
 for a visual check and the [integrated GTK panel](#integrated-gtk-panel)
 for the path from a private PipeWire server to the widgets.
 
@@ -155,6 +180,8 @@ as errors. Run each package separately to exercise its own test suites.
 | --- | --- |
 | [audio-engine](../audio-engine/tests/engine.rs) | Ordered events, opening IDs, measurements, inventory loss and [direct links](../audio-engine/tests/graph.rs) |
 | [audio-pipewire](../audio-pipewire/src/tests.rs) | Discovery, subscriptions, [link resolution](../audio-pipewire/src/graph.rs), error classification and [synthetic SPA properties](../audio-pipewire/src/props.rs) |
+| [panel-contract](../panel-contract/src/lib.rs) | Startup, requests, typed views and replies |
+| [ui](../ui/src/main.rs) | Session and pipe handling, catalogs, navigation state and display-independent view logic |
 | [panel](../panel/src/tests.rs) | Two playbacks, removal, reconnection, filters, localized readings, profiles, favorites, [demo controls](../panel/src/demo.rs) and [recent changes](../panel/src/recent.rs) |
 | [core](../core/tests) | Recognition, [application compatibility](../core/src/compatibility/tests.rs), discovery, activity, grouping, measurements, profiles, favorites and preference validation |
 | [config](../config/tests) | TOML diagnostics, round trips, safe saves and external edits |
@@ -205,6 +232,11 @@ single registry removal. Playback closure comes first, followed by the
 node removal. Normal closure must leave link history unchanged and
 preserve any earlier interruption.
 
+The [adapter tests](../audio-pipewire/src/tests.rs) also check two
+sources of `-EINTR`. An interrupted local wait preserves the connection.
+The same code from a PipeWire core error callback must still report
+`Lost`, as must other negative loop results.
+
 These checks exercise the supplied events and files. They cannot verify
 what a running audio server emits or what a desktop session restores.
 The native tests hold a profile read open across a simulated disconnect
@@ -216,13 +248,15 @@ bench below tests an actual relay disconnect after the scans have finished.
 Use a disposable graphical session with a fresh home and runtime directory.
 Keep the desktop session bus, audio sockets and personal files outside it.
 Build the panel and pass `--demo` explicitly. Running the executable without
-arguments starts normal observation. For a development build, keep `panel/frontend` and `panel/po`
-at their absolute build-time paths. Launch from another directory to
-check that the frontend loads its own modules, CSS and translations.
+arguments starts normal observation. For development, keep `panel/po`
+at its absolute build-time path and build both binaries together. Launch
+from another directory to check the sibling UI, icon and translations.
 
 ```sh
 out=$(mktemp -d)
 cargo build --locked --manifest-path panel/Cargo.toml --target-dir "$out"
+cargo build --locked --manifest-path ui/Cargo.toml --target-dir "$out" \
+  --features "$(tools/check ui-features)"
 (cd "$out" && ./debug/volume-scout-panel --demo)
 ```
 
@@ -262,7 +296,7 @@ With a private session bus and **no desktop audio sockets**, follow the
 using a temporary absolute `XDG_DATA_HOME` and a build path containing a
 space. Include a pre-existing hicolor cache in the disposable directory.
 Check that a fresh GTK process resolves the installed SVG even without
-the frontend's extra search path. Run `desktop-file-validate` on the entry.
+the UI's embedded resources. Run `desktop-file-validate` on the entry.
 From another directory,
 use `gtk4-launch io.github.alacasse.VolumeScout` twice. Verify two live
 windows with observation unavailable. Restart one after a language
@@ -737,40 +771,55 @@ Use the [panel runtime](#prerequisites), the
 [direct link modules](#direct-playback-links), GTK with X11 support,
 `Xvfb`, `xkbcomp` and `pw-metadata`. The launcher also mounts system fonts,
 Adwaita and hicolor icons, GLib schemas and XKB data read-only.
-It mounts the listed frontend and catalog inputs read-only at `/frontend`
-and `/po` and verifies the private display. From `/tmp` it starts the real
-demo entry point with and without explicit startup settings and checks
-two polls with synthetic replies each time. In a temporary resource copy,
-it verifies a third language's selector entry, long title, plural rule
-and outgoing preference request. It runs all [Python tests](../panel/frontend/tests)
-in the nested sandbox before starting the server. No skips are allowed
-there. Stop if the display or isolation checks fail.
+It mounts the binaries and catalogs read-only and verifies the private
+display. From `/tmp` it starts the production UI in demo mode with English
+and French startup settings and checks two polls with synthetic replies
+each time. A second test build adds a third language entirely through
+resources. The probe checks the selector entry, long title, plural rule
+and outgoing preference request. The launcher runs the registered
+[GTK tests](../bench/frontend.py) in separate processes in the nested
+sandbox before starting the server. Stop on a skip or isolation failure.
 
-Build the panel **test executable** without running it. The launcher alone
-selects the ignored [integration test](../panel/src/bench.rs). Use the
-same source tree for the executable and the frontend. The Rust trace
-hooks are compiled only for tests. The [GTK driver](../bench/gtk.py)
-runs the production Python event loop with its own test instrumentation.
-It communicates with the same Rust request handler as the desktop
-launcher over private pipes. If Xvfb is outside `/usr/bin`, pass
-`--xvfb /absolute/path/to/Xvfb` alongside `--panel`.
+Build the test executables without running them. Use one checkout for
+the [backend](../panel/src/bench.rs) and [UI](../ui/src/bench/mod.rs).
+The [driver](../bench/gtk.py) connects their test-only instrumentation
+over private pipes. The UI runs its production event loop. Only the
+launcher selects the ignored integrated tests. If Xvfb is outside
+`/usr/bin`, add `--xvfb /absolute/path/to/Xvfb` alongside `--panel`.
+
+Give the extra-language build its own Cargo target and build directories.
+Sharing cached build-script output with the normal UI can leave the
+`qaa` catalog out of the selector test even after copying the executable.
 
 ```bash
 (
-  set -eu
+  set -euo pipefail
   out=$(mktemp -d)
   trap 'rm -rf -- "$out"' EXIT
-  cargo test --locked --manifest-path panel/Cargo.toml --bin volume-scout-panel \
-    --no-run --target-dir "$out" --message-format=json > "$out/artifacts"
-  panel_test=$(python3 -I -c '
-import json, sys
+  features=$(tools/check ui-features)
+  cargo build --locked --manifest-path ui/Cargo.toml --features "$features" \
+    --target-dir "$out"
+  build_test() {
+    local package=$1 name=$2 destination=$3 target=$4
+    shift 4
+    cargo test --locked --manifest-path "$package/Cargo.toml" --bin "$name" \
+      --no-run --target-dir "$target" --message-format=json "$@" > "$out/artifacts"
+    python3 -I -c '
+import json, shutil, sys
 binary, = (m["executable"] for m in map(json.loads, sys.stdin)
            if m["reason"] == "compiler-artifact" and m["profile"]["test"]
-           and m["target"]["name"] == "volume-scout-panel" and m["executable"])
-print(binary)
-' < "$out/artifacts")
+           and m["target"]["name"] == sys.argv[1] and m["executable"])
+shutil.copy(binary, sys.argv[2])
+' "$name" "$destination" < "$out/artifacts"
+  }
+  build_test panel volume-scout-panel "$out/panel-test" "$out"
+  build_test ui volume-scout-ui "$out/ui-test" "$out" --features "$features"
+  python3 -I -B bench/preferences.py --prepare-ui "$out/qaa"
+  CARGO_BUILD_BUILD_DIR="$out/qaa-build" build_test "$out/qaa/ui" \
+    volume-scout-ui "$out/ui-qaa-test" "$out/qaa-target" --features "$features"
   python3 -I bench/run.py --self-test
-  python3 -I bench/run.py --panel "$panel_test"
+  python3 -I bench/run.py --panel "$out/panel-test" --ui "$out/debug/volume-scout-ui" \
+    --ui-test "$out/ui-test" --ui-qaa-test "$out/ui-qaa-test"
 )
 ```
 
@@ -866,8 +915,9 @@ tools/check all
 
 For backend changes, also run `tools/check audio-pipewire`,
 `tools/check native` and `tools/check cli` inside that export.
-For desktop changes, run `tools/check panel` there as well. The export
-must include `panel/desktop.py` and the SVG under `panel/frontend/icons`.
+For desktop changes, also run `tools/check panel-contract`, `tools/check panel`,
+`tools/check ui` and the [installation checks](#installation-checks).
+The export must include `panel/desktop.py` and the SVG under `ui/icons`.
 Report the isolated bench separately from package checks.
 
 Report failures and missing prerequisites separately from passing checks.

@@ -1,5 +1,5 @@
 //! Serialize file and playback changes on one thread. The frontend can skip
-//! frames, never input events. The lock only protects the latest complete frame.
+//! frames, never input events. The latest frame and queued refresh share one lock.
 use crate::{
     favorites::{self, SaveError},
     model::Snapshot,
@@ -51,7 +51,13 @@ pub struct Update {
     pub scanning: bool,
 }
 
-type Latest = Arc<Mutex<Option<Update>>>;
+#[derive(Default)]
+struct Slot {
+    frame: Option<Update>,
+    refresh_queued: bool,
+}
+
+type Latest = Arc<Mutex<Slot>>;
 
 enum Work {
     Command(Command),
@@ -86,9 +92,19 @@ impl Backend {
     }
 
     pub fn send(&self, command: Command) -> bool {
-        self.sender
-            .as_ref()
-            .is_some_and(|sender| sender.send(Work::Command(command)).is_ok())
+        let Some(sender) = &self.sender else {
+            return false;
+        };
+        if matches!(command, Command::Refresh) {
+            // The unbounded send and its marker must precede publication of
+            // the worker's reply, even if the worker runs immediately.
+            let mut slot = self.latest.lock().unwrap();
+            if !slot.refresh_queued {
+                slot.refresh_queued = sender.send(Work::Command(command)).is_ok();
+            }
+            return slot.refresh_queued;
+        }
+        sender.send(Work::Command(command)).is_ok()
     }
 
     // Before accepting an unwarned restart, include events already processed
@@ -108,7 +124,12 @@ impl Backend {
     }
 
     pub fn take(&self) -> Option<Update> {
-        self.latest.lock().unwrap().take()
+        let mut slot = self.latest.lock().unwrap();
+        let mut frame = slot.frame.take()?;
+        // Keep all observations and save results from an earlier publication,
+        // but never report an idle scanner while a refresh is in the queue.
+        frame.scanning |= slot.refresh_queued;
+        Some(frame)
     }
 }
 
@@ -351,6 +372,33 @@ impl Worker {
         true
     }
 
+    fn publish(&mut self, output: &Latest, work: Option<Work>) {
+        let mut handled_refresh = false;
+        let mut ready = None;
+        match work {
+            Some(Work::Command(command)) => {
+                handled_refresh = matches!(command, Command::Refresh);
+                self.command(command);
+            }
+            Some(Work::Publish(sender)) => ready = Some(sender),
+            None => {}
+        }
+        let frame = self.update();
+        let previous = {
+            let mut slot = output.lock().unwrap();
+            if handled_refresh {
+                slot.refresh_queued = false;
+            }
+            slot.frame.replace(frame)
+        };
+        drop(previous);
+        if let Some(sender) = ready {
+            let _ = sender.send(());
+        }
+        #[cfg(test)]
+        crate::bench::published(self.session.engine().received());
+    }
+
     fn run(mut self, commands: mpsc::Receiver<Work>, output: Latest) {
         // Report an unavailable socket only after actually trying to connect.
         self.refresh();
@@ -358,27 +406,13 @@ impl Worker {
         let mut dirty = true;
         let mut publish_at = Instant::now();
         loop {
-            let mut ready = None;
-            match commands.try_recv() {
-                Ok(work) => {
-                    match work {
-                        Work::Command(command) => self.command(command),
-                        Work::Publish(sender) => ready = Some(sender),
-                    }
-                    dirty = true;
-                    publish_at = Instant::now();
-                }
+            let work = match commands.try_recv() {
+                Ok(work) => Some(work),
                 Err(mpsc::TryRecvError::Disconnected) => break,
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-            if dirty && Instant::now() >= publish_at {
-                let frame = self.update();
-                output.lock().unwrap().replace(frame);
-                if let Some(sender) = ready {
-                    let _ = sender.send(());
-                }
-                #[cfg(test)]
-                crate::bench::published(self.session.engine().received());
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if work.is_some() || (dirty && Instant::now() >= publish_at) {
+                self.publish(&output, work);
                 publish_at = Instant::now() + Duration::from_millis(33);
                 dirty = false;
             }
@@ -557,6 +591,74 @@ identities = [{ label = "Station", name = "Radio" }]
     fn write(path: &Path, contents: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn queued_refresh_keeps_older_frames_busy_until_worker_publication() {
+        // Drive the production queue and publication steps separately to keep
+        // the pre-click frame and the intervening favorite deterministic.
+        let dir = tempfile::tempdir().unwrap();
+        let files = paths(dir.path());
+        write(
+            &files.config,
+            "version = 1\n[applications.radio]\nname = 'Radio'\nfavorite = true\n[[applications.radio.identities]]\nbinary = 'radio'\n",
+        );
+        write(
+            &files.profiles,
+            r#"Output/Audio:application.id:radio={"volume":0}"#,
+        );
+        let mut worker = Worker::load(files);
+        worker.refresh();
+        let initial = worker.update();
+        assert!(!initial.scanning);
+        let app = initial.snapshot.apps[0].id;
+        let (sender, queue) = mpsc::channel();
+        let backend = Backend {
+            sender: Some(sender),
+            latest: Latest::default(),
+            thread: None,
+        };
+        worker.publish(&backend.latest, None);
+        assert!(backend.send(Command::Favorite(app, false)));
+        assert!(backend.send(Command::Refresh));
+        assert!(backend.send(Command::Refresh));
+        let old = backend.take().unwrap();
+        assert!(old.scanning && old.snapshot.apps[0].favorite);
+        assert_eq!(old.snapshot.profiles[0].0.gain, Some(0.0));
+        assert!(backend.take().is_none());
+
+        worker.publish(&backend.latest, Some(queue.try_recv().unwrap()));
+        let saved = backend.take().unwrap();
+        assert!(saved.scanning && !saved.snapshot.apps[0].favorite);
+        assert_eq!(saved.saves, 1);
+        assert!(saved.save_error.is_none());
+
+        worker.publish(&backend.latest, Some(queue.try_recv().unwrap()));
+        assert!(matches!(queue.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(backend.take().unwrap().scanning);
+        worker.refresh();
+        worker.publish(&backend.latest, None);
+        assert!(!backend.take().unwrap().scanning);
+
+        // A rapid scan may replace the busy publication before the next poll.
+        write(
+            &worker.paths.profiles,
+            r#"Output/Audio:application.id:radio={"volume":0.5}"#,
+        );
+        assert!(backend.send(Command::Refresh));
+        worker.publish(&backend.latest, Some(queue.try_recv().unwrap()));
+        worker.refresh();
+        worker.publish(&backend.latest, None);
+        let done = backend.take().unwrap();
+        assert!(!done.scanning);
+        assert_eq!(done.snapshot.profiles[0].0.gain, Some(0.5));
+        assert_eq!(done.saves, 1);
+
+        // A failed send cannot mark a valid idle frame busy.
+        worker.publish(&backend.latest, None);
+        drop(queue);
+        assert!(!backend.send(Command::Refresh));
+        assert!(!backend.take().unwrap().scanning);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Read once per window. A successful language write affects the next launch.
 use crate::i18n::{Lang, Language, inventory};
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use volume_scout_config::{PanelConfig, PanelError, panel_path};
+use volume_scout_panel_contract::{Language as StartupLanguage, Startup};
 
 pub(crate) struct Preferences {
     pub lang: Lang,
@@ -79,7 +79,7 @@ impl Preferences {
             && (file.language() == "system" || file.language() == expected.id()))
     }
 
-    pub fn startup(&self) -> Value {
+    pub fn startup(&self) -> Startup {
         let (appearance, language, error, editable) = match &self.config {
             None => ("system", "system", None, true),
             Some(Err(error)) => ("system", "system", Some(message(self.lang, *error)), false),
@@ -99,11 +99,23 @@ impl Preferences {
                 )
             }
         };
-        json!({
-            "appearance":appearance, "language":language, "lang":self.lang.id(),
-            "languages":self.languages, "error":error, "editable":editable,
-            "version":env!("CARGO_PKG_VERSION"), "license":env!("CARGO_PKG_LICENSE"),
-        })
+        Startup {
+            appearance: appearance.into(),
+            language: language.into(),
+            lang: self.lang.id().into(),
+            languages: self
+                .languages
+                .iter()
+                .map(|item| StartupLanguage {
+                    id: item.id.into(),
+                    name: item.name.into(),
+                })
+                .collect(),
+            error: error.map(str::to_owned),
+            editable,
+            version: env!("CARGO_PKG_VERSION").into(),
+            license: env!("CARGO_PKG_LICENSE").into(),
+        }
     }
 
     pub fn save(&mut self, appearance: &str, language: &str) -> Result<(), &'static str> {
@@ -149,17 +161,17 @@ mod tests {
         };
         let mut prefs = load();
         let startup = prefs.startup();
-        assert_eq!(startup["lang"], "en");
-        assert_eq!(startup["language"], "fr");
-        assert!(startup["editable"] == true && startup["error"].is_string());
+        assert_eq!(startup.lang, "en");
+        assert_eq!(startup.language, "fr");
+        assert!(startup.editable && startup.error.is_some());
         assert!(prefs.save("light", "zz").is_err());
         assert_eq!(prefs.save("sepia", "fr"), Err("Invalid panel request."));
         prefs.save("dark", "fr").unwrap();
         fs::write(fr.join("panel-ui.po"), "").unwrap();
         let mut prefs = load();
-        assert_eq!(prefs.startup()["lang"], "fr");
-        assert_eq!(prefs.startup()["appearance"], "dark");
-        assert!(prefs.startup()["error"].is_null());
+        assert_eq!(prefs.startup().lang, "fr");
+        assert_eq!(prefs.startup().appearance, "dark");
+        assert!(prefs.startup().error.is_none());
         prefs.save("dark", "en").unwrap();
         assert_eq!(prefs.lang.id(), "fr");
         assert_eq!(load().lang.id(), "en");
@@ -175,17 +187,12 @@ mod tests {
             inventory().collect(),
             ["fr"],
         );
-        assert_eq!(prefs.startup()["editable"], false);
-        assert!(
-            prefs.startup()["error"]
-                .as_str()
-                .unwrap()
-                .contains("invalide")
-        );
+        assert!(!prefs.startup().editable);
+        assert!(prefs.startup().error.unwrap().contains("invalide"));
         assert!(prefs.save("dark", "fr").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "version = 2");
         let mut demo = Preferences::open(dir.path(), true);
-        assert_eq!(demo.startup()["editable"], true);
+        assert!(demo.startup().editable);
         assert!(demo.save("dark", "fr").is_err());
     }
 }

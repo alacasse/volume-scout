@@ -8,31 +8,33 @@ use crate::{
     profiles,
     recent::{Entry, Marker},
 };
-use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::UNIX_EPOCH};
 use volume_scout_core::{ApplicationId, HistoryKey, Playback, ProfileStatus};
 use volume_scout_native::ProfileDiagnostic;
 use volume_scout_observer::{
     Comparison, Connections, Coverage, FieldChange, GraphId, LinkState, NodeKind, Port, Reading,
 };
+use volume_scout_panel_contract::{
+    self as wire, AppId, Freshness, IdentityId, OpeningId, ReceptionId, Status,
+};
 
 #[derive(Default)]
 pub(crate) struct Applications {
-    ids: BTreeMap<ApplicationId, u64>,
-    current: BTreeMap<u64, ApplicationId>,
+    ids: BTreeMap<ApplicationId, AppId>,
+    current: BTreeMap<AppId, ApplicationId>,
 }
 
 impl Applications {
-    pub fn resolve(&self, id: u64) -> Option<ApplicationId> {
+    pub fn resolve(&self, id: AppId) -> Option<ApplicationId> {
         self.current.get(&id).copied()
     }
 
-    fn handle(&mut self, id: ApplicationId) -> u64 {
+    fn handle(&mut self, id: ApplicationId) -> AppId {
         let next = self.ids.len() as u64 + 1;
-        *self.ids.entry(id).or_insert(next)
+        *self.ids.entry(id).or_insert(AppId(next))
     }
 
-    pub fn update(&mut self, lang: Lang, frame: &Update, demo: bool, studio: bool) -> Value {
+    pub fn update(&mut self, lang: Lang, frame: &Update, demo: bool, studio: bool) -> wire::Update {
         let data = &frame.snapshot;
         self.current.clear();
         let apps = data
@@ -58,89 +60,125 @@ impl Applications {
                     HistoryKey::AppId(id, _) => format!("application.id:{id}"),
                     HistoryKey::AppName(name) => format!("application.name:{name}"),
                 };
-                json!({"index":index, "title":e.title, "key":key, "gain":e.gain, "mute":e.mute,
-                "record":history::imported(lang, index, e)})
+                wire::HistoryEntry {
+                    index,
+                    title: e.title.clone(),
+                    key,
+                    gain: e.gain,
+                    mute: e.mute,
+                    record: history::imported(lang, index, e),
+                }
             })
             .collect();
-        let mut snapshot = json!({
-            "freshness":match data.freshness {
-                ProfileStatus::Unknown => "unknown",
-                ProfileStatus::Current => "current",
-                ProfileStatus::Stale => "stale",
+        let snapshot = wire::Snapshot {
+            freshness: match data.freshness {
+                ProfileStatus::Unknown => Freshness::Unknown,
+                ProfileStatus::Current => Freshness::Current,
+                ProfileStatus::Stale => Freshness::Stale,
             },
-        });
-        snapshot["apps"] = Value::Array(apps);
-        snapshot["history"] = Value::Array(history);
-        snapshot["profiles"] = profiles::profiles(lang, data, frame.history_failed);
-        snapshot["unattributed"] = openings(lang, frame, None, data.unattributed.as_deref());
-        snapshot["unattributed_group"] = cards::group(
-            lang,
-            None,
-            data.unattributed.as_deref().unwrap_or_default(),
-            data,
-        );
+            apps,
+            history,
+            profiles: profiles::profile_rows(lang, data, frame.history_failed),
+            unattributed: openings(lang, frame, None, data.unattributed.as_deref()),
+            unattributed_group: cards::group(
+                lang,
+                None,
+                data.unattributed.as_deref().unwrap_or_default(),
+                data,
+            ),
+        };
 
         let (status, text) = match frame.status {
             ConnectionStatus::MissingSocket => {
-                ("missing_socket", lang.tr("Offline · Activity unknown"))
+                (Status::MissingSocket, lang.tr("Offline · Activity unknown"))
             }
-            ConnectionStatus::Offline => ("offline", lang.tr("Offline · Activity unknown")),
-            ConnectionStatus::Discovering => ("discovering", lang.tr("Finding playbacks…")),
-            ConnectionStatus::Ready => ("ready", lang.status(frame.status)),
+            ConnectionStatus::Offline => (Status::Offline, lang.tr("Offline · Activity unknown")),
+            ConnectionStatus::Discovering => (Status::Discovering, lang.tr("Finding playbacks…")),
+            ConnectionStatus::Ready => (Status::Ready, lang.status(frame.status)),
         };
         let text = match (demo, frame.status) {
             (true, ConnectionStatus::Ready) => lang.tr("Fictional data"),
             (true, _) => lang.tr("Demo offline"),
             _ => text,
         };
-        let mut result = json!({
-            "status":status, "status_text":text,
-            "status_detail":if demo { text } else { lang.status(frame.status) },
-            "warnings":lang.warnings(frame), "startup_errors":diagnostics::describe(lang,&frame.startup_errors),
-            "history_failed":frame.history_failed,
-            "save_error":frame.save_error.as_ref().map(|e| e.describe(lang)),
-            "profile_diagnostic":frame.profile_diagnostic.map(|d| lang.profile_message(d)),
-            "profile_warning":matches!(frame.profile_diagnostic,Some(ProfileDiagnostic::Line(_, p)) if p.is_warning()),
-            "editable":frame.editable, "saves":frame.saves, "scanning":frame.scanning,
-            "can_add_studio":studio, "scan_status":profiles::scan_status(lang,data,frame.history_failed,frame.scanning),
-        });
-        result["snapshot"] = snapshot;
-        result["recent"] = Value::Array(recent);
-        result
+        wire::Update {
+            status,
+            status_text: text.into(),
+            status_detail: if demo {
+                text
+            } else {
+                lang.status(frame.status)
+            }
+            .into(),
+            warnings: lang.warnings(frame),
+            startup_errors: diagnostics::describe(lang, &frame.startup_errors),
+            history_failed: frame.history_failed,
+            save_error: frame.save_error.as_ref().map(|e| e.describe(lang)),
+            profile_diagnostic: frame.profile_diagnostic.map(|d| lang.profile_message(d)),
+            profile_warning: matches!(frame.profile_diagnostic,Some(ProfileDiagnostic::Line(_, p)) if p.is_warning()),
+            editable: frame.editable,
+            saves: frame.saves,
+            scanning: frame.scanning,
+            can_add_studio: studio,
+            scan_status: profiles::scan_status(lang, data, frame.history_failed, frame.scanning),
+            snapshot,
+            recent,
+        }
     }
 }
 
-fn application(lang: Lang, frame: &Update, app: &App, id: u64) -> Value {
+fn application(lang: Lang, frame: &Update, app: &App, id: AppId) -> wire::Application {
     let data = &frame.snapshot;
     let open = app.open.as_deref();
-    let mut row = json!({
-        "id":id, "label":app.label, "favorite":app.favorite, "main":Filter::Main.includes(app),
-        "app_summary":lang.app_summary(app,data), "details":lang.details(app,data),
-        "origin":profiles::origin(lang,data,frame.history_failed,Some(app.id),None),
-    });
-    row["members"] = app.members.iter().map(|m| member(lang, m, data)).collect();
-    row["open"] = openings(lang, frame, Some(app.id), open);
-    row["group"] = cards::group(lang, Some(app), open.unwrap_or_default(), data);
-    row
+    wire::Application {
+        id,
+        label: app.label.clone(),
+        favorite: app.favorite,
+        main: Filter::Main.includes(app),
+        app_summary: lang.app_summary(app, data),
+        details: lang.details(app, data),
+        origin: profiles::lookup_origin(lang, data, frame.history_failed, Some(app.id), None),
+        members: app.members.iter().map(|m| member(lang, m, data)).collect(),
+        open: openings(lang, frame, Some(app.id), open),
+        group: cards::group(lang, Some(app), open.unwrap_or_default(), data),
+    }
 }
 
-fn member(lang: Lang, member: &Member, data: &Snapshot) -> Value {
-    let mut row = cards::source(lang, member, data);
-    row["id"] = member.identity.id.0.into();
-    row["label"] = json!(member.identity.label);
-    row["criteria"] = json!(member.criteria.as_ref().map(|c| {
-        let p = c.properties();
-        json!({"app_id":p.app_id, "name":p.name, "binary":p.binary})
-    }));
-    row["last"] = json!(member.last.as_ref().map(playback));
-    row["last_ceiling"] = json!(member.last_ceiling.map(|(id, level)| (id.0, level)));
-    row
+fn member(lang: Lang, member: &Member, data: &Snapshot) -> wire::Member {
+    let (criteria_text, last_readings, saved_text) = cards::source(lang, member, data);
+    wire::Member {
+        id: IdentityId(member.identity.id.0),
+        label: member.identity.label.clone(),
+        criteria: member.criteria.as_ref().map(|c| {
+            let p = c.properties();
+            wire::Criteria {
+                app_id: p.app_id.map(str::to_owned),
+                name: p.name.map(str::to_owned),
+                binary: p.binary.map(str::to_owned),
+            }
+        }),
+        last: member.last.as_ref().map(playback),
+        last_ceiling: member
+            .last_ceiling
+            .map(|(id, level)| (OpeningId(id.0), level)),
+        criteria_text,
+        last_readings,
+        saved_text,
+    }
 }
 
-fn playback(p: &Playback) -> Value {
-    json!({"id":p.id.0,"identity":p.identity.map(|id|id.0),
-        "gain":p.gain,"ceiling":p.ceiling,"mute":p.mute,"channels":p.channels,
-        "positions":null,"connections":null,"origin":null})
+fn playback(p: &Playback) -> wire::Playback {
+    wire::Playback {
+        id: OpeningId(p.id.0),
+        identity: p.identity.map(|id| IdentityId(id.0)),
+        gain: p.gain,
+        ceiling: p.ceiling,
+        mute: p.mute,
+        channels: p.channels.clone(),
+        positions: None,
+        connections: None,
+        origin: None,
+    }
 }
 
 fn openings(
@@ -148,118 +186,172 @@ fn openings(
     frame: &Update,
     app: Option<ApplicationId>,
     open: Option<&[Playback]>,
-) -> Value {
-    let Some(open) = open else {
-        return Value::Null;
-    };
+) -> Option<Vec<wire::Playback>> {
     let data = &frame.snapshot;
-    open.iter()
-        .map(|p| {
-            let mut row = playback(p);
-            row["origin"] = profiles::origin(lang, data, frame.history_failed, app, Some(p.id));
-            row["positions"] = json!(data.positions.get(&p.id));
-            if let Some(view) = data.connections.get(&p.id) {
-                row["connections"] = connections(lang, view);
-            }
-            row
-        })
-        .collect()
+    Some(
+        open?
+            .iter()
+            .map(|p| wire::Playback {
+                origin: Some(profiles::lookup_origin(
+                    lang,
+                    data,
+                    frame.history_failed,
+                    app,
+                    Some(p.id),
+                )),
+                positions: data.positions.get(&p.id).cloned(),
+                connections: data
+                    .connections
+                    .get(&p.id)
+                    .map(|view| connections(lang, view)),
+                ..playback(p)
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn graph_id(id: GraphId) -> [u64; 3] {
     [id.epoch.0, id.serial.0, id.generation]
 }
 
-pub(crate) fn state_id(state: LinkState) -> &'static str {
+pub(crate) fn state_id(state: LinkState) -> wire::LinkState {
     match state {
-        LinkState::Unknown => "unknown",
-        LinkState::Error => "error",
-        LinkState::Unlinked => "unlinked",
-        LinkState::Init => "init",
-        LinkState::Negotiating => "negotiating",
-        LinkState::Allocating => "allocating",
-        LinkState::Paused => "paused",
-        LinkState::Active => "active",
+        LinkState::Unknown => wire::LinkState::Unknown,
+        LinkState::Error => wire::LinkState::Error,
+        LinkState::Unlinked => wire::LinkState::Unlinked,
+        LinkState::Init => wire::LinkState::Init,
+        LinkState::Negotiating => wire::LinkState::Negotiating,
+        LinkState::Allocating => wire::LinkState::Allocating,
+        LinkState::Paused => wire::LinkState::Paused,
+        LinkState::Active => wire::LinkState::Active,
     }
 }
 
-fn port(p: &Port) -> Value {
-    json!({"id":graph_id(p.id), "node":graph_id(p.node), "channel":p.channel})
+fn port(p: &Port) -> wire::Port {
+    wire::Port {
+        id: graph_id(p.id),
+        node: graph_id(p.node),
+        channel: p.channel.clone(),
+    }
 }
 
-fn connections(lang: Lang, view: &Connections) -> Value {
+fn connections(lang: Lang, view: &Connections) -> wire::Connections {
     let coverage = match view.coverage {
-        Coverage::Discovering => "discovering",
-        Coverage::Ready => "ready",
-        Coverage::Partial => "partial",
-        Coverage::Lost => "lost",
+        Coverage::Discovering => wire::Coverage::Discovering,
+        Coverage::Ready => wire::Coverage::Ready,
+        Coverage::Partial => wire::Coverage::Partial,
+        Coverage::Lost => wire::Coverage::Lost,
     };
-    let mut result = json!({"coverage":coverage});
-    result["destinations"] = view.destinations.iter().map(|d| {
-        let kind = match d.node.kind {
-            NodeKind::Playback => "playback", NodeKind::Sink => "sink",
-            NodeKind::Intermediate => "intermediate", NodeKind::Unknown => "unknown",
-        };
-        let mut dest = json!({"node":{"id":graph_id(d.node.id), "kind":kind, "name":d.node.name, "label":lang.destination(d)}});
-        dest["links"] = d.links.iter().map(|link| {
-            json!({"id":graph_id(link.link.id), "output":port(&link.output), "input":port(&link.input),
-                "state":state_id(link.state),"state_text":lang.link_state(link.state)})
-        }).collect();
-        dest
-    }).collect();
-    result
+    let destinations = view
+        .destinations
+        .iter()
+        .map(|d| {
+            let kind = match d.node.kind {
+                NodeKind::Playback => wire::NodeKind::Playback,
+                NodeKind::Sink => wire::NodeKind::Sink,
+                NodeKind::Intermediate => wire::NodeKind::Intermediate,
+                NodeKind::Unknown => wire::NodeKind::Unknown,
+            };
+            wire::Destination {
+                node: wire::Node {
+                    id: graph_id(d.node.id),
+                    kind,
+                    name: d.node.name.clone(),
+                    label: lang.destination(d),
+                },
+                links: d
+                    .links
+                    .iter()
+                    .map(|link| wire::Link {
+                        id: graph_id(link.link.id),
+                        output: port(&link.output),
+                        input: port(&link.input),
+                        state: state_id(link.state),
+                        state_text: lang.link_state(link.state).into(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    wire::Connections {
+        coverage,
+        destinations,
+    }
 }
 
-fn event(lang: Lang, e: &Entry, app: Option<u64>) -> Value {
-    let mut row = json!({
-        "received":e.received,"opening":e.opening.0,"app":app,"label":&*e.label,
-        "at":e.at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()),
-        "gain":e.gain,"ceiling":e.ceiling,
-        "settings":{"mute":e.settings.mute, "channels":e.settings.channels,
-            "map":e.settings.map,"tracking":e.settings.tracking},
-        "path":null,"marker":null,"resumed":null,
-        "interrupted_at":e.interrupted_at,"resumed_at":e.resumed_at,
-        "comparison":null,
-    });
-    if let Some((before, after)) = &e.path {
-        row["path"] = Value::Array(vec![connections(lang, before), connections(lang, after)]);
+fn event(lang: Lang, e: &Entry, app: Option<AppId>) -> wire::Event {
+    let (marker, resumed) = match &e.marker {
+        None => (None, None),
+        Some(Marker::Interrupted) => (Some(wire::Marker::Interrupted), None),
+        Some(Marker::Resumed(view)) => (Some(wire::Marker::Resumed), Some(connections(lang, view))),
+    };
+    wire::Event {
+        received: ReceptionId(e.received),
+        opening: OpeningId(e.opening.0),
+        app,
+        label: e.label.to_string(),
+        at: e.at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()),
+        gain: e.gain,
+        ceiling: e.ceiling,
+        settings: wire::Settings {
+            mute: e.settings.mute,
+            channels: e.settings.channels,
+            map: e.settings.map,
+            tracking: e.settings.tracking,
+        },
+        path: e
+            .path
+            .as_ref()
+            .map(|(before, after)| [connections(lang, before), connections(lang, after)]),
+        marker,
+        resumed,
+        interrupted_at: e.interrupted_at.map(ReceptionId),
+        resumed_at: e.resumed_at.map(ReceptionId),
+        comparison: e.comparison.as_deref().map(comparison),
+        record: history::live(lang, e),
     }
-    match &e.marker {
-        None => (),
-        Some(Marker::Interrupted) => row["marker"] = "interrupted".into(),
-        Some(Marker::Resumed(view)) => {
-            row["marker"] = "resumed".into();
-            row["resumed"] = connections(lang, view);
-        }
-    }
-    if let Some(c) = &e.comparison {
-        row["comparison"] = comparison(c);
-    }
-    row["record"] = history::live(lang, e);
-    row
 }
 
-fn change(value: FieldChange) -> &'static str {
+fn change(value: FieldChange) -> wire::FieldChange {
     match value {
-        FieldChange::Unknown => "unknown",
-        FieldChange::Baseline => "baseline",
-        FieldChange::Unchanged => "unchanged",
-        FieldChange::Changed => "changed",
-        FieldChange::Interrupted => "interrupted",
-        FieldChange::Resumed => "resumed",
+        FieldChange::Unknown => wire::FieldChange::Unknown,
+        FieldChange::Baseline => wire::FieldChange::Baseline,
+        FieldChange::Unchanged => wire::FieldChange::Unchanged,
+        FieldChange::Changed => wire::FieldChange::Changed,
+        FieldChange::Interrupted => wire::FieldChange::Interrupted,
+        FieldChange::Resumed => wire::FieldChange::Resumed,
     }
 }
 
-fn comparison(c: &Comparison) -> Value {
-    json!({"before":c.before.as_deref().map(reading),"after":reading(&c.after),
-        "gain":change(c.gain),"ceiling":change(c.ceiling),"mute":change(c.mute),
-        "channels":change(c.channels),"map":change(c.map)})
+fn comparison(c: &Comparison) -> wire::Comparison {
+    wire::Comparison {
+        before: c.before.as_deref().map(reading),
+        after: reading(&c.after),
+        gain: change(c.gain),
+        ceiling: change(c.ceiling),
+        mute: change(c.mute),
+        channels: change(c.channels),
+        map: change(c.map),
+    }
 }
 
-fn reading(r: &Reading) -> Value {
+fn reading(r: &Reading) -> wire::Reading {
     let l = &r.levels;
-    json!({"epoch":r.epoch.0,"received":r.received,"opening":r.opening.0,
-        "levels":{"gain":l.gain,"ceiling":l.ceiling,"mute":l.mute,
-            "channels":l.channels,"map":l.map,"floor":l.floor,"locked":l.locked,
-            "soft_mute":l.soft_mute,"soft_channels":l.soft_channels,"invalid":l.invalid}})
+    wire::Reading {
+        epoch: r.epoch.0,
+        received: ReceptionId(r.received),
+        opening: OpeningId(r.opening.0),
+        levels: wire::Levels {
+            gain: l.gain,
+            ceiling: l.ceiling,
+            mute: l.mute,
+            channels: l.channels.clone(),
+            map: l.map.clone(),
+            floor: l.floor,
+            locked: l.locked,
+            soft_mute: l.soft_mute,
+            soft_channels: l.soft_channels.clone(),
+            invalid: l.invalid,
+        },
+    }
 }

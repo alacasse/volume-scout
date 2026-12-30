@@ -5,12 +5,19 @@ use crate::{
     i18n::Lang,
     model::{App, Filter, Member, Snapshot},
 };
-use measurements::{FIELDS, Options, layout};
-use serde_json::{Value, json};
+use measurements::{Options, layout};
+#[cfg(test)]
+use serde_json::json;
 use volume_scout_core::{Playback, PlaybackId};
 use volume_scout_observer::{Connections, Coverage, LinkState};
+use volume_scout_panel_contract::{self as wire, FIELDS, OpeningId};
 
-pub(crate) fn group(lang: Lang, app: Option<&App>, open: &[Playback], data: &Snapshot) -> Value {
+pub(crate) fn group(
+    lang: Lang,
+    app: Option<&App>,
+    open: &[Playback],
+    data: &Snapshot,
+) -> wire::Group {
     let rows = measurements::readings(lang, open, data);
     let readings: Vec<_> = rows
         .iter()
@@ -20,18 +27,22 @@ pub(crate) fn group(lang: Lang, app: Option<&App>, open: &[Playback], data: &Sna
             let (coverage, destinations) = link_descriptions(lang, p.id.0, view);
             let known: [bool; FIELDS] = std::array::from_fn(|i| row.known(i));
             let map = data.positions.get(&p.id).map(Vec::as_slice);
-            json!({
-                "id": p.id.0, "cells": row.cells, "known": known,
-                "complete": row.complete(), "facts": row.facts(),
-                "gain_text": factor_text(lang, p.gain),
-                "ceiling_text": factor_text(lang, p.ceiling),
-                "mute_text": mute_state(lang, p.mute),
-                "channel_detail": measurements::channel_detail(lang, p, map),
-                "link_count": row.link_count,
-                "connection_summary": connection_summary(lang, view),
-                "links": lang.connection_details(p.id.0, view),
-                "coverage_text": coverage, "destinations": destinations,
-            })
+            wire::Measurement {
+                id: OpeningId(p.id.0),
+                cells: row.cells.clone(),
+                known,
+                complete: row.complete(),
+                facts: row.facts(),
+                gain_text: factor_text(lang, p.gain),
+                ceiling_text: factor_text(lang, p.ceiling),
+                mute_text: mute_state(lang, p.mute).into(),
+                channel_detail: measurements::channel_detail(lang, p, map),
+                link_count: row.link_count,
+                connection_summary: connection_summary(lang, view),
+                links: lang.connection_details(p.id.0, view),
+                coverage_text: coverage,
+                destinations,
+            }
         })
         .collect();
     let orders: Vec<_> = (0..=FIELDS)
@@ -48,7 +59,7 @@ pub(crate) fn group(lang: Lang, app: Option<&App>, open: &[Playback], data: &Sna
                 .groups
                 .into_iter()
                 .flatten()
-                .map(|id| id.0)
+                .map(|id| OpeningId(id.0))
                 .collect::<Vec<_>>()
             })
         })
@@ -62,7 +73,11 @@ pub(crate) fn group(lang: Lang, app: Option<&App>, open: &[Playback], data: &Sna
     )
     .groups
     .into_iter()
-    .map(|ids| ids.into_iter().map(|id| id.0).collect::<Vec<_>>())
+    .map(|ids| {
+        ids.into_iter()
+            .map(|id| OpeningId(id.0))
+            .collect::<Vec<_>>()
+    })
     .collect();
     let summary = match app {
         Some(app) if open.is_empty() => lang.app_summary(app, data),
@@ -78,23 +93,26 @@ pub(crate) fn group(lang: Lang, app: Option<&App>, open: &[Playback], data: &Sna
             Vec::new(),
         )
     };
-    let mut group = json!({
-        "opening_terms": opening_terms,
-        "summary": summary, "differences": differences,
-        "highlights": highlights, "search": search(lang, app),
-        "orders": orders, "identical": identical,
-        "titles": measurements::titles(lang),
-    });
-    group["measurements"] = Value::Array(readings);
-    if app.is_none() {
+    let empty_text = app.is_none().then(|| {
         let known = data.unattributed.is_some();
-        group["empty_text"] = json!({
-            "main": empty_text(lang, Filter::Main, "", known),
-            "all": empty_text(lang, Filter::All, "", known),
-            "search": empty_text(lang, Filter::All, "query", known),
-        });
+        wire::EmptyText {
+            main: empty_text(lang, Filter::Main, "", known).into(),
+            all: empty_text(lang, Filter::All, "", known).into(),
+            search: empty_text(lang, Filter::All, "query", known).into(),
+        }
+    });
+    wire::Group {
+        opening_terms,
+        summary,
+        differences,
+        highlights,
+        search: search(lang, app),
+        orders,
+        identical,
+        titles: measurements::titles(lang).map(str::to_owned),
+        measurements: readings,
+        empty_text,
     }
-    group
 }
 
 fn search(lang: Lang, app: Option<&App>) -> String {
@@ -117,7 +135,7 @@ fn search(lang: Lang, app: Option<&App>) -> String {
     terms.join("\n").to_lowercase()
 }
 
-pub(crate) fn source(lang: Lang, member: &Member, data: &Snapshot) -> Value {
+pub(crate) fn source(lang: Lang, member: &Member, data: &Snapshot) -> (String, String, String) {
     let mut fields = Vec::new();
     if let Some(criteria) = &member.criteria {
         let props = criteria.properties();
@@ -145,14 +163,18 @@ pub(crate) fn source(lang: Lang, member: &Member, data: &Snapshot) -> Value {
     }
     saved.push(lang.freshness(data.freshness).into());
 
-    json!({
-        "criteria_text": fields.join("\n"),
-        "last_readings": last_readings(lang, member, data),
-        "saved_text": saved.join("\n"),
-    })
+    (
+        fields.join("\n"),
+        last_readings(lang, member, data),
+        saved.join("\n"),
+    )
 }
 
-fn link_descriptions(lang: Lang, number: u64, view: Option<&Connections>) -> (String, Vec<Value>) {
+fn link_descriptions(
+    lang: Lang,
+    number: u64,
+    view: Option<&Connections>,
+) -> (String, Vec<wire::DestinationText>) {
     let known = view.filter(|v| v.coverage != Coverage::Lost && !v.destinations.is_empty());
     let coverage = match known {
         None => lang.connections(view),
@@ -190,7 +212,10 @@ fn link_descriptions(lang: Lang, number: u64, view: Option<&Connections>) -> (St
                 ));
             }
 
-            json!({"title":text,"links":lines.join("\n")})
+            wire::DestinationText {
+                title: text,
+                links: lines.join("\n"),
+            }
         })
         .collect();
     (coverage, rows)
@@ -337,7 +362,7 @@ fn differences(lang: Lang, open: &[Playback], data: &Snapshot) -> String {
 
 // Call out observed extremes without inferring intent, playback state or
 // audibility. Group by opening so mute and a zero ceiling stay distinct.
-fn highlights(lang: Lang, open: &[Playback]) -> Vec<Value> {
+fn highlights(lang: Lang, open: &[Playback]) -> Vec<wire::Highlight> {
     let mut items = Vec::new();
     for p in open {
         if p.gain != Some(0.) && p.ceiling != Some(0.) && p.mute != Some(true) {
@@ -360,7 +385,10 @@ fn highlights(lang: Lang, open: &[Playback]) -> Vec<Value> {
         if p.ceiling == Some(0.) {
             facts.push(lang.tr("ceiling 0×").into());
         }
-        items.push(json!({"id":p.id.0,"facts":facts}));
+        items.push(wire::Highlight {
+            id: OpeningId(p.id.0),
+            facts,
+        });
     }
     items
 }
@@ -534,20 +562,20 @@ mod tests {
         );
         assert!(differences(EN, &open[..1], &data).is_empty());
         assert_eq!(
-            highlights(FR, &open)[0],
+            json!(highlights(FR, &open)[0]),
             json!({"id":3,"facts":["gain nul sans sourdine"]})
         );
         open[0].mute = None;
         open[0].ceiling = Some(0.);
         assert_eq!(
-            highlights(EN, &open[..1]),
-            [json!({"id":3,"facts":["gain 0×","ceiling 0×"]})]
+            json!(highlights(EN, &open[..1])),
+            json!([{"id":3,"facts":["gain 0×","ceiling 0×"]}])
         );
         open[0].mute = Some(true);
         open[0].gain = None;
         assert_eq!(
-            highlights(FR, &open[..1]),
-            [json!({"id":3,"facts":["en sourdine","plafond 0×"]})]
+            json!(highlights(FR, &open[..1])),
+            json!([{"id":3,"facts":["en sourdine","plafond 0×"]}])
         );
     }
 
@@ -561,8 +589,8 @@ mod tests {
         let facts = highlights(EN, &open);
         assert_eq!(facts.len(), 4);
         for (row, p) in facts.iter().zip(open) {
-            assert_eq!(row["id"], p.id.0);
-            assert_eq!(row["facts"], json!(["zero gain without mute"]));
+            assert_eq!(row.id, OpeningId(p.id.0));
+            assert_eq!(row.facts, ["zero gain without mute"]);
         }
     }
 
@@ -650,7 +678,12 @@ mod tests {
     #[test]
     fn distinct_search_results_and_unknown_inventory() {
         let open = [playback(11), playback(21)];
-        let result = group(FR, None, &open, &Snapshot::from(&Catalog::new([]).unwrap()));
+        let result = json!(group(
+            FR,
+            None,
+            &open,
+            &Snapshot::from(&Catalog::new([]).unwrap())
+        ));
         assert_eq!(result["opening_terms"], json!(["#11", "#21"]));
         assert!(
             result["differences"]

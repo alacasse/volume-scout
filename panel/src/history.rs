@@ -8,12 +8,17 @@ use crate::{
     recent::{Entry, Marker, PathKey, Settings, path_key},
 };
 use comparison::Evidence;
+#[cfg(test)]
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::UNIX_EPOCH};
 #[cfg(test)]
 use volume_scout_core::{ApplicationId, PlaybackId};
 use volume_scout_core::{HistoryEntry, HistoryKey};
 use volume_scout_observer::{Comparison, FieldChange, GraphId, Levels, Port};
+use volume_scout_panel_contract::{
+    self as wire, Imported, LinkDestination, LinkKind, LinkPort, LinkSide, Links, Occurrence,
+    OccurrenceKind, ReceptionId,
+};
 
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -65,13 +70,7 @@ impl Fields {
     }
 }
 
-#[derive(serde::Serialize)]
-struct Imported {
-    key: String,
-    gain: String,
-    mute: &'static str,
-}
-
+#[cfg_attr(test, derive(Clone))]
 struct Record {
     imported: Option<Imported>,
     #[cfg(test)]
@@ -86,104 +85,76 @@ struct Record {
     search: String,
 }
 
-#[derive(serde::Serialize)]
-struct Links {
-    kind: &'static str,
-    event: u64,
-    date: String,
-    interrupted_at: Option<u64>,
-    resumed_at: Option<u64>,
-    before_count: Option<usize>,
-    after_count: Option<usize>,
-    destinations: Vec<LinkDestination>,
-}
-
-#[derive(serde::Serialize)]
-struct LinkDestination {
-    id: [u64; 3],
-    before: Option<String>,
-    after: Option<String>,
-    occurrences: Vec<Occurrence>,
-}
-
-#[derive(serde::Serialize)]
-struct Occurrence {
-    kind: &'static str,
-    before: Option<LinkSide>,
-    after: Option<LinkSide>,
-    summary: String,
-}
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
-struct LinkSide {
-    output: LinkPort,
-    input: LinkPort,
-    state: &'static str,
-    state_text: &'static str,
-}
-
 // Keep the complete endpoint in the cache key even when a correction
 // leaves its local number and channel unchanged. The UI only shows text.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
-struct LinkPort {
-    id: [u64; 3],
-    node: [u64; 3],
-    #[serde(flatten)]
-    text: PortLabel,
-}
-
-impl LinkPort {
-    fn new(lang: Lang, ports: &mut PortLabels, port: &Port) -> Self {
-        Self {
-            id: graph_id(port.id),
-            node: graph_id(port.node),
-            text: ports.get(lang, port),
-        }
+fn link_port(lang: Lang, ports: &mut PortLabels, port: &Port) -> LinkPort {
+    let PortLabel {
+        number,
+        channel,
+        label,
+    } = ports.get(lang, port);
+    LinkPort {
+        id: graph_id(port.id),
+        node: graph_id(port.node),
+        number,
+        channel,
+        label,
     }
 }
 
-impl LinkSide {
-    fn channels(&self) -> String {
-        let (output, input) = (&self.output.text, &self.input.text);
-        match (&output.channel, &input.channel) {
-            (Some(a), Some(b)) if a == b => a.clone(),
-            (a, b) => format!(
-                "{} → {}",
-                a.as_ref().unwrap_or(&output.label),
-                b.as_ref().unwrap_or(&input.label)
-            ),
-        }
+fn side_channels(side: &LinkSide) -> String {
+    let (output, input) = (&side.output, &side.input);
+    match (&output.channel, &input.channel) {
+        (Some(a), Some(b)) if a == b => a.clone(),
+        (a, b) => format!(
+            "{} → {}",
+            a.as_ref().unwrap_or(&output.label),
+            b.as_ref().unwrap_or(&input.label)
+        ),
     }
 }
 
-impl Occurrence {
-    fn new(lang: Lang, before: Option<LinkSide>, after: Option<LinkSide>, observed: bool) -> Self {
-        let (kind, message, side) = match (&before, &after) {
-            (None, Some(b)) if observed => ("observed", lang.tr("{channel} observed · {state}"), b),
-            (None, Some(b)) => ("added", lang.tr("{channel} added · {state}"), b),
-            (Some(a), None) => ("removed", lang.tr("{channel} removed · {state}"), a),
-            (Some(_), Some(b)) => ("kept", lang.tr("{channel} kept · {state}"), b),
-            _ => unreachable!(),
-        };
-        let mut channel = side.channels();
-        let mut state = side.state_text.to_owned();
-        if let (Some(a), Some(b)) = (&before, &after) {
-            if a.output.text.channel != b.output.text.channel
-                || a.input.text.channel != b.input.text.channel
-            {
-                channel = format!("{} → {channel}", a.channels());
-            }
-            if a.state != b.state {
-                state = format!("{} → {state}", a.state_text);
-            }
+fn occurrence(
+    lang: Lang,
+    before: Option<LinkSide>,
+    after: Option<LinkSide>,
+    observed: bool,
+) -> Occurrence {
+    let (kind, message, side) = match (&before, &after) {
+        (None, Some(b)) if observed => (
+            OccurrenceKind::Observed,
+            lang.tr("{channel} observed · {state}"),
+            b,
+        ),
+        (None, Some(b)) => (
+            OccurrenceKind::Added,
+            lang.tr("{channel} added · {state}"),
+            b,
+        ),
+        (Some(a), None) => (
+            OccurrenceKind::Removed,
+            lang.tr("{channel} removed · {state}"),
+            a,
+        ),
+        (Some(_), Some(b)) => (OccurrenceKind::Kept, lang.tr("{channel} kept · {state}"), b),
+        _ => unreachable!(),
+    };
+    let mut channel = side_channels(side);
+    let mut state = side.state_text.to_owned();
+    if let (Some(a), Some(b)) = (&before, &after) {
+        if a.output.channel != b.output.channel || a.input.channel != b.input.channel {
+            channel = format!("{} → {channel}", side_channels(a));
         }
-        let summary = lang.format(message, &[("channel", channel), ("state", state)]);
-        Self {
-            kind,
-            before,
-            after,
-            summary,
+        if a.state != b.state {
+            state = format!("{} → {state}", a.state_text);
         }
+    }
+    let summary = lang.format(message, &[("channel", channel), ("state", state)]);
+    Occurrence {
+        kind,
+        before,
+        after,
+        summary,
     }
 }
 
@@ -204,7 +175,7 @@ impl DestinationPair {
             for (side, [old, new]) in variants {
                 let shared = old.min(new);
                 for _ in 0..shared {
-                    occurrences.push(Occurrence::new(
+                    occurrences.push(occurrence(
                         lang,
                         Some(side.clone()),
                         Some(side.clone()),
@@ -218,18 +189,13 @@ impl DestinationPair {
             let mut previous = previous.into_iter();
             let mut current = current.into_iter();
             for _ in 0..count {
-                occurrences.push(Occurrence::new(
-                    lang,
-                    previous.next(),
-                    current.next(),
-                    observed,
-                ));
+                occurrences.push(occurrence(lang, previous.next(), current.next(), observed));
             }
         }
         // Present what changed first, retaining every parallel occurrence.
         occurrences.sort_by_key(|item| match item.kind {
-            "added" => 0,
-            "removed" => 1,
+            OccurrenceKind::Added => 0,
+            OccurrenceKind::Removed => 1,
             _ => 2,
         });
         let [before, after] = self.labels;
@@ -242,52 +208,50 @@ impl DestinationPair {
     }
 }
 
-impl Links {
-    fn new(lang: Lang, e: &Entry, date: Option<&glib::DateTime>) -> Option<Self> {
-        let (kind, views) = match (&e.path, &e.marker) {
-            (Some((a, b)), _) => ("change", [Some(a), Some(b)]),
-            (_, Some(Marker::Resumed(b))) => ("resumed", [None, Some(b)]),
-            (_, Some(Marker::Interrupted)) => ("interrupted", [None, None]),
-            _ => return None,
-        };
-        let mut pairs = BTreeMap::<_, DestinationPair>::new();
-        let mut ports = PortLabels::default();
-        let mut counts = [None, None];
-        for (index, view) in views.into_iter().enumerate() {
-            let Some(view) = view else { continue };
-            let mut count = 0;
-            for destination in &view.destinations {
-                let pair = pairs.entry(destination.node.id).or_default();
-                pair.labels[index] = Some(lang.destination(destination));
-                count += destination.links.len();
-                for link in &destination.links {
-                    let side = LinkSide {
-                        output: LinkPort::new(lang, &mut ports, &link.output),
-                        input: LinkPort::new(lang, &mut ports, &link.input),
-                        state: state_id(link.state),
-                        state_text: lang.link_state(link.state),
-                    };
-                    let variants = pair.paths.entry(path_key(link)).or_default();
-                    variants.entry(side).or_default()[index] += 1;
-                }
+fn links(lang: Lang, e: &Entry, date: Option<&glib::DateTime>) -> Option<Links> {
+    let (kind, views) = match (&e.path, &e.marker) {
+        (Some((a, b)), _) => (LinkKind::Change, [Some(a), Some(b)]),
+        (_, Some(Marker::Resumed(b))) => (LinkKind::Resumed, [None, Some(b)]),
+        (_, Some(Marker::Interrupted)) => (LinkKind::Interrupted, [None, None]),
+        _ => return None,
+    };
+    let mut pairs = BTreeMap::<_, DestinationPair>::new();
+    let mut ports = PortLabels::default();
+    let mut counts = [None, None];
+    for (index, view) in views.into_iter().enumerate() {
+        let Some(view) = view else { continue };
+        let mut count = 0;
+        for destination in &view.destinations {
+            let pair = pairs.entry(destination.node.id).or_default();
+            pair.labels[index] = Some(lang.destination(destination));
+            count += destination.links.len();
+            for link in &destination.links {
+                let side = LinkSide {
+                    output: link_port(lang, &mut ports, &link.output),
+                    input: link_port(lang, &mut ports, &link.input),
+                    state: state_id(link.state),
+                    state_text: lang.link_state(link.state).into(),
+                };
+                let variants = pair.paths.entry(path_key(link)).or_default();
+                variants.entry(side).or_default()[index] += 1;
             }
-            counts[index] = Some(count);
         }
-        let [before_count, after_count] = counts;
-        Some(Self {
-            kind,
-            event: e.received,
-            date: event_date(lang, date),
-            interrupted_at: e.interrupted_at,
-            resumed_at: e.resumed_at,
-            before_count,
-            after_count,
-            destinations: pairs
-                .into_iter()
-                .map(|(id, pair)| pair.project(lang, id, kind == "resumed"))
-                .collect(),
-        })
+        counts[index] = Some(count);
     }
+    let [before_count, after_count] = counts;
+    Some(Links {
+        kind,
+        event: ReceptionId(e.received),
+        date: event_date(lang, date),
+        interrupted_at: e.interrupted_at.map(ReceptionId),
+        resumed_at: e.resumed_at.map(ReceptionId),
+        before_count,
+        after_count,
+        destinations: pairs
+            .into_iter()
+            .map(|(id, pair)| pair.project(lang, id, kind == LinkKind::Resumed))
+            .collect(),
+    })
 }
 
 fn event_date(lang: Lang, date: Option<&glib::DateTime>) -> String {
@@ -331,7 +295,7 @@ fn mute(lang: Lang, value: Option<bool>) -> &'static str {
     }
 }
 
-#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(Clone))]
 struct Receipt {
     previous: u64,
     event: u64,
@@ -340,7 +304,8 @@ struct Receipt {
     supplemental: Vec<Supplement>,
 }
 
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, PartialEq)]
+#[cfg_attr(test, derive(Clone))]
 struct Supplement {
     name: &'static str,
     previous: String,
@@ -599,7 +564,7 @@ impl Record {
         let title = e.label.replace('\0', "�");
         let mut changes = Vec::new();
         let mut evidence = None;
-        let links = Links::new(lang, e, date.as_ref());
+        let links = links(lang, e, date.as_ref());
         let timestamp = format("%Y-%m-%d  %H:%M:%S");
         let reference = lang.format(
             lang.tr("{playback}  ·  Reception {number}"),
@@ -734,7 +699,7 @@ impl Record {
             imported: Some(Imported {
                 key,
                 gain: full,
-                mute: mute(lang, e.mute),
+                mute: mute(lang, e.mute).into(),
             }),
             #[cfg(test)]
             key: Key::Import(_index),
@@ -749,33 +714,57 @@ impl Record {
         }
     }
 
-    fn metadata(&self) -> Value {
-        let [time, playback, title, change] = &self.cells;
-        let mut comparison = json!(self.evidence);
-        if let Some(evidence) = &self.evidence {
-            comparison["receipt"]["gap"] = json!(evidence.receipt.gap());
-            if let Some(order) = evidence.channels.as_ref().and_then(|ch| ch.order.as_ref()) {
-                comparison["channels"]["order"]["same_sides"] = json!(order.same_sides());
-            }
+    fn into_wire(self) -> wire::Record {
+        let order_by_rank = self.order_by_rank();
+        let [time, playback, title, change] = self.cells;
+        wire::Record {
+            time,
+            playback,
+            title,
+            change,
+            filters: std::array::from_fn(|i| self.fields.matches(i as u32 + 1)),
+            details: self.details,
+            search: self.search,
+            links: self.links,
+            imported: self.imported,
+            order_by_rank,
+            comparison: self.evidence.map(Into::into),
         }
-        let mut metadata = json!({
-            "time": time, "playback": playback, "title": title, "change": change,
-            "filters": (1..=7).map(|index| self.fields.matches(index)).collect::<Vec<_>>(),
-            "details": self.details, "search": self.search,
-            "links": self.links, "imported": self.imported,
-            "order_by_rank": self.order_by_rank(),
-        });
-        metadata["comparison"] = comparison;
-        metadata
+    }
+
+    #[cfg(test)]
+    fn metadata(&self) -> Value {
+        json!(self.clone().into_wire())
     }
 }
 
-pub(crate) fn live(lang: Lang, e: &Entry) -> Value {
-    Record::live(lang, e).metadata()
+impl From<Receipt> for wire::Receipt {
+    fn from(receipt: Receipt) -> Self {
+        Self {
+            gap: receipt.gap(),
+            previous: ReceptionId(receipt.previous),
+            event: ReceptionId(receipt.event),
+            date: receipt.date,
+            connection: receipt.connection,
+            supplemental: receipt
+                .supplemental
+                .into_iter()
+                .map(|s| wire::Supplement {
+                    name: s.name.into(),
+                    previous: s.previous,
+                    event: s.event,
+                })
+                .collect(),
+        }
+    }
 }
 
-pub(crate) fn imported(lang: Lang, index: usize, e: &HistoryEntry) -> Value {
-    Record::imported(lang, index, e).metadata()
+pub(crate) fn live(lang: Lang, e: &Entry) -> wire::Record {
+    Record::live(lang, e).into_wire()
+}
+
+pub(crate) fn imported(lang: Lang, index: usize, e: &HistoryEntry) -> wire::Record {
+    Record::imported(lang, index, e).into_wire()
 }
 
 #[cfg(test)]

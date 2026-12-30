@@ -68,6 +68,9 @@ msgstr "Gain de 0 à 1,5× sur toutes les jauges, avec un repère à 1×. Le pla
 msgid "Reading gain gauges"
 msgstr "Lire les jauges de gain"
 
+msgid "Lost or incompatible panel session"
+msgstr "La session du panneau est interrompue ou incompatible."
+
 msgid "Cannot open the display."
 msgstr "Impossible d’ouvrir l’affichage."
 

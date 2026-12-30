@@ -412,6 +412,19 @@ pub struct Connection {
     discovery: Discovery,
 }
 
+// SPA returns a negative errno on failure. An interrupted wait says nothing
+// about the connection. Let the owner drain callbacks and check its deadline.
+pub(super) fn iteration_event(result: i32) -> Option<Event> {
+    use std::io::{Error, ErrorKind};
+    if result < 0
+        && Error::from_raw_os_error(result.saturating_neg()).kind() != ErrorKind::Interrupted
+    {
+        Some(Event::Lost)
+    } else {
+        None
+    }
+}
+
 impl Connection {
     /// Start discovery. The callback runs on the owner thread and should
     /// only enqueue the message, without blocking or reentering PipeWire.
@@ -471,8 +484,8 @@ impl Connection {
 
     /// Dispatch callbacks for one iteration, waiting up to `wait` when idle.
     pub fn iterate(&self, wait: Duration) {
-        if self.main_loop.loop_().iterate(wait) < 0 {
-            self.sink.audio(Event::Lost);
+        if let Some(event) = iteration_event(self.main_loop.loop_().iterate(wait)) {
+            self.sink.audio(event);
         }
     }
 
