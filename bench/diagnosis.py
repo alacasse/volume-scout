@@ -3,20 +3,22 @@
 from contextlib import redirect_stdout
 import json
 import os
+from pathlib import Path
 import re
 import select
+import socket
 import stat
 import subprocess
 import sys
 import time
 
 import links
-from cli_launcher import DIRECTORY, command
 from relay import Relay
-from run import RELAY, REMOTE
+from run import DIAGNOSE, PYTHON, RELAY, REMOTE, namespaces, readonly, sandbox
 from trace import require
 
 SOCKET = f"{RELAY}/{REMOTE}"
+DIRECTORY = Path("/capture")
 OUTPUT = DIRECTORY / "session"
 STOP = DIRECTORY / "stop"
 
@@ -70,6 +72,55 @@ class Witness:
         if self.current.levels != self.initial.levels:
             self.set("gain", 0.5)
         self.initial.confirm(self.app)
+
+
+def mounts(operation):
+    # Only capture sees the relay and can write to the private directory.
+    args = [*sandbox(RELAY), *readonly(DIAGNOSE)]
+    if operation == "capture":
+        args.extend([*readonly(RELAY), "--bind", str(DIRECTORY), str(DIRECTORY)])
+    elif operation == "read":
+        args.extend(readonly(DIRECTORY))
+    else:
+        raise ValueError("expected capture or read")
+    return args
+
+
+def command(operation):
+    return [*mounts(operation), "--", DIAGNOSE, operation]
+
+
+def check_mounts():
+    """Probe both CLI sandboxes before starting the private audio server."""
+    DIRECTORY.mkdir(mode=0o700)
+    probe = """
+import os, runpy, sys
+from pathlib import Path
+operation, directory, relay = sys.argv[1:4]
+relay = Path(relay)
+runpy.run_path('/bench/run.py')['check_inside'](str(relay.parent), sys.argv[4:])
+capture = operation == 'capture'
+readonly = bool(os.statvfs(directory).f_flag & os.ST_RDONLY)
+if readonly == capture or os.listdir(relay.parent) != ([relay.name] if capture else []):
+    raise RuntimeError(f'wrong CLI mounts for {operation}')
+marker = Path(directory) / 'probe'
+if capture:
+    if not relay.is_socket() or not os.statvfs(relay.parent).f_flag & os.ST_RDONLY:
+        raise RuntimeError('expected a private relay on a read-only mount')
+    marker.touch(exist_ok=False)
+elif marker.read_bytes() != b'':
+    raise RuntimeError('unexpected capture directory marker')
+"""
+    # A non-listening socket stands in for the relay. Only the probes need Python.
+    with socket.socket(socket.AF_UNIX) as marker:
+        marker.bind(SOCKET)
+        for operation in ("capture", "read"):
+            subprocess.run([*mounts(operation), *readonly(PYTHON), *readonly("/bench/run.py"),
+                            "--", PYTHON, "-ISB", "-c", probe, operation, DIRECTORY, SOCKET,
+                            *namespaces()], stdin=subprocess.DEVNULL, check=True, timeout=5)
+    Path(SOCKET).unlink()
+    (DIRECTORY / "probe").unlink()
+    log("CLI capture and read mounts verified")
 
 
 def read(*filters, path=OUTPUT, invalid=False):
@@ -142,31 +193,18 @@ class Capture:
         return result
 
 
-def verify_cli(capture, trial):
+def verify_report(capture, trial):
+    """Privately check the CLI summary and every citation against the witness."""
     data = read()
     require(data == read(), "unstable summary")
-
-    def select_rows(opening, first=None, last=None):
-        selection = ["--opening", str(opening)]
-        if first is not None:
-            selection.extend(["--from", str(first), "--to", str(last)])
-        return json.loads(read(*selection))
-
-    verify_report(capture, trial, select_rows, json.loads(data))
-
-
-def verify_report(capture, trial, select_rows, summary=None):
-    """Use only the client's replies. Direct detail needs no global summary."""
-    details = {number: select_rows(number) for number in sorted(capture.openings)}
-    reference = summary if summary is not None else next(iter(details.values()))
-    end = reference["end"]
-    require(reference["version"] == reference["epoch"] == 1 and reference["ready"]
+    summary = json.loads(data)
+    end = summary["end"]
+    require(summary["version"] == summary["epoch"] == 1 and summary["ready"]
             and end["reason"] == capture.reason and end["tail_uncertain"] is True,
             "incorrect summary or termination")
-    if summary is not None:
-        ids = {o["opening"] for o in summary["openings"]}
-        require(ids == capture.openings and len(summary["openings"]) == 2
-                and summary["omitted"] == 0, "inventory mismatch")
+    ids = {o["opening"] for o in summary["openings"]}
+    require(ids == capture.openings and len(summary["openings"]) == 2
+            and summary["omitted"] == 0, "inventory mismatch")
     if trial == "duration":
         require(2000 <= end["elapsed_ms"] <= capture.wall_ms < 5000, "wrong idle capture duration")
     expected = {
@@ -179,15 +217,16 @@ def verify_report(capture, trial, select_rows, summary=None):
         expected["A"].append({**expected["A"][0], field: value})
     changes = []
     receptions = set()
-    for number, report in details.items():
-        opening, = report["openings"]
-        require(opening["opening"] == number and "last_reset" not in opening
-                and (summary is None or opening in summary["openings"])
-                and all(report[key] == reference[key] for key in ("version", "epoch", "ready", "end"))
+    for opening in summary["openings"]:
+        number = opening["opening"]
+        selection = ["--opening", str(number)]
+        report = json.loads(read(*selection))
+        require(report["openings"] == [opening] and "last_reset" not in opening
+                and all(report[key] == summary[key] for key in ("version", "epoch", "ready", "end"))
                 and "changes" not in report and "omitted" not in report, "wrong detail metadata")
         detail = report["readings"]
         require(detail and opening["closed"] is None and opening["count"] == len(detail)
-                and opening["opened"] < opening["first"] == detail[0]["received"] < reference["ready"]
+                and opening["opened"] < opening["first"] == detail[0]["received"] < summary["ready"]
                 and opening["last"] == detail[-1]["received"], "missing or misindexed readings")
         name, = [k for k, steps in expected.items() if steps[0]["gain"] == detail[0]["gain"]]
         steps = expected.pop(name)
@@ -208,18 +247,17 @@ def verify_report(capture, trial, select_rows, summary=None):
             if not actual or changed:
                 actual.append(current)
             if changed:
-                require(received > reference["ready"], "stimulus reported before readiness")
+                require(received > summary["ready"], "stimulus reported before readiness")
                 changes.append(dict(opening=number, before=before, received=received,
                                     changed=[field], interrupted=[], resumed=[]))
-                window = select_rows(number, before, received)
+                window = json.loads(read(*selection, "--from", str(before), "--to", str(received)))
                 require(window == {**report, "readings": detail[i-1:i+1]}, "unverifiable citation")
         require(actual == steps, f"report disagrees with witness on {name}: {actual}")
         log("verified", name, "opening", number, "received",
             [(r["received"], r["gain"], r["ceiling"]) for r in detail])
     changes.sort(key=lambda change: change["received"])
     latest = max(receptions)
-    require((summary is None or summary["changes"] == changes)
-            and end["last_received"] == latest, "wrong summary")
+    require(summary["changes"] == changes and end["last_received"] == latest, "wrong summary")
     if trial == "3":
         require(end["break_received"] > latest, "missing loss boundary")
     else:
@@ -238,7 +276,7 @@ def automatic(stack, stop, witness):
         witness.stimulate(trial, capture.disconnect, lambda: capture.process.wait(timeout=4))
         capture.finish(request=reason == "stop")
         require(capture.reason == reason, f"expected {reason}, got {capture.reason}")
-        verify_cli(capture, trial)
+        verify_report(capture, trial)
         if trial == "1":
             broken = DIRECTORY / "incomplete"
             broken.write_bytes(OUTPUT.read_bytes()[:-12])
@@ -314,7 +352,7 @@ def interactive(stack, stop, witness, trial):
                 require(capture.reason in (("lost",) if trial == "3" else ("duration", "stop")),
                         "unexpected end")
                 log("supervisor verification")
-                verify_cli(capture, trial)
+                verify_report(capture, trial)
             witness.confirm("exit")
             log("trial complete", trial, "reproduced", reproduced)
             return
@@ -323,7 +361,6 @@ def interactive(stack, stop, witness, trial):
 
 
 def run(stack, app, stop, args):
-    DIRECTORY.mkdir(mode=0o700)
     witness = Witness(app)
     if args[0] == "--self-test":
         witness.reproduce("1", None)

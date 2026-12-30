@@ -5,10 +5,8 @@ offline. The command uses the [native session](../docs/architecture.md#native-pi
 and needs no GTK, daemon, panel, preferences, profiles or history. It never
 requests an audio change.
 
-Run it directly for standalone capture or existing files. The optional
-[local MCP server](../mcp/README.md) runs this same executable for new
-agent-guided sessions. It manages private paths, early stop and expiry.
-It cannot open a file you supply. The CLI has no MCP dependency.
+See the [diagnosis guide](../docs/diagnosis.md) for a one-minute capture,
+agent instructions and examples of checking a finished file.
 
 ## Build and check
 
@@ -30,7 +28,9 @@ It can reveal activity even without application names. It contains local
 opening and reception numbers, elapsed milliseconds, inventory readiness,
 closures, readings and the reason observation ended. No audio samples, raw
 events, stream addresses, device names or sender identities are saved.
-Nothing is uploaded. Obtain separate permission before sharing any excerpt.
+The CLI does not upload data. An agent may send arguments, paths, errors
+and results to a hosted model. Obtain separate permission before exposing
+any of them, including the readiness and end signals.
 
 Use a trusted private directory outside the repository. Supply a specific
 absolute Unix socket path. There is no automatic socket lookup or retry.
@@ -72,11 +72,16 @@ example, a successful discovery and a subsequent manual stop could emit
   withdrawals. It is flushed and synced before `end`. An error can leave
   no file or an incomplete file. On stdout failure a valid file can still
   exist. Diagnostics on stderr are separate from the JSON protocol.
-- Delete the capture and any marker when finished. For example, with
-  `capture` and `marker` set to those exact paths, use
-  `rm -- "$capture" "$marker"` if both exist.
+- The CLI never deletes the file or marker. On cancellation, stop without
+  analyzing. After exit, follow the [agreed retention plan](../docs/diagnosis.md#remove-the-local-files)
+  even if capture failed. Leave supplied files alone.
 
 ## Read offline
+
+Use the agreed form directly. For permission limited to one interval,
+use only the last form below with references from the same capture.
+The range limits readings. Opening metadata and run boundaries remain
+visible, and `before` can point outside the range.
 
 ```text
 volume-scout-diagnose read --input FILE

@@ -28,15 +28,6 @@ tools/check
 
 # A path dependency needs only the manifest and library sources.
 LIBRARIES = {
-    "mcp": """
-        Cargo.toml
-        src/main.rs
-        src/files.rs
-        src/lifecycle.rs
-        src/protocol.rs
-        src/tools.rs
-        src/tests.rs
-    """.split(),
     "audio-engine": """
         Cargo.toml
         src/graph.rs
@@ -156,16 +147,14 @@ LIBRARIES = {
 }
 
 DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
-BINARIES = {"mcp": "volume-scout-mcp", "panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
+BINARIES = {"panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
 LIST_ONLY = {
-    "mcp/README.md", "bench/mcp_client.py", "bench/mcp_trial.py", "bench/cli_launcher.py",
     "bench/diagnosis.py", "bench/gtk.py", "bench/links.py", "bench/panel.py", "bench/relay.py",
     "bench/run.py", "bench/scenario.py", "bench/trace.py",
     "cli/README.md", "docs/diagnosis.md", "docs/diagnosis-bench.md",
     "skills/volume-scout-diagnose/SKILL.md",
 }
 LOCAL = {
-    "mcp": (),
     "audio-engine": (),
     "audio-pipewire": ("audio-engine",),
     "core": (),
@@ -176,7 +165,6 @@ LOCAL = {
     "cli": ("audio-engine", "core", "native", "observer"),
 }
 EXTERNAL = {
-    "mcp": ("getrandom", "rmcp", "rustix", "serde", "serde_json", "tempfile", "tokio"),
     "audio-engine": (),
     "audio-pipewire": ("pipewire",),
     "core": (),
@@ -188,7 +176,6 @@ EXTERNAL = {
 }
 EXAMPLE = "docs/config.example.toml"
 FIXTURES = {
-    "mcp": ("mcp/tests/fixture.py",),
     "audio-engine": (),
     "audio-pipewire": ("audio-pipewire/examples/minimal.rs",),
     "core": (),
@@ -212,21 +199,6 @@ FIXTURES = {
 
 # Each integration suite also names its source file under tests/.
 TESTS = {
-    "mcp": {
-        "stdio": """
-discovery_validation_and_direct_detail
-cancel_before_and_after_ready_reclaims_slot
-end_before_ready_and_bad_exits
-blocked_reader_and_concurrent_calls
-eof_and_signal_stop_active_child
-substitutions_are_neither_read_nor_deleted
-ambiguous_outputs_survive_failed_capture
-moving_a_known_entry_prevents_discard_confirmation
-simultaneous_stop_and_duration_preserve_the_actual_end
-eof_with_a_pending_call_reaps_the_child_without_waiting_for_a_reply
-large_report_is_rejected_without_losing_capture
-""".split(),
-    },
     "audio-engine": {
         "engine": """
 ordered_facts_survive_a_brief_opening_during_discovery
@@ -437,13 +409,6 @@ capture_requires_explicit_bounds_and_new_files
 }
 
 UNIT_TESTS = {
-    "mcp": """
-tests::strict_arguments_and_ranges
-tests::maximum_summary_preserves_references
-tests::invalid_evidence_is_not_relayed
-tests::expiry_without_a_request_interrupts_read
-tests::rate_limit_does_not_block_cleanup
-""".split(),
     "cli": """
 capture::tests::common_example_discovery_through_reopening
 capture::tests::withdraw_before_and_after_ready_even_without_a_change
@@ -753,8 +718,6 @@ def check_manifest(package):
     if package == "panel":
         for name in ("serde", "serde_json", "volume-scout-config"):
             dependencies[name, "build"] = expected[name]
-    if package == "mcp":
-        dependencies["tokio", "dev"] = None  # paused clock in tests only
     actual = [((dep["name"], dep["kind"]), dep.get("path"))
               for dep in packages[0]["dependencies"]]
     if len(actual) != len(dependencies) or dict(actual) != dependencies:
@@ -818,29 +781,18 @@ dependencies = ["audio-engine", "audio-pipewire"]
 def check(package):
     if package not in ("audio-engine", "core"):
         cargo(package, "fetch", "--locked")
-    if package in ("audio-pipewire", "observer", "native", "panel", "cli", "mcp"):
+    if package in ("audio-pipewire", "observer", "native", "panel", "cli"):
         # Keep the feature and duplicate-version diagnostics for the full dependency graph.
         cargo(package, "tree", "--frozen", "-e", "features")
         cargo(package, "tree", "--frozen", "-d")
         metadata = cargo(package, "metadata", "--frozen", "--format-version", "1", capture=True)
-        graph = json.loads(metadata)
-        if package in ("cli", "panel", "mcp"):
+        if package in ("cli", "panel"):
             desktop = {"gtk4", "gdk4", "gsk4", "gdk-pixbuf", "libadwaita", "pango", "cairo"}
             desktop.update({f"{name}-sys" for name in desktop})
             desktop.update({"cairo-rs", "cairo-sys-rs"})
-            if package in ("cli", "mcp"):
+            if package == "cli":
                 desktop.add(BINARIES["panel"])
-            if package == "mcp":
-                desktop.update({"pipewire", "pipewire-sys", "libspa", "libspa-sys", "glib"})
-                for node in graph["resolve"]["nodes"]:
-                    if "rmcp@" in node["id"] and set(node["features"]) - {
-                        "server", "transport-io", "transport-async-rw", "schemars", "uuid"
-                    }:
-                        raise ValueError("unexpected MCP SDK features")
-                for dep in graph["packages"]:
-                    if dep["source"] is None and dep["name"] != BINARIES["mcp"]:
-                        raise ValueError(f"unexpected local MCP dependency: {dep['name']}")
-            for dep in graph["packages"]:
+            for dep in json.loads(metadata)["packages"]:
                 if dep["name"] in desktop:
                     raise ValueError(f"unexpected desktop dependency for {package}: {dep['name']}")
     cargo(package, "fmt", "--all", "--", "--check")

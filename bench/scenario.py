@@ -399,20 +399,15 @@ if __name__ == "__main__":
     Path("/inputs").mkdir()
     check_client()
     check_rights()
-    diagnosis = (sys.argv[7:8] in (["--diagnose"], ["--mcp"])
-                 or sys.argv[7:] == ["--self-test", "diagnosis"])
+    diagnosis = sys.argv[7:8] == ["--diagnose"] or sys.argv[7:] == ["--self-test", "diagnosis"]
     print("Private namespaces, client mounts and SCM_RIGHTS verified.", flush=True,
           file=sys.stderr if diagnosis else sys.stdout)
     with ExitStack() as stack:
-        if sys.argv[7:8] == ["--mcp"]:
-            import mcp_trial
+        if diagnosis:
+            from diagnosis import check_mounts, run
 
-            mcp_trial.prepare()
-            stereo_players(stack)
-            mcp_trial.run(stack, APP, stop, sys.argv[8:])
-        elif diagnosis:
-            from diagnosis import run
-
+            if sys.argv[7] == "--diagnose":
+                check_mounts()
             stereo_players(stack)
             run(stack, APP, stop, sys.argv[7:])
         elif sys.argv[7:] == ["--wireplumber"]:

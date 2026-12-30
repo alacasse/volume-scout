@@ -12,13 +12,11 @@ and actions in the [Rust backend](panel/src/main.rs). Put widgets,
 layout, drawing, theme rules and interaction state in the
 [Python frontend](panel/frontend). Keep
 capture limits, the private file format and offline queries in
-[cli](cli/README.md). The independent [MCP server](mcp/README.md)
-owns the child processes, capture IDs, access limits and cleanup. Use
-the CLI for validation and comparison. Keep raw files, launch paths
-and stderr out of tool responses. The [skill](skills/volume-scout-diagnose/SKILL.md)
-guides consent, reproduction and evidence selection with or without
-MCP. Neither path needs GTK. Each package
-owns its manifest and lockfile. There is no root package or Cargo workspace.
+[cli](cli/README.md). The [skill](skills/volume-scout-diagnose/SKILL.md)
+guides consent, reproduction and evidence selection. Use the CLI for
+validation and comparison. Never parse raw captures in the skill.
+Each package owns its manifest and lockfile. There is no root package
+or Cargo workspace.
 
 ## Check a change
 
@@ -37,13 +35,13 @@ Never access a user's audio session or change settings to run a check.
 
 Keep `tools/check all` independent of PipeWire headers and services.
 Run `tools/check audio-pipewire` and `tools/check native` for backend changes,
-`tools/check cli` and `tools/check mcp` for diagnosis and `tools/check panel`
-for the desktop client. Check both clients against the [same synthetic readings](docs/observation-example.md)
+`tools/check cli` for diagnosis and `tools/check panel` for the desktop
+client. Check both clients against the [same synthetic readings](docs/observation-example.md)
 when changing [comparison rules](observer/src/comparison.rs). A successful
 offline query does not prove a client saw readiness in time to guide
 a reproduction. Use the [diagnosis bench](docs/diagnosis-bench.md)
-to check that exchange separately for the CLI and MCP. Report any
-[human trial](docs/testing.md#check-a-diagnosis-end-to-end) separately.
+to check that exchange. Report the [interactive trial](docs/testing.md#check-a-diagnosis-end-to-end)
+separately from automated checks.
 Register Python tests in
 [the frontend runner](bench/frontend.py). Keep `bench::integrated`
 ignored and Rust hooks under `#[cfg(test)]`. Keep GTK instrumentation

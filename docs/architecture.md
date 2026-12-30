@@ -371,19 +371,13 @@ A last measurement of 0.25 does not establish that the gain stayed low
 after observation ended. The [agent instructions](../skills/volume-scout-diagnose/SKILL.md)
 separate permission to capture from permission to disclose excerpts.
 
-The optional [MCP server](../mcp/README.md) owns one capture across
-requests on a single stdio connection. The client fixes the executable,
-socket and private directory at launch. A capture child can keep observing
-after the start call returns. Finish checks the actual end and child exit.
-Each authorized query runs a separate offline reader. This keeps the
-CLI's watchdog and process limits private to each child. The server
-neither links the audio backend nor parses the raw file.
-
-A capture ID belongs to one server process. It cannot identify a run in
-the panel or survive a server restart. Discard, transport closure and
-retention expiry trigger local cleanup. The client controls which calls
-are allowed. The server bounds access but has no knowledge of the user's
-conversation or permission to share a particular interval.
+The foreground CLI keeps the readings in memory during observation.
+It writes the private file at the end and reports the stop reason on
+stdout after syncing the file. A client guiding a reproduction must
+receive status while the command runs and keep the process available.
+A failed status write can leave a valid file. After process exit, a
+separate `read` command validates the finished file before selecting
+readings. No component schedules deletion or shares the panel's journal.
 
 ## Using the panel
 
