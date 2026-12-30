@@ -16,6 +16,11 @@ def entry(binary):
     binary = binary.resolve(strict=True)
     if binary.name != "volume-scout-panel" or not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError("expected an executable volume-scout-panel")
+    return launcher_bytes(binary)
+
+
+def launcher_bytes(binary):
+    """Also support the final location of a staged executable."""
     path = str(binary)
     # GIO checks that the executable exists before expanding %% in Exec.
     if any(ch in path for ch in "%=\n\r\t"):

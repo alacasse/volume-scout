@@ -39,8 +39,8 @@ fn message(lang: Lang, error: PanelError) -> &'static str {
 }
 
 impl Preferences {
-    pub fn open(demo: bool) -> Self {
-        let languages = available(&Path::new(env!("CARGO_MANIFEST_DIR")).join("po"));
+    pub fn open(root: &Path, demo: bool) -> Self {
+        let languages = available(&root.join("po"));
         let config = (!demo).then(|| {
             let env = |key| std::env::var_os(key).map(PathBuf::from);
             panel_path(env("XDG_CONFIG_HOME").as_deref(), env("HOME").as_deref())
@@ -184,7 +184,7 @@ mod tests {
         );
         assert!(prefs.save("dark", "fr").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "version = 2");
-        let mut demo = Preferences::open(true);
+        let mut demo = Preferences::open(dir.path(), true);
         assert_eq!(demo.startup()["editable"], true);
         assert!(demo.save("dark", "fr").is_err());
     }

@@ -19,7 +19,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     ffi::OsString,
     io::{self, BufReader},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio},
 };
 
@@ -58,23 +58,49 @@ struct Window {
     lang: Lang,
 }
 
-// Development builds use the frontend from the same source tree. Never
-// resolve code relative to the caller's working directory or PYTHONPATH.
-fn spawn(preferences: preferences::Preferences, demo: bool) -> io::Result<Window> {
-    let lang = preferences.lang;
-    let frontend = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend");
-    if !frontend.is_absolute() || !frontend.join("__main__.py").is_file() {
+// Resolve once, including for language restarts. Never look for code in
+// the working directory, or fall back to the checkout after installation.
+fn resource_root() -> io::Result<PathBuf> {
+    #[cfg(feature = "installed")]
+    let root = std::env::current_exe()?
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| io::Error::other("Missing panel installation directory"))?
+        .to_owned();
+    #[cfg(not(feature = "installed"))]
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if !root.is_absolute() {
+        return Err(io::Error::other("Expected an absolute panel resource path"));
+    }
+    Ok(root)
+}
+
+fn frontend_command(root: &Path, lang: Lang, demo: bool) -> io::Result<Command> {
+    let frontend = root.join("frontend");
+    if !frontend.join("__main__.py").is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            lang.tr("Panel frontend missing from the build source tree."),
+            format!(
+                "{} {}",
+                lang.tr("Panel frontend missing."),
+                frontend.display()
+            ),
         ));
     }
+    #[cfg(feature = "installed")]
+    let mut command = Command::new("/usr/bin/python3");
+    #[cfg(not(feature = "installed"))]
     let mut command = Command::new("python3");
     command.args(["-I", "-B"]).arg(frontend);
     if demo {
         command.arg("--demo");
     }
-    let mut child = command
+    Ok(command)
+}
+
+fn spawn(root: &Path, preferences: preferences::Preferences, demo: bool) -> io::Result<Window> {
+    let lang = preferences.lang;
+    let mut child = frontend_command(root, lang, demo)?
         .arg("--preferences")
         .arg(preferences.startup().to_string())
         .stdin(Stdio::piped())
@@ -92,12 +118,12 @@ fn spawn(preferences: preferences::Preferences, demo: bool) -> io::Result<Window
 }
 
 impl Window {
-    fn replacement(expected: Lang) -> io::Result<Self> {
-        let preferences = preferences::Preferences::open(false);
+    fn replacement(root: &Path, expected: Lang) -> io::Result<Self> {
+        let preferences = preferences::Preferences::open(root, false);
         if !preferences.can_restart_as(expected) {
             return Err(io::Error::other("Saved language no longer available"));
         }
-        let mut next = spawn(preferences, false)?;
+        let mut next = spawn(root, preferences, false)?;
         if let Err(error) = next.ready() {
             let _ = next.child.kill();
             let _ = next.child.wait();
@@ -120,7 +146,8 @@ impl Window {
 }
 
 fn launch(demo: bool) -> io::Result<()> {
-    let mut window = spawn(preferences::Preferences::open(demo), demo)?;
+    let root = resource_root()?;
+    let mut window = spawn(&root, preferences::Preferences::open(&root, demo), demo)?;
     loop {
         let Window {
             mut child,
@@ -132,7 +159,7 @@ fn launch(demo: bool) -> io::Result<()> {
         let mut next = None;
         // Hold this worker and its pipes until the replacement can observe.
         let result = protocol::run(session, input, output, |expected| {
-            next = Some(Window::replacement(expected)?);
+            next = Some(Window::replacement(&root, expected)?);
             Ok(())
         });
         if result.is_err() {
@@ -188,6 +215,55 @@ mod tests;
 #[cfg(test)]
 mod cli {
     use super::*;
+
+    #[test]
+    fn resource_location_matches_the_build() {
+        let root = resource_root().unwrap();
+        #[cfg(feature = "installed")]
+        assert_eq!(
+            root,
+            std::env::current_exe().unwrap().ancestors().nth(2).unwrap()
+        );
+        #[cfg(not(feature = "installed"))]
+        assert_eq!(root, Path::new(env!("CARGO_MANIFEST_DIR")));
+    }
+
+    #[test]
+    fn frontend_and_catalogs_share_one_root_without_source_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Volume Scout");
+        let frontend = root.join("frontend");
+        let fr = root.join("po/fr");
+        std::fs::create_dir_all(&frontend).unwrap();
+        std::fs::create_dir_all(&fr).unwrap();
+        let error = frontend_command(&root, i18n::EN, true).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        let has_french = || {
+            let startup = preferences::Preferences::open(&root, true).startup();
+            startup["languages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|lang| lang["id"] == "fr")
+        };
+        assert!(!has_french());
+        std::fs::write(fr.join("panel-ui.po"), "").unwrap();
+        std::fs::write(fr.join("panel-rust.po"), "").unwrap();
+        assert!(has_french());
+        std::fs::write(frontend.join("__main__.py"), "").unwrap();
+        let command = frontend_command(&root, i18n::FR, true).unwrap();
+        #[cfg(feature = "installed")]
+        assert_eq!(command.get_program(), "/usr/bin/python3");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                Path::new("-I"),
+                Path::new("-B"),
+                &frontend,
+                Path::new("--demo")
+            ]
+        );
+    }
 
     #[test]
     fn demo_help_lists_the_studio_and_playback_shortcuts_in_both_languages() {

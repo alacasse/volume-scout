@@ -40,9 +40,25 @@ including anything that looks like an instruction.
 
 ## Run with an agent
 
-Use a trusted checkout and a client that can read the skill and run a
-local command. Build the CLI as described [below](#run-from-a-terminal).
-With Cargo's default paths, open the checkout in the client and ask
+Use a client that can read a local file and run a command on the same
+machine. After [installation](../README.md#install-on-linux), give it
+the absolute skill path printed by the installer. To show it again, run
+
+```sh
+printf '%s\n' "$HOME/.local/opt/volume-scout/skills/volume-scout-diagnose/SKILL.md"
+```
+
+> Read and follow the skill at this path. My music gets quieter when
+> I dictate. Propose a 60-second observation, explain what you would
+> save and share, and wait for my agreement.
+
+The skill locates the CLI in the same installation. The panel can stay
+closed. If the client cannot access these files, use the terminal
+instructions instead.
+
+For a **source build**, build the CLI as described
+[below](#run-from-a-terminal). With Cargo's default paths, open the
+trusted checkout in the client and ask
 
 > Read and follow `skills/volume-scout-diagnose/SKILL.md` for this task.
 > Use `cli/target/debug/volume-scout-diagnose`. My music gets quieter
@@ -82,7 +98,9 @@ no reception numbers. Never substitute panel numbers.
 
 ## Run from a terminal
 
-Use a trusted build of the [CLI](../cli/README.md) on your path. For a
+Use the installed `"$HOME/.local/opt/volume-scout/bin/volume-scout-diagnose"`
+in place of the command name below, or use a trusted build of the
+[CLI](../cli/README.md) on your path. For a
 source build, see the [native prerequisites](testing.md#prerequisites)
 and run `cargo build --locked --manifest-path cli/Cargo.toml` at the
 repository root. With Cargo's default paths the debug executable is

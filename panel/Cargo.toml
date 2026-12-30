@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+# Load frontend/ and po/ beside bin/ instead of from the source tree.
+installed = []
+
 [dependencies]
 glib = { version = "0.22", default-features = false }
 serde = { version = "1", features = ["derive"] }

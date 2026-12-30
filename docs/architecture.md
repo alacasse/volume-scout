@@ -613,7 +613,12 @@ the result and stays open on failure so you can read the diagnostic.
 
 Each window has its own Rust process and Python frontend. The
 [launcher](../panel/src/main.rs) starts `python3 -I -B` with the absolute
-path of the frontend directory in the build's source tree. The two
+path of the frontend directory. The [installer](../install.py) enables
+the panel's `installed` feature. The executable in `bin/` locates
+`frontend/` and `po/` under the parent of `bin/` and uses
+`/usr/bin/python3` directly, including on a language
+restart. It never searches the working directory or falls back to the
+build tree. Development builds use the panel source directory. The two
 processes exchange UTF-8 JSON Lines over anonymous pipes. No shared
 panel service or network listener is involved.
 

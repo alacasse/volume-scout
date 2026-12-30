@@ -33,6 +33,33 @@ is a separate, explicit step.
   load PyGObject, pycairo and the PyGObject Cairo bindings in isolated
   mode (`-I`), without a user site directory or `PYTHONPATH`.
 
+## Installation checks
+
+Run `/usr/bin/python3 -I bench/installation.py` with Python 3.11+ on Linux.
+It uses a disposable home, synthetic Cargo outputs and a stub for the
+development prerequisites in the lifecycle tests. It checks failed and
+successful upgrades, desktop registration, ownership conflicts and removal
+after the sources are gone. It does not build or launch the real app.
+
+For a real [installation](../README.md#install-on-linux), use a clean
+export, a disposable account with a space in its home path, and the
+[isolated graphical session](#inspect-the-demo). Keep a separate Cargo
+cache available for the build. Test the following in order:
+
+1. Install with `--desktop`. Make the export inaccessible. From another
+   directory, start the installed demo in French. Verify the title, icon
+   and translated controls. Validate the installed entry with
+   `desktop-file-validate`, then run `gtk4-launch io.github.alacasse.VolumeScout`
+   and check the language restart with no desktop audio sockets exposed.
+   Do not register a development build over this launcher.
+2. Close the panel. Give an agent only the installed skill path and
+   permission to read a finished synthetic capture. Check the CLI path
+   and report against the [command fixture](../cli/tests/command.rs).
+3. Upgrade from a second clean export. Check that the launcher remains
+   usable and preferences survive. Make the second export inaccessible
+   and run the installed `uninstall` command. Check that the menu entry,
+   icon and binaries are gone and that personal files are unchanged.
+
 ## Package checks
 
 ```sh
@@ -189,7 +216,7 @@ bench below tests an actual relay disconnect after the scans have finished.
 Use a disposable graphical session with a fresh home and runtime directory.
 Keep the desktop session bus, audio sockets and personal files outside it.
 Build the panel and pass `--demo` explicitly. Running the executable without
-arguments starts normal observation. Keep `panel/frontend` and `panel/po`
+arguments starts normal observation. For a development build, keep `panel/frontend` and `panel/po`
 at their absolute build-time paths. Launch from another directory to
 check that the frontend loads its own modules, CSS and translations.
 

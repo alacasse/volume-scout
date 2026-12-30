@@ -149,6 +149,7 @@ LIBRARIES = {
 DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
 BINARIES = {"panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
 LIST_ONLY = {
+    "install.py", "bench/installation.py",
     "bench/diagnosis.py", "bench/gtk.py", "bench/links.py", "bench/panel.py", "bench/relay.py",
     "bench/run.py", "bench/scenario.py", "bench/trace.py",
     "cli/README.md", "docs/diagnosis.md", "docs/diagnosis-bench.md",
@@ -440,6 +441,8 @@ backend::tests::absent_socket_keeps_favorites_editable_and_shutdown_drains_saves
 backend::tests::unavailable_config_cannot_acknowledge_a_successful_write
 backend::tests::group_favorite_survives_offline_reloads_and_failed_edits
 cli::only_explicit_stdio_or_no_arguments_allow_live_observation
+cli::resource_location_matches_the_build
+cli::frontend_and_catalogs_share_one_root_without_source_fallback
 cli::demo_help_lists_the_studio_and_playback_shortcuts_in_both_languages
 demo::tests::studio_adds_22_comparable_openings_without_changing_zen
 demo::tests::zen_profiles_match_both_supplied_criteria_without_claiming_ownership

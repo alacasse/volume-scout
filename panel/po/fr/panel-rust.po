@@ -500,8 +500,8 @@ msgstr "Données périmées · Dernier relevé complet conservé"
 msgid "Panel frontend failed"
 msgstr "Échec de l’interface du panneau"
 
-msgid "Panel frontend missing from the build source tree."
-msgstr "Interface du panneau introuvable dans les sources de compilation."
+msgid "Panel frontend missing."
+msgstr "Interface du panneau introuvable."
 
 msgid "Panel preferences cannot be edited."
 msgstr "Les préférences du panneau ne peuvent pas être modifiées."

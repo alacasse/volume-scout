@@ -10,6 +10,69 @@ For example, a gain of 1 after a missing reading is a new reference,
 not evidence of when the gain returned. See [five readings of one
 playback](docs/observation-example.md) for what you can conclude.
 
+## Install on Linux
+
+This builds the desktop app and diagnostic CLI for your account. You
+can delete the sources after installation. You need a Linux desktop
+with PipeWire for live observation. Installing does not start observation
+or change your assistant's settings.
+
+**1. Get the prerequisites.** On Fedora Workstation, the system packages
+for a source build are:
+
+```sh
+sudo dnf install git cargo rust gcc pkgconf-pkg-config clang-devel \
+  pipewire-devel glib2-devel gettext python3-gobject python3-cairo gtk4 libadwaita
+```
+
+Only the system package step needs administrator privileges. On other
+distributions see the [build and runtime requirements](docs/testing.md#prerequisites).
+Keep Python 3.11+, GTK 4.10+, libadwaita 1.4+, the Python GTK and Cairo
+bindings, gettext and the GLib and PipeWire runtime libraries installed.
+
+**2. Get the source.** [Download the ZIP](https://github.com/alacasse/volume-scout/archive/refs/heads/main.zip)
+and open a terminal in the extracted folder, or use Git:
+
+```sh
+git clone https://github.com/alacasse/volume-scout.git
+cd volume-scout
+```
+
+**3. Install and open.** Run as your regular user. Cargo downloads
+the locked dependencies on the first build.
+
+```sh
+/usr/bin/python3 -I install.py install --desktop
+```
+
+Open **Volume Scout** from your applications menu. To try fictional
+data without connecting to audio, run:
+
+```sh
+"$HOME/.local/opt/volume-scout/bin/volume-scout-panel" --demo
+```
+
+Omit `--desktop` to skip the menu entry and icon. Use the same command
+above without `--demo` to open the live panel directly. The installer
+prints the [agent skill path](#investigate-with-your-agent) too.
+
+**Update.** Close Volume Scout and run the installer from a fresh copy
+of the new version. It replaces the app, CLI and skill together, keeping
+your existing launcher choice. Use the same account and `XDG_DATA_HOME`.
+Keep the installation directory separate from your sources and personal
+files. The installer refuses unexpected or edited files and requires
+real directories and Linux filesystem support for atomic directory exchange.
+If you previously registered a [development launcher](#add-the-desktop-launcher-optional),
+remove that registration first after verifying it belongs to your build.
+
+**Uninstall.** Close the app and run the installed removal tool, even
+if you no longer have the sources. Preferences, favorites and diagnostic
+captures are preserved.
+
+```sh
+"$HOME/.local/opt/volume-scout/uninstall"
+```
+
 ## Inspect playback in the panel
 
 A playback stream can have both channels at 100% and still have a gain
@@ -47,6 +110,8 @@ language. Restarting clears this window’s journal and preserves imported
 history.
 The panel saves [these choices](docs/configuration.md#panel-interface)
 separately from favorites.
+
+### Run from a development checkout
 
 With the [panel prerequisites](docs/testing.md#prerequisites), build from
 the repository root.
@@ -96,6 +161,9 @@ for filters, file locations and connection behavior.
 
 ### Add the desktop launcher (optional)
 
+These commands are for **development builds only**. If you installed
+with `install.py`, manage the launcher with that installer instead.
+
 The window and **About Volume Scout** load the magnifying glass from
 [the frontend](panel/frontend/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg),
 including in the demo. For the desktop to match windows to that icon in
@@ -125,8 +193,16 @@ To remove those two files and keep the build and preferences, run
 ## Investigate with your agent
 
 “My music gets quieter when I dictate. Which setting changes, and does
-it come back?” Follow the [diagnosis guide](docs/diagnosis.md) to load
-the skill from this checkout and use the local CLI. Agree on a minute
+it come back?” Give your assistant the path printed at installation.
+To display it again, run:
+
+```sh
+printf '%s\n' "$HOME/.local/opt/volume-scout/skills/volume-scout-diagnose/SKILL.md"
+```
+
+Ask it to read that skill and propose a check. It needs local file
+and command access. The [diagnosis guide](docs/diagnosis.md) also covers
+source builds and the CLI. Agree on a minute
 of observation and which results your agent may see. The capture can
 include unrelated playback settings and timing, but no audio samples.
 
