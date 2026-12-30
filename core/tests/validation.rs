@@ -1,7 +1,6 @@
 use volume_scout_core::{
     AppIdScope, ApplicationPreference, AudioProperties, Catalog, Criteria, DiscoveryError,
-    IdentityId, Inheritance, MemberPreference, PreferenceError, Preferences, Protection,
-    Recognition,
+    IdentityId, MemberPreference, PreferenceError, Preferences, Recognition,
 };
 
 fn application(key: &str, properties: AudioProperties<'_>) -> ApplicationPreference {
@@ -9,18 +8,15 @@ fn application(key: &str, properties: AudioProperties<'_>) -> ApplicationPrefere
         key: key.into(),
         label: None,
         favorite: false,
-        protection: Protection::default(),
         members: vec![MemberPreference {
             label: "Same title".into(),
             criteria: Criteria::new(properties).unwrap(),
-            inheritance: Inheritance::Inherit,
         }],
     }
 }
 
 fn pair() -> Preferences {
     Preferences {
-        suspended: true,
         applications: ["one", "two"]
             .map(|key| {
                 application(
@@ -57,11 +53,6 @@ fn invalid_application_rejects_the_whole_snapshot_with_its_position() {
     let mut empty = pair();
     empty.applications[1].members.clear();
     rejects(empty, PreferenceError::EmptyGroup { application: 1 });
-    for gain in [-0.01, 1.01, f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
-        let mut invalid = pair();
-        invalid.applications[1].protection.custom_gain = Some(gain);
-        rejects(invalid, PreferenceError::InvalidGain { application: 1 });
-    }
 }
 
 #[test]
@@ -77,9 +68,7 @@ fn duplicated_requirements_include_codex_aliases_but_preserve_distinct_constrain
     };
     let mut snapshot = Preferences {
         applications: vec![application("first", codex), application("second", deleted)],
-        suspended: false,
     };
-    snapshot.applications[1].members[0].inheritance = Inheritance::Exclude;
     rejects(
         snapshot.clone(),
         PreferenceError::DuplicateCriteria {
@@ -109,7 +98,7 @@ fn duplicated_requirements_include_codex_aliases_but_preserve_distinct_constrain
     let catalog = Catalog::from_preferences(snapshot.clone()).unwrap();
     assert_eq!(catalog.export_preferences().unwrap(), snapshot);
     assert_eq!(catalog.recognize(with_id), Recognition::Ambiguous);
-    // The excluded member's explicit ID is missing. There is exactly
+    // The second member's explicit ID is missing. There is exactly
     // one direct match, but no safe attribution until the ID is known.
     let first = catalog.applications().next().unwrap().identities[0].id;
     assert!(catalog.matching_identities(deleted).eq([first]));
@@ -135,7 +124,6 @@ fn a_dedicated_profile_alone_cannot_enter_or_leave_as_preferences() {
     };
     let invalid = Preferences {
         applications: vec![application("codex", profile)],
-        suspended: false,
     };
     let error = PreferenceError::ProfileOnly {
         application: 0,
@@ -160,18 +148,11 @@ fn a_dedicated_profile_alone_cannot_enter_or_leave_as_preferences() {
 }
 
 #[test]
-fn export_never_discards_missing_criteria_or_clamps_a_legacy_gain() {
+fn export_reports_missing_criteria_for_customized_applications() {
     let mut c = Catalog::new([(IdentityId(7), "Guest".into())]).unwrap();
     let id = c.applications().next().unwrap().id;
-    c.set_suspended(true);
     c.set_favorite(id, false).unwrap();
-    assert_eq!(
-        c.export_preferences().unwrap(),
-        Preferences {
-            suspended: true,
-            applications: vec![]
-        }
-    );
+    assert_eq!(c.export_preferences().unwrap(), Preferences::default());
     c.set_favorite(id, true).unwrap();
     assert_eq!(
         c.export_preferences(),
@@ -181,39 +162,23 @@ fn export_never_discards_missing_criteria_or_clamps_a_legacy_gain() {
         })
     );
     assert!(c.applications().next().unwrap().favorite);
-
-    let mut c = Catalog::from_preferences(pair()).unwrap();
-    let second = c.applications().nth(1).unwrap().membership;
-    c.set_custom_gain(second, Some(1.25)).unwrap();
-    assert_eq!(
-        c.export_preferences(),
-        Err(PreferenceError::InvalidGain { application: 1 })
-    );
-    let second = c.applications().nth(1).unwrap();
-    assert_eq!(second.protection.custom_gain, Some(1.25));
-    c.set_custom_gain(second.membership, Some(0.0)).unwrap();
-    let saved = c.export_preferences().unwrap();
-    assert_eq!(saved.applications[1].protection.custom_gain, Some(0.0));
-    assert_eq!(
-        Catalog::from_preferences(saved.clone())
-            .unwrap()
-            .export_preferences()
-            .unwrap(),
-        saved
-    );
 }
 
 #[test]
 fn all_independent_preference_errors_are_reported_together() {
     let mut snapshot = pair();
-    snapshot.applications[0].protection.custom_gain = Some(-0.1);
-    snapshot.applications[1].protection.custom_gain = Some(1.2);
+    snapshot.applications[0].key.clear();
+    snapshot.applications[1].key.clear();
     snapshot.applications[1].members = snapshot.applications[0].members.clone();
     assert_eq!(
         snapshot.validation_errors(),
         [
-            PreferenceError::InvalidGain { application: 0 },
-            PreferenceError::InvalidGain { application: 1 },
+            PreferenceError::EmptyKey { application: 0 },
+            PreferenceError::EmptyKey { application: 1 },
+            PreferenceError::DuplicateKey {
+                application: 1,
+                first: 0
+            },
             PreferenceError::DuplicateCriteria {
                 application: 1,
                 member: 0,
@@ -222,5 +187,5 @@ fn all_independent_preference_errors_are_reported_together() {
             },
         ]
     );
-    rejects(snapshot, PreferenceError::InvalidGain { application: 0 });
+    rejects(snapshot, PreferenceError::EmptyKey { application: 0 });
 }

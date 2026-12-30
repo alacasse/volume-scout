@@ -3,8 +3,9 @@
 Run [tools/check](../tools/check) from the repository root as a regular
 user. Package checks use synthetic data and temporary files. None needs
 a display or a running audio server. The `audio-pipewire`, `native`,
-`cli` and `panel` checks need PipeWire development files. Only the panel
-check needs GTK. The [isolated bench](#isolated-pipewire-bench)
+`cli` and `panel` checks need PipeWire development files. GTK is needed
+to open a window and run the graphical tests.
+The [isolated bench](#isolated-pipewire-bench)
 is a separate, explicit step.
 
 ## Prerequisites
@@ -17,13 +18,20 @@ is a separate, explicit step.
   Configuration storage tests need advisory directory locks and hard links.
 - Keep [config.example.toml](config.example.toml) available. Both the
   configuration and observer tests include it at compile time.
-- For `audio-pipewire`, `native` and `cli`, supply a C compiler, `pkg-config`, the
+- For `audio-pipewire`, `native`, `cli` and `panel`, supply a C compiler, `pkg-config`, the
   headers and link libraries for PipeWire and SPA, and libclang with its
   resource headers for bindgen. Check both modules with
   `pkg-config --modversion libpipewire-0.3 libspa-0.2`.
-- For `panel`, also provide GTK 4.10+ and libadwaita 1.4+ development
-  files and a toolchain compatible with the locked gtk-rs dependencies.
-  Check with `pkg-config --modversion gtk4 libadwaita-1`.
+- For the Rust panel backend, also provide GLib development files.
+  Check with `pkg-config --modversion glib-2.0`. The translation build
+  and tests need Python 3.11+ and GNU gettext's `msgfmt` on PATH.
+  The frontend uses `/usr/bin/msgfmt` to load translated catalogs into
+  memory without writing to the source tree.
+- For the window, provide GTK 4.10+, libadwaita 1.4+ and the corresponding
+  GObject introspection typelibs, including GdkX11 for X11 window class
+  support, and an SVG loader. The `python3` on PATH must be able to
+  load PyGObject, pycairo and the PyGObject Cairo bindings in isolated
+  mode (`-I`), without a user site directory or `PYTHONPATH`.
 
 ## Package checks
 
@@ -84,9 +92,24 @@ field's comparison. At the capture deadline, a late exclusion may still
 withdraw evidence, but a new reading must not extend the capture.
 
 With the panel prerequisites, run `tools/check panel`. It builds the
-standalone executable and tests the worker, file handling, projections,
-localized text, demo data and recent history without initializing GTK.
-The worker tests use an absent socket in a disposable runtime directory.
+backend, rejects graphics dependencies in its Cargo graph and tests the
+worker, file handling, projections, localized text, demo data and recent
+history. It checks Python syntax and runs [headless frontend tests](../bench/frontend.py)
+on synthetic frames and pipes. Only the registered graphical cases
+may be skipped. No package check initializes GTK.
+The [launcher check](../bench/preferences.py) builds a disposable copy
+with an extra language supplied entirely through the inventory and two
+catalogs. A test client replaces the frontend entry point only in that
+copy. It exchanges JSON with the real launcher from a different directory,
+changes both preferences, reopens the panel and checks a translated Rust
+diagnostic. It also checks a missing and restored catalog, invalid settings,
+the demo and private protocol modes, and unchanged audio files under
+disposable XDG paths. The restart cases use an absent socket in a disposable
+runtime directory. They check a distinct frontend process with a fresh
+observation and continued polling in the original process if the new
+frontend exits before its first poll. The same check registers and removes
+the desktop files in a temporary data directory and verifies the icon
+bytes and quoted absolute path to the normal executable.
 The check lists the ignored `bench::integrated` test to verify its
 registration, then explicitly skips it. Use the [demo](#inspect-the-demo)
 for a visual check and the [integrated GTK panel](#integrated-gtk-panel)
@@ -104,7 +127,7 @@ as errors. Run each package separately to exercise its own test suites.
 | [audio-engine](../audio-engine/tests/engine.rs) | Ordered events, opening IDs, measurements, inventory loss and [direct links](../audio-engine/tests/graph.rs) |
 | [audio-pipewire](../audio-pipewire/src/tests.rs) | Discovery, subscriptions, [link resolution](../audio-pipewire/src/graph.rs), error classification and [synthetic SPA properties](../audio-pipewire/src/props.rs) |
 | [panel](../panel/src/tests.rs) | Two playbacks, removal, reconnection, filters, localized readings, profiles, favorites, [demo controls](../panel/src/demo.rs) and [recent changes](../panel/src/recent.rs) |
-| [core](../core/tests) | Recognition, [application compatibility](../core/src/compatibility/tests.rs), discovery, activity, grouping, measurements, profiles, protection choices and preference validation |
+| [core](../core/tests) | Recognition, [application compatibility](../core/src/compatibility/tests.rs), discovery, activity, grouping, measurements, profiles, favorites and preference validation |
 | [config](../config/tests) | TOML diagnostics, round trips, safe saves and external edits |
 | [observer](../observer/tests) | File reads, startup, direct connections and ordered updates to the catalog |
 | [native](../native/src/tests.rs) | Discovery, ordered playback and graph changes, and reconnection with a pending scan |
@@ -114,16 +137,22 @@ The observer suites cover [history](../observer/tests/history.rs),
 [startup](../observer/tests/startup.rs),
 [single readings](../observer/tests/observation.rs),
 [ordered events](../observer/tests/live.rs),
-[measurement comparisons](../observer/tests/comparison.rs),
-[saved profiles](../observer/tests/profiles.rs) and
-[simulated gain decisions](../observer/tests/simulation.rs).
-The simulations report what would be restored on synthetic traces without
-applying a gain. To focus on a suite during development, select its
-manifest and test target explicitly.
+[measurement comparisons](../observer/tests/comparison.rs) and
+[saved profiles](../observer/tests/profiles.rs). To focus on a suite
+during development, select its manifest and test target explicitly.
 
 ```sh
 cargo test --locked --manifest-path observer/Cargo.toml --test profiles
 ```
+
+For [favorite edits and reloads](../panel/src/backend.rs), start with two identities
+in one group and a second application in a disposable catalog. Star the
+group, reload without any open playbacks, remove the star and reload
+again. Check the saved key, member order, labels, criteria and the other
+application after each save. A failed write must leave the confirmed
+star unchanged. Exercise unknown keys at the root, application and
+identity levels. Check that the invalid file stays byte-for-byte intact
+and that discovery and valid history still work.
 
 The profile tests mix application and non-application keys, including
 typed masks, unknown types, malformed records, duplicates and the entry
@@ -158,12 +187,14 @@ bench below tests an actual relay disconnect after the scans have finished.
 Use a disposable graphical session with a fresh home and runtime directory.
 Keep the desktop session bus, audio sockets and personal files outside it.
 Build the panel and pass `--demo` explicitly. Running the executable without
-arguments starts normal observation.
+arguments starts normal observation. Keep `panel/frontend` and `panel/po`
+at their absolute build-time paths. Launch from another directory to
+check that the frontend loads its own modules, CSS and translations.
 
 ```sh
 out=$(mktemp -d)
 cargo build --locked --manifest-path panel/Cargo.toml --target-dir "$out"
-"$out/debug/volume-scout-panel" --demo
+(cd "$out" && ./debug/volume-scout-panel --demo)
 ```
 
 Confirm **Fictional data** and open **Demo** in the title bar. Check the
@@ -173,6 +204,85 @@ three tabs at the default size and in a wide window with sortable
 headings. On **Home**, choose **All**. Type `z`, narrow the
 window, type `e`, widen it and type `n` without clicking the search
 field again. Confirm that the query reads `zen`.
+
+In **Demo**, toggle **Terminal** with each palette. The gain gauges on
+**Home** and **Saved settings** switch between continuous and segmented
+bars. Check the same values and 1× markers in both styles. Repeat in
+high contrast. Check that the controls keep their positions and that
+focus, selected text, open details and scroll positions survive appearance
+changes. Close the demo and reopen it to confirm the preview resets.
+
+Resize until the navigation icons move above the labels. Try both sides
+of that transition with a longer translation and enlarged text. The
+labels should fit or wrap without clipping. At a constant width and
+text size, changing palette or style should leave the header and tabs
+in the same arrangement.
+
+### Check the application icon
+
+Use only the disposable session above. Before registration, open **About
+Volume Scout** from the demo menu and check for the blue magnifying glass,
+mint waveform and orange handle. Look for the same icon next to the
+window title in light and dark mode. Narrow the window until the compact
+header hides the icon, then widen it and check that the icon returns.
+The [isolated GTK bench](#integrated-gtk-panel) checks the bundled SVG
+lookup, independent application instances flag and both About APIs.
+
+With a private session bus and **no desktop audio sockets**, follow the
+[registration instructions](../README.md#add-the-desktop-launcher-optional)
+using a temporary absolute `XDG_DATA_HOME` and a build path containing a
+space. Include a pre-existing hicolor cache in the disposable directory.
+Check that a fresh GTK process resolves the installed SVG even without
+the frontend's extra search path. Run `desktop-file-validate` on the entry.
+From another directory,
+use `gtk4-launch io.github.alacasse.VolumeScout` twice. Verify two live
+windows with observation unavailable. Restart one after a language
+change and keep the other open. On X11, use `xprop` to compare
+`WM_CLASS` and `_GTK_APPLICATION_ID` with the desktop file stem and
+inspect `_NET_WM_ICON`. On Wayland, look for the same ID in the
+`xdg_toplevel.set_app_id` request with `WAYLAND_DEBUG=client`.
+Remove the registration and verify both files are gone. These checks
+alone cannot confirm how a particular shell renders the taskbar.
+
+### Check interface preferences
+
+Press **F10**. Open **Preferences**, **Keyboard Shortcuts** and **About
+Volume Scout** in turn. Check **Ctrl+,**, **Ctrl+?**, Escape and keyboard
+focus on return. Leave a pinned reference on Home and a selected profile
+key in Saved settings. Switch between **Light**, **Dark** and **Follow
+System**. Check the reference, meters, scroll position and ability to
+copy the same key. Repeat in high contrast and with 150% text at narrow,
+intermediate and wide sizes (try 360, 620 and 920 logical pixels).
+In the demo, language changes leave the current session in its initial
+language and both choices disappear on close.
+
+For persistence, use only the isolated display, a disposable home and
+XDG directories with no desktop sockets. Run the normal launcher there
+with an absent PipeWire socket. Start with a dark system and no
+[`panel.toml`](configuration.md#panel-interface). Confirm the file stays
+absent until a change. Choose **Light**, reopen and change the simulated
+desktop between light and dark. The window stays light. Repeat for
+**Dark**. Select **Follow System**, reopen under a light desktop and
+change its scheme again. Check that the window follows the change and
+high contrast works in every mode. Choose French and close immediately.
+On reopening, check GTK labels, a Rust diagnostic and the saved appearance.
+Test the reverse language change too.
+
+With only imported history, choose a different language and verify the
+prompt is in the window’s current language with **Later** focused and no
+journal warning. Try Escape, dismissing the dialog and **Later**. Confirm
+the choice persists, the window keeps polling and an appearance change
+alone does not prompt again. Switch back to the current language, then
+select a different one and choose **Restart Now**. Verify new GTK labels
+and a Rust diagnostic, a fresh observation, unchanged imported history
+and no change to another open instance. Repeat with **Follow System**.
+
+The [isolated GTK tests](#integrated-gtk-panel) use synthetic events
+to check the warning with hidden rows and events arriving while the
+prompt is open. Check that **Later** preserves Zen’s `#11` search, Gain
+filter and selected reception. A competing edit in another window must
+survive a failed save. Check for an explanatory message, no restart
+prompt, rollback to the last confirmed choices and continued observation.
 
 ### Resize the same card
 
@@ -252,8 +362,8 @@ example numbers identify steps in the fixture, not IDs shared by clients.
    each find the same row. Even under **Gain**, all four changes must
    appear together under one **Before** and **After** header. Check the
    opposite channel trends and the unchanged positions. With the search
-   and selection in place, switch between light, dark and high contrast
-   in the isolated display. Check that the
+   and selection in place, use **Preferences** to switch between light
+   and dark. Toggle high contrast in the simulated desktop. Check that the
    same reception numbers and filter are still selected on return.
    Step 53 repeats the reading without adding a row or
    changing the counts. At 54, select the new gain change from 0 to 1.
@@ -308,6 +418,32 @@ check the shared notification setting and attribution labels. Return to **Home**
 repeat the lookup from a playback's **Details**. Confirm that the source
 includes the playback number. Open **Saved settings** with Ctrl+3 and
 verify that the global search is independent of the card lookup.
+
+### Check direct link comparisons
+
+Use synthetic events on the isolated display. Repeat the checks in
+**History → Window** and in the application's **Journal**.
+
+1. Start playback #5 with one FL link to a synthetic USB speaker node.
+   At reception 111, keep FL and add FR to that node. Leave both states
+   unknown. Search for `#5`, choose **Links** and select that event.
+   With **Direct links** closed, expect one destination, a change from
+   one link to two, FR added, FL kept and both states unknown.
+2. Expand **Direct links**. Check reception 111 and the local port pairs
+   `FL [1] → FL [2]` and `FR [3] → FR [4]`. No previous reception number
+   is available for this comparison. Select part of a port label. Switch
+   palette, contrast and demo style. Check the filter, selection, focus,
+   selected text, scroll position and open disclosure.
+3. Replace only the input port while keeping the channel and total count.
+   Expect a removal and an addition with distinct port numbers. Try two
+   nodes with the same name and check that they remain separate. Remove
+   one of two parallel links between identical ports and check for one
+   removal and one retained link. Reordering alone must produce no event.
+4. Interrupt coverage, change the links and resume. Check that the
+   interruption leaves the inventory unknown and the resumption lists
+   observed links without inferring additions or removals across the gap.
+   Check both marker references on the next change. Compare with a
+   complete empty view, which should explicitly show no visible links.
 
 ### Check the other demo controls
 
@@ -438,8 +574,8 @@ end without gaps. Incomplete records, missing `end` or a failed process
 invalidate the run. Two openings for one member should retain distinct
 IDs. After measuring B at `0.75`, then A at `0.125`, closing A leaves B
 open. Closing B leaves the last measurement at `0.125`. Changing the
-profile from `0.25` to `1` must leave that reading, history (`0.4`) and
-the requested gain (`0.8`) intact. Closing the relay should make activity
+profile from `0.25` to `1` must leave that reading and the history value
+(`0.4`) intact. Closing the relay should make activity
 unknown until a fresh connection confirms the empty inventory in epoch 2.
 The driver injects both profile values. No WirePlumber process runs in
 this scenario.
@@ -518,16 +654,27 @@ establish that audio is audible.
 
 ### Integrated GTK panel
 
-Use the [isolated bench](#isolated-pipewire-bench) prerequisites, the
+Use the [panel runtime](#prerequisites), the
+[isolated bench](#isolated-pipewire-bench) prerequisites, the
 [direct link modules](#direct-playback-links), GTK with X11 support,
 `Xvfb`, `xkbcomp` and `pw-metadata`. The launcher also mounts system fonts,
 Adwaita and hicolor icons, GLib schemas and XKB data read-only.
-It checks the private display from the nested sandbox before starting
-the server. Stop if the display or isolation checks fail.
+It mounts the listed frontend and catalog inputs read-only at `/frontend`
+and `/po` and verifies the private display. From `/tmp` it starts the real
+demo entry point with and without explicit startup settings and checks
+two polls with synthetic replies each time. In a temporary resource copy,
+it verifies a third language's selector entry, long title, plural rule
+and outgoing preference request. It runs all [Python tests](../panel/frontend/tests)
+in the nested sandbox before starting the server. No skips are allowed
+there. Stop if the display or isolation checks fail.
 
 Build the panel **test executable** without running it. The launcher alone
-selects the ignored [integration test](../panel/src/bench.rs). Its hooks
-are compiled only for tests. If Xvfb is outside `/usr/bin`, pass
+selects the ignored [integration test](../panel/src/bench.rs). Use the
+same source tree for the executable and the frontend. The Rust trace
+hooks are compiled only for tests. The [GTK driver](../bench/gtk.py)
+runs the production Python event loop with its own test instrumentation.
+It communicates with the same Rust request handler as the desktop
+launcher over private pipes. If Xvfb is outside `/usr/bin`, pass
 `--xvfb /absolute/path/to/Xvfb` alongside `--panel`.
 
 ```bash
@@ -550,7 +697,8 @@ print(binary)
 ```
 
 The [driver](../bench/panel.py) compares the private graph with worker
-receptions, snapshots consumed by GTK and the displayed cards and history.
+receptions, snapshots taken from the worker, frames applied by GTK and
+the displayed cards and history.
 Two playbacks of the same application must keep distinct IDs.
 
 First the driver changes one setting on A at a time, restoring it before
@@ -634,7 +782,8 @@ tools/check all
 
 For backend changes, also run `tools/check audio-pipewire`,
 `tools/check native` and `tools/check cli` inside that export.
-For desktop changes, run `tools/check panel` there as well.
+For desktop changes, run `tools/check panel` there as well. The export
+must include `panel/desktop.py` and the SVG under `panel/frontend/icons`.
 Report the isolated bench separately from package checks.
 
 Report failures and missing prerequisites separately from passing checks.

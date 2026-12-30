@@ -5,8 +5,7 @@ use std::{
 };
 use volume_scout_core::{
     Activity, AppIdScope, ApplicationPreference, AudioProperties, Catalog, CatalogEntry, Criteria,
-    HistoryEntry, HistoryKey, Inheritance, MemberPreference, Playback, PlaybackId, Preferences,
-    Protection,
+    HistoryEntry, HistoryKey, MemberPreference, Playback, PlaybackId, Preferences,
 };
 use volume_scout_observer::load_history;
 
@@ -41,30 +40,21 @@ impl Drop for Temporary {
 
 fn preferences() -> Preferences {
     Preferences {
-        suspended: true,
         applications: vec![ApplicationPreference {
             key: "skyrim".into(),
             label: None,
             favorite: true,
-            protection: Protection {
-                enabled: true,
-                custom_gain: Some(0.8),
-            },
             members: [
-                (GAME, Inheritance::Inherit),
-                (
-                    AudioProperties {
-                        binary: Some("Launcher.exe"),
-                        ..GAME
-                    },
-                    Inheritance::Exclude,
-                ),
+                GAME,
+                AudioProperties {
+                    binary: Some("Launcher.exe"),
+                    ..GAME
+                },
             ]
             .into_iter()
-            .map(|(properties, inheritance)| MemberPreference {
+            .map(|properties| MemberPreference {
                 label: "Skyrim".into(),
                 criteria: Criteria::suggest(properties, SHARED).unwrap(),
-                inheritance,
             })
             .collect(),
         }],
@@ -110,7 +100,6 @@ fn history_load_preserves_choices_and_keeps_ambiguous_records_separate() {
             .all(|a| a.activity == Activity::Unknown)
     );
     assert_eq!(catalog.unattributed(), None);
-    assert_eq!(catalog.targets().count(), 0);
     assert_eq!(catalog.export_preferences().unwrap(), prefs);
     assert_eq!(catalog.history().len(), 2);
     assert_eq!(catalog.history()[0].title, "Past game or launcher");
@@ -124,8 +113,7 @@ fn history_load_preserves_choices_and_keeps_ambiguous_records_separate() {
         ]
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
-    catalog.set_suspended(false);
-    assert_eq!(catalog.targets().collect::<Vec<_>>(), [(game, 0.8)]);
+    assert_eq!(catalog.recognize(GAME).attributed_identity(), Some(game));
 }
 
 #[test]

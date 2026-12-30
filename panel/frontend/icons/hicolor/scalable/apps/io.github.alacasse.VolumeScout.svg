@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Volume Scout</title>
+  <defs>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#c0efff"/>
+      <stop offset=".5" stop-color="#80ceff"/>
+      <stop offset="1" stop-color="#479bf0"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="1" y2="0">
+      <stop stop-color="#317cc9"/>
+      <stop offset=".2" stop-color="#13589e"/>
+      <stop offset=".48" stop-color="#277bcf"/>
+      <stop offset=".8" stop-color="#1256aa"/>
+      <stop offset="1" stop-color="#398bd9"/>
+    </linearGradient>
+    <linearGradient id="handle" x1="0" x2="1" y1="1" y2="0">
+      <stop stop-color="#ee4e11"/>
+      <stop offset=".55" stop-color="#ff891b"/>
+      <stop offset=".82" stop-color="#ffb447"/>
+      <stop offset="1" stop-color="#ff912a"/>
+    </linearGradient>
+    <radialGradient id="lens" cx=".46" cy="0" r="1">
+      <stop stop-color="#1b539e"/>
+      <stop offset=".52" stop-color="#0c326d"/>
+      <stop offset="1" stop-color="#091742"/>
+    </radialGradient>
+    <linearGradient id="bezel" x2="0" y2="1">
+      <stop stop-color="#2776bc"/>
+      <stop offset="1" stop-color="#a6edff"/>
+    </linearGradient>
+    <linearGradient id="signal" x2="0" y2="1">
+      <stop stop-color="#99ffda"/>
+      <stop offset="1" stop-color="#37efb5"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-width="22">
+    <path stroke="#c24213" d="M85 87l26 26"/>
+    <path stroke="url(#handle)" d="M85 84l26 26"/>
+  </g>
+  <circle cx="54" cy="56" r="50" fill="url(#edge)"/>
+  <circle cx="54" cy="53" r="50" fill="url(#rim)"/>
+  <circle cx="54" cy="53" r="42" fill="url(#bezel)"/>
+  <circle cx="54" cy="53" r="40.5" fill="url(#lens)"/>
+  <path d="M28 47v12 M41 33v40 M54 42v22 M67 50v6 M80 45v16"
+        stroke="url(#signal)" stroke-width="8" stroke-linecap="round"/>
+</svg>

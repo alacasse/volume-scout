@@ -1,6 +1,6 @@
 use volume_scout_core::{
-    Activity, Application, Catalog, CatalogError, IdentityId, Inheritance, Membership, Playback,
-    PlaybackId, RestorationScope, SeparationChoice,
+    Activity, Application, Catalog, CatalogError, IdentityId, Membership, Playback, PlaybackId,
+    RestorationScope,
 };
 
 const GAME: IdentityId = IdentityId(2);
@@ -36,7 +36,7 @@ fn group_into(
     destination: Membership,
 ) -> Result<Application<'_>, CatalogError> {
     let preview = catalog.preview_group(identity, source, destination)?;
-    catalog.group(preview, Inheritance::Inherit)
+    catalog.group(preview)
 }
 
 fn detach(
@@ -46,7 +46,7 @@ fn detach(
     favorite: bool,
 ) -> Result<Application<'_>, CatalogError> {
     let preview = catalog.preview_separation(identity, source)?;
-    catalog.separate(preview, favorite, SeparationChoice::KeepRequest)
+    catalog.separate(preview, favorite)
 }
 
 fn playback(id: u64, identity: IdentityId) -> Playback {
@@ -161,13 +161,19 @@ fn launcher_star_is_retained_and_detached_choice_is_independent() {
     let mut catalog = game_catalog();
     let launcher = owner(&catalog, LAUNCHER);
     let (old_id, source) = (launcher.id, launcher.membership);
-    catalog.set_favorite(old_id, true).unwrap();
     let destination = owner(&catalog, GAME).membership;
-    let group = group_into(&mut catalog, LAUNCHER, source, destination).unwrap();
+    let join = catalog
+        .preview_group(LAUNCHER, source, destination)
+        .unwrap();
+    assert_eq!(join.identity(), LAUNCHER);
+    catalog.set_favorite(old_id, true).unwrap();
+    let group = catalog.group(join).unwrap();
     assert!(group.favorite);
     let (id, membership) = (group.id, group.membership);
+    let split = catalog.preview_separation(LAUNCHER, membership).unwrap();
+    assert_eq!(split.identity(), LAUNCHER);
     catalog.set_favorite(id, false).unwrap();
-    let detached = detach(&mut catalog, LAUNCHER, membership, true).unwrap();
+    let detached = catalog.separate(split, true).unwrap();
     assert!(detached.favorite);
     assert_ne!(detached.id, old_id);
     assert_eq!(detached.activity, Activity::Unknown);
@@ -297,18 +303,21 @@ fn returning_the_same_identity_does_not_revive_a_previous_selection() {
     let other = owner(&catalog, OTHER).membership;
     let group = group_into(&mut catalog, LAUNCHER, launcher, game).unwrap();
     let (id, old) = (group.id, group.membership);
-    let away = group_into(&mut catalog, LAUNCHER, old, other)
-        .unwrap()
-        .membership;
+    let split = catalog.preview_separation(LAUNCHER, old).unwrap();
+    let move_out = catalog.preview_group(LAUNCHER, old, other).unwrap();
+    let move_in = catalog.preview_group(OTHER, other, old).unwrap();
+    // Leave the other application untouched so each preview has just one stale side.
+    let away = catalog.separate(split, false).unwrap().membership;
     let remaining = owner(&catalog, GAME).membership;
     let back = group_into(&mut catalog, LAUNCHER, away, remaining)
         .unwrap()
         .membership;
 
-    assert_eq!(
-        detach(&mut catalog, LAUNCHER, old, true),
-        Err(CatalogError::StaleMembership(id))
-    );
+    let stale = CatalogError::StaleMembership(id);
+    assert_eq!(catalog.separate(split, true), Err(stale));
+    assert_eq!(catalog.group(move_in), Err(stale));
+    assert_eq!(catalog.group(move_out), Err(stale));
+    assert_eq!(owner(&catalog, OTHER).membership, other);
     assert_eq!(owner(&catalog, LAUNCHER).membership, back);
     assert_eq!(owner(&catalog, GAME).id, id);
     assert_eq!(catalog.active_or_favorite().count(), 0);

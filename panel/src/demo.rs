@@ -4,15 +4,11 @@ use crate::{
     i18n::Lang,
     model::Snapshot,
     recent::{self, Entry, Recent},
-    ui,
 };
-use gtk4::{self as gtk, EventControllerKey, PropagationPhase, gdk, glib, prelude::*};
-use libadwaita as adw;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::collections::BTreeMap;
 use volume_scout_core::{
     ApplicationPreference, AudioProperties, Catalog, Criteria, HistoryEntry, HistoryKey,
-    Inheritance, MemberPreference, Preferences, ProfileKey, ProfileScan, ProfileScope, Protection,
-    SavedProfile,
+    MemberPreference, Preferences, ProfileKey, ProfileScan, ProfileScope, SavedProfile,
 };
 use volume_scout_native::Change;
 use volume_scout_observer::{
@@ -65,116 +61,52 @@ fn zen_levels(step: u8) -> Levels {
     }
 }
 
-pub fn attach(window: &adw::Window, panel: &ui::Panel, lang: Lang, state: Rc<RefCell<Demo>>) {
-    let shortcuts = gtk::Grid::builder()
-        .row_spacing(8)
-        .column_spacing(16)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build();
-    let heading = gtk::Label::new(Some(
-        lang.tr("Demo · Fictional data", "Démo · Données fictives"),
-    ));
-    heading.add_css_class("heading");
-    shortcuts.attach(&heading, 0, 0, 2, 1);
-    for (row, (keys, action)) in [
-        ("Ctrl+E", lang.tr("Advance Zen", "Faire avancer Zen")),
-        ("Ctrl+G", "Gain"),
-        ("Ctrl+P", lang.tr("Mixing ceiling", "Plafond de mixage")),
-        ("Ctrl+L", lang.tr("Links", "Liaisons")),
-        ("Ctrl+I", lang.tr("Link tracking", "Suivi des liaisons")),
-        ("Ctrl+O", lang.tr("Connection", "Connexion")),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let key = gtk::Label::new(Some(keys));
-        key.add_css_class("monospace");
-        let label = gtk::Label::new(Some(action));
-        label.set_xalign(0.);
-        shortcuts.attach(&key, 0, row as i32 + 1, 1, 1);
-        shortcuts.attach(&label, 1, row as i32 + 1, 1, 1);
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Zen,
+    Studio,
+    Gain,
+    Ceiling,
+    Links,
+    Tracking,
+    Connection,
+}
+
+impl Demo {
+    pub fn apply(&mut self, action: Action) {
+        match action {
+            Action::Zen => self.advance_example(),
+            Action::Studio => {
+                self.add_studio();
+            }
+            Action::Gain => self.cycle_gain(),
+            Action::Ceiling => self.toggle_ceiling(),
+            Action::Links => self.cycle_links(),
+            Action::Tracking => self.toggle_link_tracking(),
+            Action::Connection => self.toggle_connection(),
+        }
     }
-    let studio = gtk::Button::with_label(lang.tr(
-        "Add Studio · 22 playbacks (Ctrl+S)",
-        "Ajouter Studio · 22 flux (Ctrl+S)",
-    ));
-    studio.add_css_class("suggested-action");
-    studio.set_visible(state.borrow().can_add_studio());
-    shortcuts.attach(&studio, 0, 7, 2, 1);
-    let popover = gtk::Popover::builder().child(&shortcuts).build();
-    let menu = gtk::MenuButton::builder()
-        .label(lang.tr("Demo", "Démo"))
-        .has_frame(false)
-        .tooltip_text(lang.tr("Demo shortcuts", "Raccourcis de démo"))
-        .popover(&popover)
-        .build();
-    menu.add_css_class("vs-header-action");
-    panel.add_demo_menu(&menu);
-
-    let add_studio = {
-        let state = state.clone();
-        let popover = popover.downgrade();
-        move |studio: &gtk::Button| {
-            if state.borrow_mut().add_studio() {
-                if let Some(popover) = popover.upgrade() {
-                    popover.popdown();
-                }
-                studio.set_visible(false);
-            }
-        }
-    };
-    studio.connect_clicked(add_studio.clone());
-
-    let keys = EventControllerKey::new();
-    keys.set_propagation_phase(PropagationPhase::Capture);
-    keys.connect_key_pressed(move |_, key, _, modifiers| {
-        if modifiers & gtk4::accelerator_get_default_mod_mask() != gdk::ModifierType::CONTROL_MASK {
-            return glib::Propagation::Proceed;
-        }
-        match key.to_lower() {
-            gdk::Key::e => state.borrow_mut().advance_example(),
-            gdk::Key::s => add_studio(&studio),
-            gdk::Key::g => state.borrow_mut().cycle_gain(),
-            gdk::Key::p => state.borrow_mut().toggle_ceiling(),
-            gdk::Key::l => state.borrow_mut().cycle_links(),
-            gdk::Key::i => state.borrow_mut().toggle_link_tracking(),
-            gdk::Key::o => {
-                state.borrow_mut().toggle_connection();
-                let available = state.borrow().can_add_studio();
-                studio.set_visible(available);
-            }
-            _ => return glib::Propagation::Proceed,
-        }
-        glib::Propagation::Stop
-    });
-    window.add_controller(keys);
 }
 
 fn catalog(lang: Lang) -> Catalog {
     let applications = [
-        (CHROMIUM, "Chromium", true, None),
-        (MUSIC, "YouTube Music Desktop App", false, None),
-        (ARDOUR, "Ardour", true, None),
-        (FIREFOX, "Firefox", false, Some(1.)),
-        ("org.videolan.VLC", "VLC", false, Some(0.75)),
-        ("org.audacityteam.Audacity", "Audacity", false, None),
-        ("org.kde.kdenlive", "Kdenlive", false, None),
-        ("org.gnome.Podcasts", "Podcasts", false, None),
-        (ZEN, ZEN_NAME, false, None),
-        (STUDIO, "Studio", false, None),
+        (CHROMIUM, "Chromium", true),
+        (MUSIC, "YouTube Music Desktop App", false),
+        (ARDOUR, "Ardour", true),
+        (FIREFOX, "Firefox", false),
+        ("org.videolan.VLC", "VLC", false),
+        ("org.audacityteam.Audacity", "Audacity", false),
+        ("org.kde.kdenlive", "Kdenlive", false),
+        ("org.gnome.Podcasts", "Podcasts", false),
+        (ZEN, ZEN_NAME, false),
+        (STUDIO, "Studio", false),
     ]
     .into_iter()
-    .map(|(id, name, favorite, target)| ApplicationPreference {
+    .map(|(id, name, favorite)| ApplicationPreference {
         key: id.into(),
         label: None,
         favorite,
-        protection: Protection {
-            enabled: target.is_some(),
-            custom_gain: target,
-        },
         members: vec![MemberPreference {
             label: name.into(),
             criteria: Criteria::new(AudioProperties {
@@ -183,26 +115,21 @@ fn catalog(lang: Lang) -> Catalog {
                 ..Default::default()
             })
             .unwrap(),
-            inheritance: Inheritance::Inherit,
         }],
     })
     .collect();
-    let mut catalog = Catalog::from_preferences(Preferences {
-        suspended: true,
-        applications,
-    })
-    .unwrap();
+    let mut catalog = Catalog::from_preferences(Preferences { applications }).unwrap();
     catalog
         .replace_history(&[
             HistoryEntry {
                 key: HistoryKey::AppName("Player".into()),
-                title: lang.tr("Media player", "Lecteur multimédia").into(),
+                title: lang.tr("Media player").into(),
                 gain: Some(0.65),
                 mute: Some(false),
             },
             HistoryEntry {
                 key: HistoryKey::AppName("Browser".into()),
-                title: lang.tr("Browser", "Navigateur").into(),
+                title: lang.tr("Browser").into(),
                 gain: Some(0.9),
                 mute: None,
             },
@@ -553,7 +480,7 @@ impl Demo {
             saves: self.saves,
             scanning: self.scanning,
         };
-        // Publish one busy frame, then the completed scan on the next GTK tick.
+        // Publish one busy frame, then the completed scan on the next poll.
         self.dirty = self.scanning;
         if self.scanning {
             self.refreshed = !self.refreshed;
@@ -653,15 +580,11 @@ impl Demo {
         for serial in (1..=4).chain(ZEN_STREAMS) {
             self.stereo_node(serial, NodeKind::Playback, None);
         }
-        self.stereo_node(
-            SPEAKERS,
-            NodeKind::Sink,
-            Some(self.lang.tr("Speakers", "Haut-parleurs")),
-        );
+        self.stereo_node(SPEAKERS, NodeKind::Sink, Some(self.lang.tr("Speakers")));
         self.stereo_node(
             FILTER,
             NodeKind::Intermediate,
-            Some(self.lang.tr("Equalizer", "Égaliseur")),
+            Some(self.lang.tr("Equalizer")),
         );
         self.stereo_links(FIRST_SPEAKERS, 1, SPEAKERS, LinkState::Active);
         self.stereo_links(SECOND_SPEAKERS, 2, SPEAKERS, LinkState::Active);
@@ -669,7 +592,7 @@ impl Demo {
         self.event(Event::Graph(GraphEvent::Ready));
     }
 
-    fn can_add_studio(&self) -> bool {
+    pub fn can_add_studio(&self) -> bool {
         !self.studio && !self.live.disconnected()
     }
 
@@ -687,7 +610,7 @@ impl Demo {
         self.stereo_node(
             USB_HEADPHONES,
             NodeKind::Sink,
-            Some(self.lang.tr("USB headphones", "Casque USB")),
+            Some(self.lang.tr("USB headphones")),
         );
         for serial in STUDIO_STREAMS {
             let stream = self.stream(serial);
@@ -743,11 +666,7 @@ impl Demo {
         }
         self.step = match self.step {
             Step::Speakers => {
-                self.stereo_node(
-                    HEADPHONES,
-                    NodeKind::Sink,
-                    Some(self.lang.tr("Headphones", "Casque")),
-                );
+                self.stereo_node(HEADPHONES, NodeKind::Sink, Some(self.lang.tr("Headphones")));
                 // Alternate both observed orders. History sees every transition
                 // even when the two destinations overlap for less than a frame.
                 let remove_first = self.generation.is_multiple_of(2);
@@ -804,7 +723,7 @@ mod tests {
 
     #[test]
     fn studio_adds_22_comparable_openings_without_changing_zen() {
-        let mut demo = Demo::new(Lang::Fr);
+        let mut demo = Demo::new(crate::i18n::FR);
         let before = demo.take().unwrap();
         assert!(demo.can_add_studio());
         assert!(demo.add_studio());
@@ -888,7 +807,7 @@ mod tests {
         assert_eq!(back.recent, changed.recent);
         assert!(!demo.can_add_studio());
 
-        let mut offline_first = Demo::new(Lang::En);
+        let mut offline_first = Demo::new(crate::i18n::EN);
         offline_first.toggle_connection();
         assert!(!offline_first.can_add_studio());
         assert!(!offline_first.add_studio());
@@ -898,7 +817,7 @@ mod tests {
 
     #[test]
     fn zen_profiles_match_both_supplied_criteria_without_claiming_ownership() {
-        let mut demo = Demo::new(Lang::En);
+        let mut demo = Demo::new(crate::i18n::EN);
         let initial = demo.take().unwrap();
         let member = &zen(&initial).members[0];
         let criteria = member.criteria.as_ref().unwrap().properties();
@@ -947,7 +866,7 @@ mod tests {
     #[test]
     fn zen_example_keeps_every_reading_of_the_third_playback_between_frames() {
         use FieldChange::{Changed, Interrupted, Resumed, Unchanged};
-        let mut demo = Demo::new(Lang::En);
+        let mut demo = Demo::new(crate::i18n::EN);
         let initial = demo.take().unwrap();
         let open = zen(&initial).open.as_ref().unwrap();
         assert_eq!(open.len(), 4);
@@ -1027,7 +946,7 @@ mod tests {
 
     #[test]
     fn current_positions_follow_the_opening_and_disappear_on_gaps() {
-        let mut demo = Demo::new(Lang::En);
+        let mut demo = Demo::new(crate::i18n::EN);
         let frame = demo.take().unwrap();
         let ids: Vec<_> = zen(&frame).open.iter().flatten().map(|p| p.id).collect();
         for step in 42..=51 {
@@ -1051,7 +970,7 @@ mod tests {
     #[test]
     fn zen_vectors_and_maps_change_independently_and_repeats_update_the_reference() {
         use FieldChange::{Changed, Interrupted, Resumed, Unchanged, Unknown};
-        let mut demo = Demo::new(Lang::Fr);
+        let mut demo = Demo::new(crate::i18n::FR);
         for _ in 42..=45 {
             demo.advance_example();
         }
@@ -1094,7 +1013,7 @@ mod tests {
     #[test]
     fn partial_first_opening_keeps_second_opening_changes_and_resumes_without_a_delta() {
         use crate::recent::Marker;
-        let mut demo = Demo::new(Lang::En);
+        let mut demo = Demo::new(crate::i18n::EN);
         let initial = demo.take().unwrap();
         let open = chromium(&initial).open.as_ref().unwrap();
         let (a, b) = (open[0].id, open[1].id);
@@ -1139,7 +1058,7 @@ mod tests {
 
     #[test]
     fn one_opening_moves_in_both_orders_without_touching_mixer_readings() {
-        let mut demo = Demo::new(Lang::Fr);
+        let mut demo = Demo::new(crate::i18n::FR);
         let initial = demo.take().unwrap();
         let open = chromium(&initial).open.as_ref().unwrap();
         let (a, b) = (open[0].id, open[1].id);
@@ -1220,7 +1139,7 @@ mod tests {
 
     #[test]
     fn direct_links_distinguish_coverage_states_channels_and_namesakes() {
-        let lang = Lang::En;
+        let lang = crate::i18n::EN;
         let mut demo = Demo::new(lang);
         let initial = demo.take().unwrap();
         let paths = &initial.snapshot.connections;
@@ -1248,7 +1167,7 @@ mod tests {
         view.destinations[0].node.name = None;
         view.destinations[1].node.name = Some("  ".into());
         view.coverage = Coverage::Partial;
-        let french = Lang::Fr.connections(Some(&view));
+        let french = crate::i18n::FR.connections(Some(&view));
         assert!(french.contains("Vue partielle"));
         assert_eq!(french.matches("Sans nom").count(), 2);
         view.destinations.clear();
@@ -1260,7 +1179,7 @@ mod tests {
 
     #[test]
     fn compact_link_state_precedes_long_names_in_both_languages() {
-        let mut demo = Demo::new(Lang::En);
+        let mut demo = Demo::new(crate::i18n::EN);
         let initial = demo.take().unwrap();
         let id = chromium(&initial).open.as_ref().unwrap()[0].id;
         let mut view = initial.snapshot.connections[&id].clone();
@@ -1272,16 +1191,16 @@ mod tests {
             for link in &mut view.destinations[0].links {
                 link.state = state;
             }
-            assert!(Lang::En.connections(Some(&view)).starts_with(en));
-            assert!(Lang::Fr.connections(Some(&view)).starts_with(fr));
+            assert!(crate::i18n::EN.connections(Some(&view)).starts_with(en));
+            assert!(crate::i18n::FR.connections(Some(&view)).starts_with(fr));
             view.destinations[0].links[0].state = LinkState::Active;
             assert!(
-                Lang::En
+                crate::i18n::EN
                     .connections(Some(&view))
                     .starts_with("Mixed states")
             );
             assert!(
-                Lang::Fr
+                crate::i18n::FR
                     .connections(Some(&view))
                     .starts_with("États différents")
             );
@@ -1290,7 +1209,7 @@ mod tests {
 
     #[test]
     fn stable_frame_keeps_openings_last_reading_and_stored_values_separate() {
-        let mut demo = Demo::new(Lang::Fr);
+        let mut demo = Demo::new(crate::i18n::FR);
         let frame = demo.take().unwrap();
         assert!(demo.take().is_none());
         assert_eq!(frame.status, ConnectionStatus::Ready);
@@ -1310,13 +1229,12 @@ mod tests {
         assert!(data.profiles.iter().any(|(profile, owner)| *owner
             == Some(inactive.members[0].identity.id)
             && profile.gain == Some(1.25)));
-        assert!(data.suspended && data.apps.iter().any(|a| a.protection.enabled));
         assert_eq!(data.history[0].title, "Lecteur multimédia");
     }
 
     #[test]
     fn favorite_and_profile_refresh_are_independent_and_session_local() {
-        let mut demo = Demo::new(Lang::En);
+        let mut demo = Demo::new(crate::i18n::EN);
         let initial = demo.take().unwrap();
         let app = chromium(&initial);
         demo.send(Command::Favorite(app.id, false));
@@ -1332,12 +1250,12 @@ mod tests {
         assert_eq!(done.snapshot.history, initial.snapshot.history);
         assert_eq!(done.recent, initial.recent);
         assert!(demo.take().is_none());
-        assert!(chromium(&Demo::new(Lang::En).take().unwrap()).favorite);
+        assert!(chromium(&Demo::new(crate::i18n::EN).take().unwrap()).favorite);
     }
 
     #[test]
     fn ceiling_round_trip_preserves_gain_history_between_frames() {
-        let mut demo = Demo::new(Lang::En);
+        let mut demo = Demo::new(crate::i18n::EN);
         let initial = demo.take().unwrap();
         let open = chromium(&initial).open.as_ref().unwrap();
         assert_eq!(open[0].ceiling, Some(10.));
@@ -1391,7 +1309,7 @@ mod tests {
 
     #[test]
     fn gain_history_stays_bounded_and_never_bridges_unknown_or_reconnected_openings() {
-        let mut demo = Demo::new(Lang::En);
+        let mut demo = Demo::new(crate::i18n::EN);
         let initial = demo.take().unwrap();
         assert_eq!(initial.recent.len(), 200);
         let firefox = initial

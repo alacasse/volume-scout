@@ -6,6 +6,7 @@ use volume_scout_native::Session;
 
 #[derive(Debug)]
 pub enum SaveError {
+    Unavailable,
     UnknownApplication,
     Export(PreferenceError),
     File(Vec<Diagnostic>),
@@ -32,9 +33,8 @@ pub fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::{Lang, diagnostics::describe};
+    use crate::i18n::diagnostics::describe;
     use std::fs;
-    use volume_scout_config::LoadError;
     use volume_scout_core::Catalog;
     use volume_scout_core::{AudioProperties, Criteria, IdentityId};
 
@@ -77,8 +77,8 @@ mod tests {
         let (mut session, id) = discovery();
         fs::write(&path, "version = 2").unwrap();
         let error = save(&mut session, &mut config, id, true).unwrap_err();
-        assert!(error.describe(Lang::Fr).contains("Redémarrez"));
-        assert!(error.describe(Lang::En).contains("Restart"));
+        assert!(error.describe(crate::i18n::FR).contains("Redémarrez"));
+        assert!(error.describe(crate::i18n::EN).contains("Restart"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "version = 2");
         let app = session.catalog().applications().next().unwrap();
         assert!(!app.favorite);
@@ -90,12 +90,19 @@ mod tests {
     fn invalid_preferences_report_the_file_property_and_position_in_both_languages() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        fs::write(&path, "version = 1\n[protection]\nsuspended = 1\n").unwrap();
-        let LoadError::BlockManagedCorrections(errors) = Config::load(&path).unwrap_err();
-        for (lang, expected) in [(Lang::Fr, "sans guillemets"), (Lang::En, "without quotes")] {
+        fs::write(
+            &path,
+            "version = 1\n[applications.radio]\nfavorite = 1\nidentities = [{name = 'Radio'}]\n",
+        )
+        .unwrap();
+        let errors = Config::load(&path).unwrap_err();
+        for (lang, expected) in [
+            (crate::i18n::FR, "sans guillemets"),
+            (crate::i18n::EN, "without quotes"),
+        ] {
             let message = describe(lang, &errors);
-            assert!(message.contains("config.toml:3:13"), "{message}");
-            assert!(message.contains("protection.suspended"));
+            assert!(message.contains("config.toml:3:12"), "{message}");
+            assert!(message.contains("applications.radio.favorite"));
             assert!(message.contains(expected));
         }
     }

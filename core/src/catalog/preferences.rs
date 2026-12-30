@@ -2,21 +2,19 @@
 use std::collections::BTreeMap;
 
 use super::{ApplicationId, Catalog, Entry, Identity};
-use crate::{Compatibility, Criteria, IdentityId, Inheritance, Protection};
+use crate::{Compatibility, Criteria, IdentityId};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Preferences {
-    pub suspended: bool,
     pub applications: Vec<ApplicationPreference>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationPreference {
     pub key: String,
     /// None follows the first member's label, even after a move.
     pub label: Option<String>,
     pub favorite: bool,
-    pub protection: Protection,
     pub members: Vec<MemberPreference>,
 }
 
@@ -24,7 +22,6 @@ pub struct ApplicationPreference {
 pub struct MemberPreference {
     pub label: String,
     pub criteria: Criteria,
-    pub inheritance: Inheritance,
 }
 
 /// Positions are zero-based within the snapshot. Missing criteria can
@@ -39,9 +36,6 @@ pub enum PreferenceError {
         first: usize,
     },
     EmptyGroup {
-        application: usize,
-    },
-    InvalidGain {
         application: usize,
     },
     MissingCriteria {
@@ -97,13 +91,6 @@ impl Compatibility {
             }
             if app.members.is_empty() {
                 errors.push(PreferenceError::EmptyGroup { application });
-            }
-            if app
-                .protection
-                .custom_gain
-                .is_some_and(|gain| !(0.0..=1.0).contains(&gain))
-            {
-                errors.push(PreferenceError::InvalidGain { application });
             }
             for (member, source) in app.members.iter().enumerate() {
                 let properties = source.criteria.properties();
@@ -207,21 +194,16 @@ impl Catalog {
                 members.push(MemberPreference {
                     label: source.label.clone(),
                     criteria: criteria.clone(),
-                    inheritance: source.inheritance,
                 });
             }
             applications.push(ApplicationPreference {
                 key,
                 label: entry.label.clone(),
                 favorite,
-                protection: entry.protection,
                 members,
             });
         }
-        let snapshot = Preferences {
-            suspended: self.suspended,
-            applications,
-        };
+        let snapshot = Preferences { applications };
         snapshot.validate_with(self.compatibility)?;
         Ok(snapshot)
     }
@@ -246,7 +228,6 @@ impl Compatibility {
                 identities.push(Identity {
                     id,
                     label: member.label,
-                    inheritance: member.inheritance,
                 });
             }
             known.insert(
@@ -256,7 +237,6 @@ impl Compatibility {
                     label: app.label,
                     identities,
                     revision: 0,
-                    protection: app.protection,
                     favorite: app.favorite,
                     playbacks: vec![],
                 },
@@ -268,7 +248,6 @@ impl Compatibility {
             criteria,
             history: Vec::new(),
             profiles: Default::default(),
-            suspended: snapshot.suspended,
             unattributed: None,
             last_live: BTreeMap::new(),
             last_ceiling: BTreeMap::new(),

@@ -1,0 +1,73 @@
+.vs-profiles .vs-secondary { font-size: 0.94em; }
+.vs-profiles .vs-profile-name { font-size: 1.16em; font-weight: 700; }
+.vs-profiles .vs-profile-key { font-family: monospace; font-size: 0.9em; }
+.vs-profiles .vs-factor { font-family: monospace; font-size: 1.16em; font-weight: 650; }
+.vs-profiles .vs-silent { font-weight: 650; }
+.vs-profiles .vs-heading { padding-left: 17px; font-weight: 750; font-size: 1.5em; letter-spacing: -0.55px; }
+.vs-profiles .vs-refresh { margin-right: 12px; border-radius: 4px; padding: 3px 5px; }
+.vs-profiles .vs-intro { padding: 10px 17px 13px; }
+.vs-profiles .vs-scan {
+    padding: 8px 15px; min-height: 25px; border-radius: 0;
+    border-top: 1px solid currentColor; border-bottom: 1px solid currentColor;
+}
+.vs-profiles .vs-scan image { margin-top: 4px; }
+.vs-profiles .vs-origin {
+    border-radius: 0; border-left: 4px solid currentColor;
+    box-shadow: none; border-bottom: 1px solid currentColor;
+}
+.vs-profiles .vs-criteria flowboxchild { padding: 0; }
+.vs-profiles .vs-criteria button { border-radius: 4px; padding: 4px 10px; min-height: 24px; font-size: 0.94em; }
+.vs-profiles .vs-all { padding: 4px 8px; min-height: 22px; font-size: 0.94em; }
+.vs-profiles .vs-columns,
+.vs-profiles .vs-record { border-bottom: 1px solid currentColor; padding: 0 17px; }
+.vs-profiles .vs-columns { min-height: 36px; font-size: 0.94em; font-weight: 620; }
+.vs-profiles .vs-record { min-height: 69px; padding: 8px 17px; }
+.vs-profiles .vs-record menubutton button { padding: 1px; min-height: 18px; min-width: 18px; }
+.vs-profiles .vs-hint { padding: 12px 17px 0; }
+.vs-profiles .vs-narrow .vs-find { padding: 8px 17px 0; }
+.vs-panel.vs-high-contrast .vs-profiles .vs-profile-gauge { color: alpha(currentColor, 0.22); }
+.vs-panel.vs-high-contrast .vs-profiles .vs-profile-gauge > * { color: @window_fg_color; }
+
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-refresh { color: #212528; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-refresh:not(:hover):not(:active) { background: transparent; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-refresh:disabled { color: #545b60; opacity: 1; filter: none; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-intro,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-record menubutton button { color: #545b60; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-scan,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-columns,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-record { border-color: #c8cbca; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-scan:not(.vs-amber) { background: #e8eae9; color: #545b60; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-origin {
+    border-left-color: #ef510f; background: #f5f6f5; border-bottom-color: #c8cbca; color: #212528;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-criteria button:checked { background: #303538; color: white; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-columns { background: #f5f6f5; color: #545b60; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-silent { color: #93282c; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles button:focus-visible {
+    outline: 2px solid #1e599f; outline-offset: -3px;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-criteria button:checked:focus-visible { outline-color: white; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-profile-gauge { color: #c7ccca; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-profiles .vs-profile-gauge > * { color: #51585a; }
+
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-scan,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-columns,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-record { border-color: #464850; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-origin {
+    border-left-color: #94bdff; border-bottom-color: #464850; background: #27282d; color: #f4f4f6;
+}
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-columns,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-scan:not(.vs-amber) { background: #27282d; color: #b9bdc8; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-silent { color: #ffcdc5; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-profile-gauge { color: #51545d; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-profile-gauge > * { color: #94bdff; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles button.vs-accent:not(.flat) { background: #303238; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles button.vs-accent:hover { background: #3d4048; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles button.vs-accent:disabled,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles button.vs-accent:disabled label { color: #9fa4b0; filter: none; opacity: 1; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles .vs-criteria button:checked {
+    background: #304563; color: #f4f4f6; box-shadow: inset 0 0 0 1px #94bdff;
+}
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-profiles button:focus-visible {
+    outline: 2px solid #94bdff; outline-offset: -3px;
+}

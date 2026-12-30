@@ -1,162 +1,185 @@
 mod backend;
 #[cfg(test)]
 mod bench;
+mod cards;
 mod demo;
 mod favorites;
+mod history;
 mod i18n;
 mod model;
+mod preferences;
+mod profiles;
+mod projection;
+mod protocol;
 mod recent;
-mod ui;
 
-use backend::{Backend, Command, Update};
-use gtk4::glib;
 use i18n::Lang;
-use libadwaita::{self as adw, prelude::*};
-use std::{cell::RefCell, ffi::OsString, rc::Rc, time::Duration};
+use protocol::serve;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{
+    ffi::OsString,
+    io::{self, BufReader},
+    path::Path,
+    process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
     Live,
     Demo,
+    Stdio { demo: bool },
     Help,
 }
 
 impl Mode {
     fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Self> {
-        match (args.next(), args.next()) {
-            (None, None) => Some(Self::Live),
-            (Some(arg), None) if arg == "--demo" => Some(Self::Demo),
-            (Some(arg), None) if arg == "--help" || arg == "-h" => Some(Self::Help),
+        match (args.next(), args.next(), args.next()) {
+            (None, None, None) => Some(Self::Live),
+            (Some(arg), None, None) if arg == "--demo" => Some(Self::Demo),
+            (Some(arg), None, None) if arg == "--help" || arg == "-h" => Some(Self::Help),
+            (Some(arg), None, None) if arg == "--stdio" => Some(Self::Stdio { demo: false }),
+            (Some(a), Some(b), None) if a == "--stdio" && b == "--demo" => {
+                Some(Self::Stdio { demo: true })
+            }
             _ => None,
         }
     }
 }
 
-enum Source {
-    Live(Backend),
-    Demo(Rc<RefCell<demo::Demo>>),
-}
-
-impl Source {
-    fn send(&self, command: Command) {
-        match self {
-            Self::Live(worker) => worker.send(command),
-            Self::Demo(demo) => demo.borrow_mut().send(command),
-        }
-    }
-
-    fn take(&self) -> Option<Update> {
-        match self {
-            Self::Live(worker) => worker.take(),
-            Self::Demo(demo) => demo.borrow_mut().take(),
-        }
-    }
-}
-
 fn usage(lang: Lang) -> &'static str {
-    lang.tr(
-        "Usage: volume-scout-panel [--demo]\n  --demo  Use fictional data and keep favorites in memory.\n          Ctrl+S adds Studio with 22 playbacks.\n          Ctrl+E advances the Zen example. Ctrl+G changes the gain. Ctrl+P toggles the mixing ceiling between 10× and 0.5×.\n          Ctrl+L changes the first Chromium playback’s links.\n          Speakers → headphones → no visible links → speakers.\n          Ctrl+I switches the first Chromium playback between partial and complete link observation.\n          Ctrl+O disconnects or reconnects.",
-        "Utilisation : volume-scout-panel [--demo]\n  --demo  Utiliser des données fictives et garder les favoris en mémoire.\n          Ctrl+S ajoute Studio avec 22 flux.\n          Ctrl+E avance l’exemple de Zen. Ctrl+G change le gain. Ctrl+P fait alterner le plafond de mixage entre 10× et 0,5×.\n          Ctrl+L change les liaisons de la première lecture de Chromium.\n          Haut-parleurs → casque → aucune liaison visible → haut-parleurs.\n          Ctrl+I alterne entre observation partielle et complète des liaisons de la première lecture de Chromium.\n          Ctrl+O coupe ou rétablit la connexion.",
-    )
+    lang.tr("Usage: volume-scout-panel [--demo]\n  --demo  Use fictional data and keep favorites in memory.\n          Ctrl+S adds Studio with 22 playbacks.\n          Ctrl+E advances the Zen example. Ctrl+G changes the gain. Ctrl+P toggles the mixing ceiling between 10× and 0.5×.\n          Ctrl+L changes the first Chromium playback’s links.\n          Speakers → headphones → no visible links → speakers.\n          Ctrl+I switches the first Chromium playback between partial and complete link observation.\n          Ctrl+O disconnects or reconnects.")
 }
 
-fn main() -> glib::ExitCode {
-    glib::set_application_name("Volume Scout");
-    let lang = Lang::current();
-    #[cfg(not(test))]
-    let mode = Mode::parse(std::env::args_os().skip(1));
-    #[cfg(test)]
-    let mode = Some(Mode::Live); // The test harness consumes its own arguments.
-    let usage = usage(lang);
-    let Some(mode) = mode else {
-        eprintln!("{usage}");
-        return glib::ExitCode::FAILURE;
-    };
-    if mode == Mode::Help {
-        println!("{usage}");
-        return glib::ExitCode::SUCCESS;
+struct Window {
+    child: Child,
+    input: BufReader<ChildStdout>,
+    output: ChildStdin,
+    session: protocol::Session,
+    lang: Lang,
+}
+
+// Development builds use the frontend from the same source tree. Never
+// resolve code relative to the caller's working directory or PYTHONPATH.
+fn spawn(preferences: preferences::Preferences, demo: bool) -> io::Result<Window> {
+    let lang = preferences.lang;
+    let frontend = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend");
+    if !frontend.is_absolute() || !frontend.join("__main__.py").is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            lang.tr("Panel frontend missing from the build source tree."),
+        ));
     }
-    if adw::init().is_err() {
-        eprintln!("{}", lang.display_error());
-        return glib::ExitCode::FAILURE;
+    let mut command = Command::new("python3");
+    command.args(["-I", "-B"]).arg(frontend);
+    if demo {
+        command.arg("--demo");
     }
-    let window = adw::Window::builder()
-        .title(if mode == Mode::Demo {
-            lang.tr("Volume Scout — Demo", "Volume Scout — Démo")
-        } else {
-            "Volume Scout"
-        })
-        .default_width(920)
-        .default_height(740)
-        .build();
-    let main_loop = glib::MainLoop::new(None, false);
-    let backend = if mode == Mode::Demo {
-        Ok(Source::Demo(Rc::new(RefCell::new(demo::Demo::new(lang)))))
-    } else {
-        Backend::start().map(Source::Live)
-    }
-    .map(Rc::new);
-    let weak = backend.as_ref().ok().map(Rc::downgrade);
-    let mut panel = ui::Panel::new(
+    let mut child = command
+        .arg("--preferences")
+        .arg(preferences.startup().to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let input = BufReader::new(child.stdout.take().unwrap());
+    let output = child.stdin.take().unwrap();
+    Ok(Window {
+        child,
+        input,
+        output,
         lang,
-        Rc::new(move |command| {
-            if let Some(worker) = weak.as_ref().and_then(|w| w.upgrade()) {
-                worker.send(command);
-            }
-        }),
-    );
-    window.set_content(Some(&panel.root));
-    window.add_controller(panel.navigation_keys());
-    if let Ok(source) = &backend
-        && let Source::Demo(state) = source.as_ref()
-    {
-        panel.set_demo();
-        demo::attach(&window, &panel, lang, state.clone());
-        panel.tick(source.take());
+        session: protocol::Session::window(preferences, demo),
+    })
+}
+
+impl Window {
+    fn replacement(expected: Lang) -> io::Result<Self> {
+        let preferences = preferences::Preferences::open(false);
+        if !preferences.can_restart_as(expected) {
+            return Err(io::Error::other("Saved language no longer available"));
+        }
+        let mut next = spawn(preferences, false)?;
+        if let Err(error) = next.ready() {
+            let _ = next.child.kill();
+            let _ = next.child.wait();
+            return Err(error);
+        }
+        Ok(next)
     }
-    let quit = main_loop.clone();
-    let save = panel.save.clone();
-    window.connect_close_request(move |_| {
-        if !save.allow_close() {
-            return glib::Propagation::Stop;
+
+    fn ready(&mut self) -> io::Result<()> {
+        let timeout = Timespec {
+            tv_sec: 10,
+            tv_nsec: 0,
+        };
+        let mut fds = [PollFd::new(self.input.get_ref(), PollFlags::IN)];
+        if poll(&mut fds, Some(&timeout))? == 0 {
+            return Err(io::Error::other("Panel startup timed out"));
         }
-        quit.quit();
-        glib::Propagation::Proceed
-    });
-    let timer = match backend {
-        Ok(ref worker) => {
-            let worker = worker.clone();
-            let window = window.clone();
-            Some(glib::timeout_add_local(
-                Duration::from_millis(40),
-                move || {
-                    #[cfg(test)]
-                    if !bench::before_tick(&window) {
-                        return glib::ControlFlow::Continue;
-                    }
-                    let update = worker.take();
-                    #[cfg(test)]
-                    bench::consume(update.as_ref());
-                    panel.tick(update);
-                    if panel.save.should_close() {
-                        window.close();
-                    }
-                    glib::ControlFlow::Continue
-                },
-            ))
+        self.session.ready(&mut self.input, &mut self.output)
+    }
+}
+
+fn launch(demo: bool) -> io::Result<()> {
+    let mut window = spawn(preferences::Preferences::open(demo), demo)?;
+    loop {
+        let Window {
+            mut child,
+            input,
+            output,
+            session,
+            lang,
+        } = window;
+        let mut next = None;
+        // Hold this worker and its pipes until the replacement can observe.
+        let result = protocol::run(session, input, output, |expected| {
+            next = Some(Window::replacement(expected)?);
+            Ok(())
+        });
+        if result.is_err() {
+            let _ = child.kill();
         }
-        Err(error) => {
-            panel.failed(error);
-            None
+        let status = child.wait();
+        if let Some(replacement) = next {
+            // Even if the previous window lost its pipe, keep serving the
+            // replacement that already started successfully.
+            window = replacement;
+            continue;
         }
+        result?;
+        let status = status?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "{} ({status})",
+                lang.tr("Panel frontend failed")
+            )));
+        }
+        return Ok(());
+    }
+}
+
+fn main() -> ExitCode {
+    let result = match Mode::parse(std::env::args_os().skip(1)) {
+        None => {
+            eprintln!("{}", usage(Lang::current()));
+            return ExitCode::FAILURE;
+        }
+        Some(Mode::Help) => {
+            println!("{}", usage(Lang::current()));
+            return ExitCode::SUCCESS;
+        }
+        Some(Mode::Stdio { demo }) => serve(
+            Lang::current(),
+            demo,
+            io::stdin().lock(),
+            io::stdout().lock(),
+        ),
+        Some(mode) => launch(mode == Mode::Demo),
     };
-    window.present();
-    main_loop.run();
-    if let Some(timer) = timer {
-        timer.remove();
+    if let Err(error) = result {
+        eprintln!("Volume Scout: {error}");
+        return ExitCode::FAILURE;
     }
-    // The last worker handle drops after leaving GTK, joining pending writes.
-    glib::ExitCode::SUCCESS
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -168,7 +191,7 @@ mod cli {
 
     #[test]
     fn demo_help_lists_the_studio_and_playback_shortcuts_in_both_languages() {
-        for lang in [Lang::Fr, Lang::En] {
+        for lang in [crate::i18n::FR, crate::i18n::EN] {
             let help = usage(lang);
             for key in ["S", "E", "G", "P", "L", "I", "O"] {
                 assert!(help.contains(&format!("Ctrl+{key}")));
@@ -180,11 +203,18 @@ mod cli {
     }
 
     #[test]
-    fn only_an_empty_command_line_starts_live_observation() {
+    fn only_explicit_stdio_or_no_arguments_allow_live_observation() {
         let parse = |args: &[&str]| Mode::parse(args.iter().map(OsString::from));
         assert_eq!(parse(&[]), Some(Mode::Live));
         assert_eq!(parse(&["--demo"]), Some(Mode::Demo));
         assert_eq!(parse(&["--help"]), Some(Mode::Help));
+        assert_eq!(parse(&["--stdio"]), Some(Mode::Stdio { demo: false }));
+        assert_eq!(
+            parse(&["--stdio", "--demo"]),
+            Some(Mode::Stdio { demo: true })
+        );
+        assert_eq!(parse(&["--stdio", "--demo", "--other"]), None);
+        assert_eq!(parse(&["--stdio", "--dem"]), None);
         assert_eq!(parse(&["--dem"]), None);
         assert_eq!(parse(&["--demo", "--other"]), None);
     }

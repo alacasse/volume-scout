@@ -1,0 +1,118 @@
+.vs-panel { font-feature-settings: "tnum"; }
+.vs-panel .vs-pill { border-radius: 99px; padding: 3px 8px; }
+.vs-panel .vs-top { min-height: 48px; padding: 0 4px; }
+.vs-panel .vs-top .title { font-weight: 750; font-size: 1.1em; margin: 0; padding: 0; }
+.vs-panel .vs-top .subtitle {
+    font-size: 0.88em; border-left: 1px solid alpha(currentColor, 0.4);
+    margin-left: 13px; padding-left: 12px;
+}
+.vs-panel .vs-top windowcontrols button { padding: 0; min-width: 28px; }
+.vs-panel .vs-top.vs-compact { padding: 0; }
+.vs-panel .vs-top.vs-compact .title { font-size: 1em; }
+.vs-panel .vs-top.vs-compact .subtitle { margin-left: 0; padding-left: 0; border: none; }
+.vs-panel .vs-top.vs-compact .vs-header-action > button { padding: 0; }
+.vs-panel .vs-navbar { padding: 4px; }
+.vs-panel .vs-navbar button { padding: 4px 3px; min-height: 32px; border-radius: 8px; }
+.vs-panel .vs-navbar label { font-size: 0.94em; font-weight: 600; }
+.vs-panel .vs-notice { border-radius: 10px; padding: 8px 12px; }
+.vs-panel.vs-high-contrast .vs-notice { box-shadow: inset 0 0 0 1px currentColor; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-notice { border-radius: 0; box-shadow: inset 3px 0 #995a14; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-failure { background: #f7eeeb; color: #93282c; box-shadow: inset 3px 0 currentColor; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-failure { background: #522c2c; color: #ffcdc5; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-notice selection { background-color: #303538; color: white; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-notice selection { background-color: #94bdff; color: #1c1d21; }
+.vs-panel .vs-home-title { font-size: 1.35em; font-weight: 750; }
+.vs-panel .vs-segments { border-radius: 11px; padding: 3px; }
+.vs-panel .vs-segments button { padding: 5px 10px; min-height: 23px; border-radius: 8px; }
+.vs-panel .vs-segments label { font-size: 0.94em; }
+.vs-panel entry.search { border-radius: 9px; min-height: 34px; }
+
+.vs-panel.vs-light:not(.vs-high-contrast) { background-color: #fcfcfb; color: #212528; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-wash { background-color: #eceeed; color: #212528; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-accent { color: #a73509; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-muted { color: #545b60; opacity: 1; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-pill { border-radius: 3px; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-mint { background-color: #eef0f0; color: #303538; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-lilac { background-color: #e9ecef; color: #454e57; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-amber { background-color: #f8f1e4; color: #764612; }
+
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-top { background: #e0e2e1; color: #212528; box-shadow: inset 0 -1px #c8cbca; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-top .subtitle,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-top menubutton.vs-header-action > button { color: #545b60; opacity: 1; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-top windowcontrols button:not(:hover):not(:active) > image {
+    background: transparent; color: #212528;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-navbar { background-color: #e9ebe9; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-navbar button { border-radius: 0; color: #545b60; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-navbar button:checked {
+    background: transparent; box-shadow: inset 0 -3px #ef510f; color: #212528;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-navbar button:hover { background-color: alpha(black, 0.045); }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-segments { border-radius: 5px; background-color: #e6e8e7; color: #212528; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-segments button { border-radius: 3px; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-segments button:checked { color: white; background: #303538; box-shadow: none; }
+.vs-panel.vs-light:not(.vs-high-contrast) entry.search {
+    border-radius: 4px; background: white; color: #212528;
+    box-shadow: inset 0 0 0 1px #b9bfbe;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) entry.search placeholder, .vs-panel.vs-light:not(.vs-high-contrast) entry.search image { color: #545b60; opacity: 1; }
+.vs-panel.vs-light:not(.vs-high-contrast) entry.search:focus-within,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-navbar button:focus-visible,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-top button:focus-visible,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-segments button:focus-visible {
+    outline: 2px solid #1e599f; outline-offset: -2px;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-segments button:checked:focus-visible { outline-color: white; outline-offset: -3px; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-navbar button:disabled,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-segments button:disabled {
+    background: transparent; color: #656b70; border-color: transparent; filter: none; opacity: 1;
+}
+
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-top windowcontrols button,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-top .vs-header-action { color: white; }
+.vs-panel.vs-dark:not(.vs-high-contrast),
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-wash { background-color: #1c1d21; color: #f4f4f6; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-top { background: #27282d; color: #f4f4f6; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-top .subtitle,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-muted { color: #b9bdc8; opacity: 1; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-accent { color: #94bdff; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-mint { background-color: #243b36; color: #84dbc0; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-lilac { background-color: #30355a; color: #cbd0ff; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-amber { background-color: #52331c; color: #ffcc96; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar { background-color: #27282d; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:hover,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments { background-color: #303238; color: #f4f4f6; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments button:checked,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:checked { background: #304563; color: #f4f4f6; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:checked drawingarea { color: #94bdff; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:disabled label,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments button:disabled label { filter: none; opacity: 1; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:disabled,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments button:disabled { color: #9fa4b0; filter: none; opacity: 1; background: transparent; }
+.vs-panel.vs-dark:not(.vs-high-contrast) entry.search { background: #303238; color: #f4f4f6; box-shadow: inset 0 0 0 1px #656872; }
+.vs-panel.vs-dark:not(.vs-high-contrast) entry.search placeholder { color: #b9bdc8; opacity: 1; }
+.vs-panel.vs-dark:not(.vs-high-contrast) entry.search:focus-within,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-navbar button:focus-visible,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-segments button:focus-visible,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-top button:focus-visible {
+    outline: 2px solid #94bdff; outline-offset: -2px;
+}
+
+/* The demo variant changes paint only. Keep native high-contrast colors. */
+.vs-panel.vs-terminal:not(.vs-high-contrast) .vs-top {
+    box-shadow: inset 0 -1px alpha(currentColor, 0.55);
+}
+.vs-panel.vs-terminal:not(.vs-high-contrast) .vs-navbar button:checked {
+    border-radius: 0; box-shadow: inset 0 0 0 1px currentColor;
+}
+.vs-panel.vs-terminal:not(.vs-high-contrast) .vs-pill,
+.vs-panel.vs-terminal:not(.vs-high-contrast) .vs-segments,
+.vs-panel.vs-terminal:not(.vs-high-contrast) .vs-segments button,
+.vs-panel.vs-terminal:not(.vs-high-contrast) entry.search { border-radius: 0; }
+
+/* Leave the native sheet its minimum width inside a solid X11 frame. */
+window.solid-csd.vs-narrow-dialog { padding-left: 0; padding-right: 0; }
+
+/* Keep the full restart action visible with large text on narrow sheets. */
+.vs-restart.narrow .response-area { padding-left: 12px; padding-right: 12px; }
+.vs-restart.narrow .response-area button { padding-left: 8px; padding-right: 8px; }

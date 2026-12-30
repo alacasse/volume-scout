@@ -1,7 +1,7 @@
 use super::{Compatibility, Signature, codex};
 use crate::{
     AppIdScope, ApplicationPreference, AudioProperties, Catalog, Criteria, DiscoveryError,
-    Inheritance, MemberPreference, PreferenceError, Preferences, ProfileKey, Recognition,
+    MemberPreference, PreferenceError, Preferences, ProfileKey, Recognition,
 };
 
 const STUDIO: Signature = Signature {
@@ -25,20 +25,17 @@ const DELETED: AudioProperties<'static> = AudioProperties {
 };
 const SHARED: AppIdScope = AppIdScope::SharedOrUnknown;
 
-fn group(members: &[(AudioProperties<'_>, Inheritance)]) -> Preferences {
+fn group(members: &[AudioProperties<'_>]) -> Preferences {
     Preferences {
-        suspended: false,
         applications: vec![ApplicationPreference {
             key: "group".into(),
             favorite: true,
             label: None,
-            protection: Default::default(),
             members: members
                 .iter()
-                .map(|&(properties, inheritance)| MemberPreference {
+                .map(|&properties| MemberPreference {
                     label: "Member".into(),
                     criteria: Criteria::new(properties).unwrap(),
-                    inheritance,
                 })
                 .collect(),
         }],
@@ -46,7 +43,7 @@ fn group(members: &[(AudioProperties<'_>, Inheritance)]) -> Preferences {
 }
 
 #[test]
-fn removing_aliases_would_bypass_an_exclusion_even_with_a_missing_name() {
+fn codex_aliases_prevent_false_attribution_even_with_a_missing_name() {
     let binary = AudioProperties {
         binary: DELETED.binary,
         ..Default::default()
@@ -56,16 +53,13 @@ fn removing_aliases_would_bypass_an_exclusion_even_with_a_missing_name() {
         binary: Some("ChatGPT"),
         ..DELETED
     };
-    let preferences = group(&[
-        (binary, Inheritance::Inherit),
-        (canonical, Inheritance::Exclude),
-    ]);
+    let preferences = group(&[binary, canonical]);
     let generic = Compatibility::GENERIC.restore(preferences.clone()).unwrap();
     let mut catalog = Catalog::from_preferences(preferences.clone()).unwrap();
     let members = catalog.applications().next().unwrap().identities;
     let direct = members[0].id;
-    let excluded = members[1].id;
-    assert!(catalog.matching_identities(DELETED).eq([direct, excluded]));
+    let alias = members[1].id;
+    assert!(catalog.matching_identities(DELETED).eq([direct, alias]));
     assert!(catalog.matching_identities(binary).eq([direct]));
     assert_eq!(catalog.recognize(binary), Recognition::Unconfirmed(direct));
     for (properties, error) in [
@@ -147,10 +141,7 @@ fn the_same_selection_checks_duplicates_on_restore_preview_and_export() {
         binary: Some("alpha"),
         ..PLAYER
     };
-    let prefs = group(&[
-        (first, Inheritance::Inherit),
-        (PLAYER, Inheritance::Exclude),
-    ]);
+    let prefs = group(&[first, PLAYER]);
     let studio = Compatibility::compose(&[STUDIO]).unwrap();
     let duplicate = PreferenceError::DuplicateCriteria {
         application: 0,
@@ -194,7 +185,7 @@ fn an_alias_can_block_both_discovery_suggestions_without_a_direct_match() {
         binary: Some("alpha"),
         ..Default::default()
     };
-    let prefs = group(&[(binary, Inheritance::Exclude)]);
+    let prefs = group(&[binary]);
     let mut generic = Compatibility::GENERIC.restore(prefs.clone()).unwrap();
     assert!(generic.discover("Player", PLAYER, SHARED).is_ok());
 

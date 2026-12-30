@@ -234,7 +234,6 @@ fn trace(session: &Session, state: &mut Trace, change: Option<Change>) -> io::Re
         "activity": activity, "open": open, "last": catalog.last_live(member.id).map(playback),
         "profile_status": status, "profile": profile.and_then(|(p,_)|p.gain),
         "history": history.and_then(|e|e.gain),
-        "requested": game.protection.requested_gain(member.inheritance),
     });
     if state.links {
         trace_transition(session, change.as_ref(), state, &mut row)?;

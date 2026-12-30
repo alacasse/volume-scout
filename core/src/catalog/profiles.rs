@@ -134,7 +134,7 @@ impl Catalog {
 
     /// Visible profiles in last complete scan order, including stale data.
     /// Recompute links after membership changes. No link creates
-    /// a source, supplies a measurement or changes a protection request.
+    /// a source or supplies a live measurement.
     pub fn profiles(&self) -> impl Iterator<Item = (&SavedProfile, Option<IdentityId>)> {
         self.profiles
             .complete

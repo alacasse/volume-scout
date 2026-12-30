@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""List public inputs or check Rust packages in a temporary copy without an audio server."""
+"""List public inputs or check packages in a temporary copy without an audio server."""
 
 import argparse
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -51,15 +52,14 @@ LIBRARIES = {
         src/compatibility/codex.rs
         src/compatibility/tests.rs
         src/lib.rs
-        src/protection.rs
         src/recognition.rs
-        src/simulation.rs
     """.split(),
     "config": """
         Cargo.toml
         src/decode.rs
         src/edit.rs
         src/lib.rs
+        src/panel.rs
         src/storage.rs
     """.split(),
     "observer": """
@@ -75,27 +75,61 @@ LIBRARIES = {
     """.split(),
     "panel": """
         Cargo.toml
+        build.rs
+        desktop.py
+        frontend/__init__.py
+        frontend/__main__.py
+        frontend/common.css
+        frontend/common.py
+        frontend/demo.py
+        frontend/dialogs.py
+        frontend/focus.py
+        frontend/history.css
+        frontend/history.py
+        frontend/history_inspector.py
+        frontend/history_records.py
+        frontend/history_rows.py
+        frontend/home.css
+        frontend/home.py
+        frontend/home_cards.py
+        frontend/home_comparison.py
+        frontend/home_measurements.py
+        frontend/home_reading.py
+        frontend/home_widgets.py
+        frontend/i18n.py
+        frontend/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg
+        frontend/preferences.py
+        frontend/profiles.css
+        frontend/profiles.py
+        frontend/profiles_lookup.py
+        frontend/profiles_rows.py
+        frontend/protocol.py
+        frontend/window.py
         src/backend.rs
         src/bench.rs
+        src/cards.rs
+        src/cards/measurements.rs
         src/demo.rs
         src/favorites.rs
+        src/history.rs
+        src/history/channels.rs
+        src/history/comparison.rs
+        src/history/tests.rs
         src/i18n.rs
+        src/i18n/catalog.rs
+        src/i18n/compile.py
         src/i18n/diagnostics.rs
         src/i18n/readings.rs
         src/main.rs
         src/model.rs
+        src/preferences.rs
+        src/profiles.rs
+        src/profiles/lookup.rs
+        src/profiles/tests.rs
+        src/projection.rs
+        src/protocol.rs
         src/recent.rs
         src/tests.rs
-        src/ui.rs
-        src/ui/cards.rs
-        src/ui/cards/comparison.rs
-        src/ui/cards/measurements.rs
-        src/ui/history.rs
-        src/ui/history/channels.rs
-        src/ui/history/inspector.rs
-        src/ui/profiles.rs
-        src/ui/profiles/lookup.rs
-        src/ui/profiles/tests.rs
     """.split(),
     "native": """
         Cargo.toml
@@ -115,7 +149,7 @@ LIBRARIES = {
 DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
 BINARIES = {"panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
 LIST_ONLY = {
-    "bench/diagnosis.py", "bench/links.py", "bench/panel.py", "bench/relay.py",
+    "bench/diagnosis.py", "bench/gtk.py", "bench/links.py", "bench/panel.py", "bench/relay.py",
     "bench/run.py", "bench/scenario.py", "bench/trace.py",
     "cli/README.md", "docs/diagnosis.md", "docs/diagnosis-bench.md",
     "skills/volume-scout-diagnose/SKILL.md",
@@ -137,7 +171,7 @@ EXTERNAL = {
     "config": ("toml_edit", "toml_parser"),
     "observer": ("serde", "serde_json"),
     "native": ("serde_json",),
-    "panel": ("gtk4", "libadwaita", "rustix", "tempfile"),
+    "panel": ("glib", "rustix", "serde", "serde_json", "tempfile"),
     "cli": ("rustix", "serde", "serde_json", "tempfile"),
 }
 EXAMPLE = "docs/config.example.toml"
@@ -148,7 +182,18 @@ FIXTURES = {
     "config": (EXAMPLE, "config/tests/common/mod.rs"),
     "observer": (EXAMPLE,),
     "native": ("native/examples/scout-bench.rs",),
-    "panel": (),
+    "panel": (
+        "bench/frontend.py",
+        "bench/preferences.py",
+        "panel/frontend/tests/test_history.py",
+        "panel/frontend/tests/test_home.py",
+        "panel/frontend/tests/test_i18n.py",
+        "panel/frontend/tests/test_preferences.py",
+        "panel/frontend/tests/test_profiles.py",
+        "panel/frontend/tests/test_protocol.py",
+        "panel/frontend/tests/test_window.py",
+        "panel/frontend/tests/test_window_demo.py",
+    ),
     "cli": (),
 }
 
@@ -191,19 +236,19 @@ unknown_application_is_refused_without_mutation
 duplicate_references_are_refused_atomically
 """.split(),
         "discovery": """
-restored_game_keeps_its_exclusion_and_request_across_history_and_new_openings
+restored_game_keeps_its_group_and_favorite_across_history_and_new_openings
 historical_keys_keep_order_and_unknown_values_without_creating_identities
 invalid_or_repeated_history_keys_reject_the_whole_replacement
 weak_observations_never_shadow_a_more_precise_identity
 missing_or_ambiguous_launcher_evidence_leaves_the_previous_snapshot_intact
 a_favorited_discovery_returns_once_after_export_and_restoration
-discovery_preserves_suggestions_and_reuses_an_excluded_member
+discovery_preserves_suggestions_and_reuses_a_group_member
 codex_aliases_reuse_one_discovery_and_the_profile_alone_is_insufficient
 generated_handles_respect_caller_sources_and_unattributed_playbacks
 consolidated_history_links_only_attested_ids_after_discovery_and_restoration
 distinct_history_stays_unlinked_with_missing_or_competing_requirements
 independent_id_and_binary_coexist_in_either_order_until_an_actual_collision
-missing_binary_cannot_bypass_an_excluded_sibling_with_independent_criteria
+missing_binary_cannot_rule_out_a_group_member_with_independent_criteria
 a_suggestion_cannot_drop_the_property_that_distinguishes_two_sources
 """.split(),
         "grouping": """
@@ -222,9 +267,9 @@ last_ceiling_and_gain_follow_separate_reception_orders
 """.split(),
         "preferences": """
 previewing_a_favorite_does_not_reserve_a_key_or_mutate_choices
-skyrim_preferences_round_trip_without_observations_or_old_launcher_choices
+skyrim_group_and_favorite_round_trip_without_observations
 persistent_keys_are_unique_and_survive_rename_group_split_and_restore
-disabled_explicit_default_and_absent_gain_survive_without_resolving_overlap
+favoriting_one_of_two_overlapping_applications_does_not_resolve_ambiguity
 """.split(),
         "profiles": """
 application_keys_follow_each_event_and_never_identify_a_profile_owner
@@ -234,24 +279,13 @@ dedicated_profile_cannot_bypass_missing_or_competing_requirements
 invalid_and_partial_scans_never_merge_into_complete_profiles
 typed_masks_survive_history_replacement_and_profile_refreshes
 """.split(),
-        "protection": """
-choosing_a_gain_neither_checks_an_application_nor_changes_measurements
-only_finite_nonnegative_preferences_are_accepted
-exclusions_survive_toggles_and_can_return_to_inheritance
-suspended_requests_remain_visible_and_resume_uses_current_choices
-grouping_previews_both_choices_even_while_suspended
-separation_offers_the_current_request_without_reviving_old_preferences
-choice_round_trips_invalidate_grouping_without_partial_changes
-membership_round_trips_invalidate_previews_and_preference_edits
-separation_and_moving_out_recheck_the_source_before_changing_either_group
-""".split(),
         "recognition": """
 a_profile_only_match_is_a_candidate_even_with_more_observed_fields
 criteria_require_at_least_one_property_and_reject_empty_fields
 every_required_property_must_match_exactly
 suggestions_prefer_a_known_distinct_id_and_ignore_empty_observations
-skyrim_and_excluded_launcher_remain_distinct_despite_shared_id_and_name
-an_inactive_or_excluded_match_blocks_even_a_more_specific_match
+skyrim_and_grouped_launcher_remain_distinct_despite_shared_id_and_name
+inactive_and_grouped_matches_block_even_a_more_specific_match
 a_name_only_candidate_cannot_supply_an_identity_but_counts_in_collisions
 separate_openings_can_share_an_identity_but_a_profile_cannot_supply_it
 codex_requires_chromium_and_one_of_the_two_known_binaries
@@ -261,7 +295,7 @@ codex_exception_preserves_explicit_id_and_never_applies_to_binary_alone
 invalid_application_rejects_the_whole_snapshot_with_its_position
 duplicated_requirements_include_codex_aliases_but_preserve_distinct_constraints
 a_dedicated_profile_alone_cannot_enter_or_leave_as_preferences
-export_never_discards_missing_criteria_or_clamps_a_legacy_gain
+export_reports_missing_criteria_for_customized_applications
 all_independent_preference_errors_are_reported_together
 """.split(),
     },
@@ -269,12 +303,22 @@ all_independent_preference_errors_are_reported_together
         "configuration": """
 skyrim_catalog_survives_disk_and_restoration_into_a_new_catalog
 documented_example_loads_and_in_place_edits_preserve_comments
-invalid_exclusion_blocks_all_targets_until_a_successful_reload
+unknown_keys_at_each_level_require_a_corrected_file
 independent_format_and_core_errors_point_to_original_members
 invalid_documents_never_produce_a_partial_configuration
-gain_requires_a_finite_number_in_range_and_preserves_explicit_unity
 invalid_snapshot_cannot_create_or_overwrite_a_file
 structural_edits_keep_orphan_comments_and_quoted_keys
+""".split(),
+        "panel": """
+panel_paths_follow_xdg_and_home
+first_change_creates_private_panel_preferences_only
+optional_fields_and_unavailable_locales_round_trip
+malformed_input_never_provides_a_writable_handle
+invalid_changes_leave_memory_and_disk_untouched
+stale_windows_cannot_replace_external_changes
+read_and_write_errors_preserve_existing_data
+unchanged_choices_leave_other_windows_current
+catalog_ids_exclude_the_system_choice
 """.split(),
         "storage": """
 injected_paths_follow_xdg_and_home_without_relative_paths
@@ -307,11 +351,12 @@ history_load_rejects_incomplete_or_invalid_files_without_partial_replacement
         "live": """
 skyrim_tracks_two_openings_and_keeps_the_latest_gain_after_both_close
 late_identification_and_identical_props_use_measurement_reception_order
-launcher_and_namesake_never_inherit_the_game_measurement_or_request
-partial_and_ambiguous_evidence_cannot_bypass_an_excluded_sibling
+launcher_and_namesake_keep_separate_measurements_from_the_game
+partial_and_ambiguous_evidence_leaves_group_members_unattributed
 missing_levels_and_incomplete_profiles_leave_the_inventory_visible
 inventory_loss_requires_a_new_epoch_and_rejects_stale_events
 raw_transitions_keep_roles_and_positions_across_product_reattribution
+conflicting_app_id_invalidates_gain_for_the_same_member
 map_only_measurement_expires_on_conflicting_binary_for_the_same_member
 reserved_is_sticky_only_in_the_product_and_only_for_one_opening
 delayed_attribution_keeps_a_past_gain_separate_from_missing_current_levels
@@ -343,17 +388,11 @@ only_an_open_current_stream_unmasks_its_exact_application_key
 one_opening_can_lift_two_exact_masks_as_evidence_arrives
 live_display_key_wins_over_restoration_scope_and_name_only_needs_no_member
 """.split(),
-        "simulation": """
-confirmed_end_would_restore_only_the_live_reference_once
-identical_trace_requires_independent_evidence_and_opt_in
-shared_profile_unknown_fields_or_other_changes_prevent_restoration
-intervening_events_revoke_the_trial_even_if_the_value_returns
-mixing_changes_and_locked_volumes_prevent_a_gain_only_trial
-""".split(),
         "startup": """
 startup_restores_choices_and_keeps_ambiguous_history_separate
 startup_keeps_preferences_when_history_fails
-startup_blocks_managed_corrections_but_keeps_history_and_discovery
+invalid_config_keeps_history_and_discovery_available
+obsolete_fields_are_unknown_and_leave_history_and_playbacks_observable
 startup_reports_both_invalid_files
 startup_defaults_missing_files_independently_without_creating_them
 """.split(),
@@ -387,7 +426,7 @@ tests::counter_exhaustion_reports_loss_without_reusing_numbers
 graph::tests::capacity_and_serial_churn_revoke_only_the_graph
 """.split(),
     "core": """
-compatibility::tests::removing_aliases_would_bypass_an_exclusion_even_with_a_missing_name
+compatibility::tests::codex_aliases_prevent_false_attribution_even_with_a_missing_name
 compatibility::tests::independent_additions_compose_in_either_order_and_leave_other_apps_alone
 compatibility::tests::the_same_selection_checks_duplicates_on_restore_preview_and_export
 compatibility::tests::an_alias_can_block_both_discovery_suggestions_without_a_direct_match
@@ -398,7 +437,9 @@ backend::tests::resolve_relative_xdg_values_against_defaults_only
 backend::tests::profile_warnings_errors_and_recovery_are_localized_without_private_values
 backend::tests::offline_refresh_masks_forgotten_keys_and_preserves_the_last_complete_read
 backend::tests::absent_socket_keeps_favorites_editable_and_shutdown_drains_saves
-cli::only_an_empty_command_line_starts_live_observation
+backend::tests::unavailable_config_cannot_acknowledge_a_successful_write
+backend::tests::group_favorite_survives_offline_reloads_and_failed_edits
+cli::only_explicit_stdio_or_no_arguments_allow_live_observation
 cli::demo_help_lists_the_studio_and_playback_shortcuts_in_both_languages
 demo::tests::studio_adds_22_comparable_openings_without_changing_zen
 demo::tests::zen_profiles_match_both_supplied_criteria_without_claiming_ownership
@@ -417,7 +458,7 @@ favorites::tests::invalid_preferences_report_the_file_property_and_position_in_b
 favorites::tests::external_edit_preserves_both_the_file_and_unkeyed_discovery
 favorites::tests::first_save_and_removal_keep_the_same_application_on_disk
 i18n::tests::invalid_application_options_retain_the_line_and_corrective_hint
-i18n::tests::favorite_diagnostics_keep_positions_and_corrections_without_offering_legacy_options
+i18n::tests::favorite_diagnostics_show_positions_keys_and_hints
 i18n::tests::language_priority_plurals_and_levels
 i18n::tests::resumed_link_details_name_a_single_destination_once_and_keep_each_port
 model::tests::graph_projection_queries_only_current_product_openings
@@ -439,62 +480,74 @@ recent::tests::late_reservation_repairs_older_changes_after_another_gap_and_mark
 recent::tests::marker_and_measurement_quotas_expire_independently
 recent::tests::channel_bursts_share_readings_and_expire_only_their_changes
 recent::tests::epoch_change_resets_the_series_and_rejects_late_samples
+protocol::tests::malformed_requests_never_start_observation_or_consume_the_next_line
+protocol::tests::demo_exposes_exact_receptions_and_keeps_shared_keys_unattributed
+protocol::tests::demo_favorites_finish_in_one_reply_and_reconnect_keeps_handles
+protocol::tests::failed_favorite_is_reported_before_quit_even_after_an_external_edit
+protocol::tests::a_rejected_favorite_never_leaves_the_window_waiting
+protocol::tests::stdio_and_demo_reject_preference_writes_without_starting_an_observer
+protocol::tests::restart_rechecks_queued_and_in_flight_events_and_recovers_from_failure
 tests::two_playbacks_removal_loss_and_reconnection
 tests::identical_evidence_keeps_map_only_baseline_but_conflicting_binary_revokes_it
 tests::same_label_retains_distinguishing_criteria
 tests::inactive_gain_requires_a_visible_dedicated_link
 tests::filters_are_independent_and_history_never_creates_apps
-tests::saved_choices_never_change_the_visible_readings_or_filters
 tests::independent_ceiling_survives_missing_gain_without_replacing_it
 tests::ceiling_details_retain_precision_on_both_sides_of_unity
 tests::history_retains_stereo_link_steps_between_identical_frames
 tests::closing_before_graph_removal_preserves_only_actual_interruptions
 tests::stereo_round_trip_records_split_and_duplicated_channels_between_frames
 tests::history_stops_at_the_direct_intermediate_even_with_a_downstream_sink
-ui::cards::tests::distinct_search_results_and_unknown_inventory
-ui::cards::tests::differences_follow_current_fields_and_never_fill_in_missing_values
-ui::cards::tests::position_order_is_independent_of_level_availability_and_encoding
-ui::cards::tests::only_complete_destination_sets_can_differ_even_with_identical_names
-ui::cards::tests::small_differences_remain_verifiable_in_details
-ui::cards::tests::reading_origin_is_independent_of_activity
-ui::cards::comparison::tests::wide_columns_preserve_short_values_and_share_surplus
-ui::cards::tests::gain_meter_distinguishes_unity_overflow_zero_and_missing
-ui::cards::tests::separate_last_gain_and_ceiling_keep_their_own_sources
-ui::cards::measurements::tests::only_complete_equal_settings_group_and_isolate
-ui::cards::measurements::tests::sorting_keeps_the_reference_ties_and_unknowns_stable
-ui::cards::measurements::tests::a_missing_reference_never_hides_or_replaces_an_opening
-ui::cards::measurements::tests::reversed_maps_keep_ordered_values_and_missing_maps_keep_only_ranks
-ui::cards::measurements::tests::identical_destination_labels_get_distinct_references
-ui::cards::measurements::tests::links_compare_channels_ports_and_states_without_using_source_ids
-ui::history::tests::mixed_event_retains_comparison_evidence_under_each_filter
-ui::history::tests::mixed_rank_and_gain_keep_both_results_without_positions
-ui::history::tests::inspector_distinguishes_tiny_changes_and_never_infers_mute_or_cause
-ui::history::tests::reference_readings_retain_both_sides_and_distinguish_tracking_from_changes
-ui::history::tests::mixed_reception_counts_once_and_keeps_context_under_each_filter
-ui::history::tests::order_and_position_changes_are_visible_before_expanding_the_readings
-ui::history::tests::order_changes_without_levels_still_name_positions
-ui::history::tests::channel_permutation_keeps_its_meaning_after_position_filter_expiry
-ui::history::tests::imported_rows_keep_typed_keys_separate_from_their_titles
-ui::history::tests::journal_scope_restores_window_and_import_independently
-ui::history::tests::scoped_history_uses_application_ids_even_for_identical_labels
-ui::history::tests::hash_number_matches_only_the_live_opening_in_scope_and_counts
-ui::history::tests::unchanged_settings_refer_to_the_selected_reception
-ui::history::tests::one_reception_can_match_either_filter_then_only_the_surviving_field
-ui::history::tests::simultaneous_path_rows_have_distinct_cache_and_selection_keys
-ui::history::tests::links_keep_the_receipt_and_break_when_search_hides_both_markers
-ui::history::channels::tests::diagram_follows_received_order_only_for_reversed_stereo
-ui::history::channels::tests::trends_require_comparable_levels_and_no_position_resumption
-ui::history::channels::tests::reversed_order_preserves_or_reassigns_levels
-ui::history::channels::tests::positions_resume_without_comparing_across_missing_maps
-ui::history::channels::tests::multi_channel_summary_includes_late_changes
-ui::history::channels::tests::ambiguous_maps_and_missing_vectors_do_not_imply_side_changes
-ui::profiles::tests::typed_keys_preserve_scope_and_do_not_infer_ownership
-ui::profiles::tests::opening_uses_only_its_current_member
-ui::profiles::tests::exact_criteria_and_free_search_stay_distinct
-ui::profiles::tests::masked_or_incomplete_scans_never_supply_matches
-ui::profiles::tests::saved_values_keep_zero_and_missing_fields_separate
-ui::tests::navigation_waits_for_data_and_applies_once_per_activation
-ui::tests::close_waits_for_save_and_stays_open_on_failure
+cards::tests::distinct_search_results_and_unknown_inventory
+cards::tests::differences_follow_current_fields_and_never_fill_in_missing_values
+cards::tests::highlights_retain_every_affected_opening_in_order
+cards::tests::position_order_is_independent_of_level_availability_and_encoding
+cards::tests::only_complete_destination_sets_can_differ_even_with_identical_names
+cards::tests::small_differences_remain_verifiable_in_details
+cards::tests::reading_origin_is_independent_of_activity
+cards::tests::separate_last_gain_and_ceiling_keep_their_own_sources
+cards::measurements::tests::route_facts_preserve_multiplicity_and_skip_ambiguous_inputs
+cards::measurements::tests::partial_facts_compare_only_shared_observations
+cards::measurements::tests::only_complete_equal_settings_group_and_isolate
+cards::measurements::tests::sorting_keeps_the_reference_ties_and_unknowns_stable
+cards::measurements::tests::a_missing_reference_never_hides_or_replaces_an_opening
+cards::measurements::tests::reversed_maps_keep_ordered_values_and_missing_maps_keep_only_ranks
+cards::measurements::tests::identical_destination_labels_get_distinct_references
+cards::measurements::tests::links_compare_channels_ports_and_states_without_using_source_ids
+history::tests::mixed_event_retains_comparison_evidence_under_each_filter
+history::tests::mixed_rank_and_gain_keep_both_results_without_positions
+history::tests::inspector_distinguishes_tiny_changes_and_never_infers_mute_or_cause
+history::tests::reference_readings_retain_both_sides_and_distinguish_tracking_from_changes
+history::tests::mixed_reception_counts_once_and_keeps_context_under_each_filter
+history::tests::order_and_position_changes_are_visible_before_expanding_the_readings
+history::tests::order_changes_without_levels_still_name_positions
+history::tests::channel_permutation_keeps_its_meaning_after_position_filter_expiry
+history::tests::imported_rows_keep_typed_keys_separate_from_their_titles
+history::tests::scoped_history_uses_application_ids_even_for_identical_labels
+history::tests::hash_number_matches_only_the_live_opening_in_scope_and_counts
+history::tests::unchanged_settings_refer_to_the_selected_reception
+history::tests::semantic_fields_follow_the_reading_independently_of_localized_pairs
+i18n::catalog::tests::regional_matches_precede_base_and_keep_the_registered_spelling
+i18n::catalog::tests::catalogs_format_dates_and_full_range_counts_without_reinterpreting_values
+preferences::tests::missing_domain_preserves_stored_choice_and_uses_system_until_reopen
+preferences::tests::invalid_preferences_preserve_the_file_and_demo_has_no_storage
+history::tests::one_reception_can_match_either_filter_then_only_the_surviving_field
+history::tests::simultaneous_path_rows_have_distinct_cache_and_selection_keys
+history::tests::links_keep_the_receipt_and_break_when_search_hides_both_markers
+history::channels::tests::diagram_follows_received_order_only_for_reversed_stereo
+history::channels::tests::trends_require_comparable_levels_and_no_position_resumption
+history::channels::tests::reversed_order_preserves_or_reassigns_levels
+history::channels::tests::positions_resume_without_comparing_across_missing_maps
+history::channels::tests::multi_channel_summary_includes_late_changes
+history::channels::tests::ambiguous_maps_and_missing_vectors_do_not_imply_side_changes
+profiles::tests::typed_keys_preserve_scope_and_do_not_infer_ownership
+profiles::tests::opening_uses_only_its_current_member
+profiles::tests::exact_criteria_and_free_search_stay_distinct
+profiles::tests::masked_or_incomplete_scans_never_supply_matches
+profiles::tests::saved_values_keep_zero_and_missing_fields_separate
+cards::measurements::tests::protocol_preserves_order_ties_and_partial_evidence
+history::tests::metadata_preserves_zero_and_unknown_separately_and_keeps_reception_order
+profiles::tests::projection_filters_hidden_keys_and_preserves_exact_and_free_search
 """.split(),
     "observer": """
 live::tests::reserved_player_with_early_props_never_becomes_a_catalog_member
@@ -567,29 +620,61 @@ def libraries(package):
     return [name for name in LIBRARIES if name in names]
 
 
-def inputs(package):
+def regular(root, name):
+    path = root / name
+    for part in (*reversed(path.parents), path):
+        if part.is_symlink():
+            raise ValueError(f"symlink in {name}")
+    if not path.is_file():
+        raise ValueError(f"missing regular file: {name}")
+    return path
+
+
+def catalogs(root):
+    # Validate the inventory itself before reading it. Never let a language
+    # identifier select a path outside the panel's resource directory.
+    name = "panel/po/LINGUAS.json"
+    languages = json.loads(regular(root, name).read_text(encoding="utf-8"))
+    if not isinstance(languages, list):
+        raise ValueError(f"expected a language list in {name}")
+    ids = {}
+    for entry in languages:
+        if (not isinstance(entry, dict) or set(entry) != {"id", "name"}
+                or not isinstance(entry["id"], str) or len(entry["id"]) > 63
+                or not re.fullmatch(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8})*", entry["id"])
+                or not isinstance(entry["name"], str)
+                or not entry["name"].strip()):
+            raise ValueError(f"invalid language in {name}")
+        key = entry["id"].lower().replace("_", "-")
+        if key in ids:
+            raise ValueError(f"duplicate language in {name}")
+        ids[key] = entry["id"]
+    if "en" not in ids.values():
+        raise ValueError(f"missing source language in {name}")
+    return {name} | {f"panel/po/{code}/panel-{domain}.po"
+                     for code in ids.values() if code != "en" for domain in ("ui", "rust")}
+
+
+def inputs(package, root=Path(".")):
     paths = {f"{package}/Cargo.lock", *FIXTURES[package]}
+    if package == "panel":
+        paths.update(catalogs(root))
     paths.update(f"{package}/tests/{suite}.rs" for suite in TESTS[package])
     for library in libraries(package):
         paths.update(f"{library}/{name}" for name in LIBRARIES[library])
     return paths
 
 
-def inventory(mode):
+def inventory(mode, root=Path(".")):
     if mode in LIBRARIES:
-        paths = inputs(mode) | {"tools/check"}
+        paths = inputs(mode, root) | {"tools/check"}
     else:
         packages = LIBRARIES if mode == "list" else DEFAULT_PACKAGES
-        paths = set(PUBLIC).union(*(inputs(package) for package in packages))
+        paths = set(PUBLIC).union(*(inputs(package, root) for package in packages))
         if mode == "list":
             paths.update(LIST_ONLY)
     for name in sorted(paths):
-        path = Path(name)
-        for part in (*reversed(path.parents), path):
-            if part.is_symlink():
-                raise ValueError(f"symlink in {name}")
-        if not path.is_file():
-            raise ValueError(f"missing regular file: {name}")
+        path = regular(root, name)
         if name == "tools/check" and not os.access(path, os.X_OK):
             raise ValueError(f"not executable: {name}")
     return sorted(paths)
@@ -623,8 +708,15 @@ def check_manifest(package):
         raise ValueError(f"expected standalone {crate_name(package)}")
     expected = {crate_name(name): str(Path(name).resolve()) for name in LOCAL[package]}
     expected.update(dict.fromkeys(EXTERNAL[package]))
-    actual = [(dep["name"], dep.get("path")) for dep in packages[0]["dependencies"]]
-    if len(actual) != len(expected) or dict(actual) != expected:
+    # The catalog compiler reuses three runtime dependencies at build time.
+    # Require both declarations and reject any additional build dependency.
+    dependencies = {(name, False): path for name, path in expected.items()}
+    if package == "panel":
+        for name in ("serde", "serde_json", "volume-scout-config"):
+            dependencies[name, True] = expected[name]
+    actual = [((dep["name"], dep["kind"] == "build"), dep.get("path"))
+              for dep in packages[0]["dependencies"]]
+    if len(actual) != len(dependencies) or dict(actual) != dependencies:
         raise ValueError(f"unexpected dependencies for {package}: {actual}")
 
 
@@ -690,13 +782,23 @@ def check(package):
         cargo(package, "tree", "--frozen", "-e", "features")
         cargo(package, "tree", "--frozen", "-d")
         metadata = cargo(package, "metadata", "--frozen", "--format-version", "1", capture=True)
-        if package == "cli":
-            desktop = {BINARIES["panel"], "gtk4", "gtk4-sys", "libadwaita", "libadwaita-sys"}
+        if package in ("cli", "panel"):
+            desktop = {"gtk4", "gdk4", "gsk4", "gdk-pixbuf", "libadwaita", "pango", "cairo"}
+            desktop.update({f"{name}-sys" for name in desktop})
+            desktop.update({"cairo-rs", "cairo-sys-rs"})
+            if package == "cli":
+                desktop.add(BINARIES["panel"])
             for dep in json.loads(metadata)["packages"]:
                 if dep["name"] in desktop:
-                    raise ValueError(f"unexpected desktop dependency for cli: {dep['name']}")
+                    raise ValueError(f"unexpected desktop dependency for {package}: {dep['name']}")
     cargo(package, "fmt", "--all", "--", "--check")
     cargo(package, "build", "--frozen")
+    if package == "panel":
+        for name in inputs(package):
+            if name.endswith(".py"):
+                compile(Path(name).read_bytes(), name, "exec")
+        subprocess.run([sys.executable, "-I", "-B", "bench/frontend.py"], check=True,
+                       env={"PATH": os.defpath, "HOME": str(Path.cwd()), "LANG": "C.UTF-8"})
     if package == "audio-pipewire":
         cargo(package, "build", "--frozen", "--example", "minimal")
         check_client()
@@ -709,6 +811,9 @@ def check(package):
     if package not in BINARIES:
         cargo(package, "test", "--frozen", "--all-features", "--doc")
     cargo(package, "clippy", "--frozen", "--all-targets", "--all-features", "--", "-D", "warnings")
+    if package == "panel":
+        executable = Path(os.environ["CARGO_TARGET_DIR"]) / "debug" / BINARIES[package]
+        runpy.run_path("bench/preferences.py")["check"](cargo, executable)
     print("OK", package, flush=True)
 
 
@@ -717,7 +822,7 @@ def main():
     parser.add_argument("mode", choices=("list", *LIBRARIES, "all"),
                         help="all checks audio-engine, core, config and observer. "
                              "audio-pipewire, native, cli and panel need the PipeWire SDK. "
-                             "Panel also needs GTK and libadwaita.")
+                             "Panel also needs GLib development files and GNU msgfmt.")
     mode = parser.parse_args().mode
     paths = inventory(mode)
     if mode == "list":

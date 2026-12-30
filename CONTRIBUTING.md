@@ -7,8 +7,10 @@ subscriptions, decoding and synchronization in [audio-pipewire](audio-pipewire/s
 Neither library depends on Volume Scout. Keep catalog decisions in [core](core/src/lib.rs),
 TOML and safe saves in [config](config/src/lib.rs), and read-only adapters
 in [observer](observer/src/lib.rs). The product [session](native/src/lib.rs)
-owns the catalog and orders audio and profile replies. Keep the GTK
-presentation and client actions in [panel](panel/src/main.rs). Keep
+owns the catalog and orders audio and profile replies. Keep panel data
+and actions in the [Rust backend](panel/src/main.rs). Put widgets,
+layout, drawing, theme rules and interaction state in the
+[Python frontend](panel/frontend). Keep
 capture limits, the private file format and offline queries in
 [cli](cli/README.md). The [skill](skills/volume-scout-diagnose/SKILL.md)
 guides a user through diagnosis. It neither parses raw captures nor
@@ -37,8 +39,10 @@ client. Check both clients against the [same synthetic readings](docs/observatio
 when changing [comparison rules](observer/src/comparison.rs). A successful
 offline query does not prove a client saw readiness in time to guide
 a reproduction. Use the [diagnosis bench](docs/diagnosis-bench.md)
-to check that exchange. Keep `bench::integrated`
-ignored and its hooks under `#[cfg(test)]`. Only the
+to check that exchange. Register Python tests in
+[the frontend runner](bench/frontend.py). Keep `bench::integrated`
+ignored and Rust hooks under `#[cfg(test)]`. Keep GTK instrumentation
+in [the external driver](bench/gtk.py). Only the
 [isolated GTK bench](docs/testing.md#integrated-gtk-panel) may run it.
 Keep the protocol for the
 [bench client](native/examples/scout-bench.rs) in the example. The
@@ -48,6 +52,29 @@ If isolation fails, stop the test.
 Keep injected profile fixtures separate from the
 [private WirePlumber check](docs/testing.md#private-wireplumber-persistence),
 which runs without the product.
+
+## Add a panel translation
+
+English is the source language. The launcher and the language selector
+share [one inventory](panel/po/LINGUAS.json). Adding a translation takes
+only resource changes.
+
+1. Add an entry with a stable locale `id` and a `name` written in that
+   language. The panel saves the ID, so keep it stable across releases.
+2. Under `panel/po/<id>/`, supply `panel-ui.po` for Python and
+   `panel-rust.po` for Rust. Use the [French catalogs](panel/po/fr) as
+   examples. Set the language and plural rules for the new locale.
+   Translate complete messages, including diagnostics and accessible
+   names. Preserve named placeholders and message contexts.
+3. Check that `tools/check list` includes both files, rebuild the panel
+   and run `tools/check panel`. In the [isolated GTK bench](docs/testing.md#integrated-gtk-panel),
+   check a selection across two launches with disposable settings,
+   including both a widget and a Rust diagnostic.
+
+The build compiles the Rust messages. The frontend loads its catalog at
+startup using GNU `/usr/bin/msgfmt` and Python gettext. Keep decisions about data
+in typed fields, so translating a label cannot change how a reading is
+interpreted.
 
 ## Recognize a playback
 
@@ -70,7 +97,7 @@ group several identities. Each identity can have several open playbacks.
   nonmutating attribution decision. Only `Ok(Some(id))` assigns a member.
   This does not identify who changed the volume.
   A criterion consisting solely of the historical Codex profile ID or a
-  match with a possible excluded sibling can yield `Recognition::Unconfirmed`.
+  match with a possible competing identity can yield `Recognition::Unconfirmed`.
   Only `Recognition::Unique` yields an ID via `attributed_identity()`.
   Two matching identities are ambiguous, even in the same group or if
   one is more specific. A name alone cannot establish the sender.
@@ -79,12 +106,12 @@ Keep software-specific recognition in the [compiled additions](core/src/compatib
 The [Codex signature](core/src/compatibility/codex.rs) participates in
 matching, suggestions, preference validation and history visibility.
 Register additions together. Check overlap against existing criteria,
-including exclusions and incomplete observations. Changing incident
-detection must not change how existing criteria or profile keys are read.
+including incomplete observations. Preserve the meaning of existing
+criteria and profile keys.
 
 Use `catalog.discover(label, properties, scope)` to reuse a member or
 add a new application with default settings. Missing evidence for a
-competing match can block discovery, including for an excluded sibling.
+competing match can block discovery, even within a single group.
 When suggested criteria overlap on shared fields, discovery tries all
 observed properties together and rejects unresolved overlaps. Keep the
 opening unattributed on error and retry as more evidence arrives.
@@ -131,34 +158,28 @@ complete or partial scans to `update_profiles`. Reserve
 ## Edit preferences and groups
 
 Use `applications()` for the full catalog and `active_or_favorite()` for
-a filtered view. Use `checked_applications()` for protection choices even
-when members are inactive or excluded. Favoriting has no effect on
-protection.
+a filtered view. With unknown activity, only favorites qualify. To save
+a star, [preview the edit](panel/src/favorites.rs) with `preview_favorite`,
+save the snapshot and call `set_favorite` only after the save succeeds.
+Serialize these steps so the catalog cannot change between them.
 
-Capture each application's `membership` before presenting an edit.
-Membership, protection or suspension changes invalidate the selection
-even if the old values return. Refresh stale choices before retrying.
+Capture each application's `membership` before presenting a group edit.
+If membership changes, even temporarily, refresh the selection and
+preview again. Playback updates and star changes leave membership valid.
 
-- `set_protection`, `set_custom_gain` and `set_inheritance` control separate
-  choices. Unchecking preserves gains and exclusions. `requested_gain`
-  reflects a member's request even while `set_suspended(true)` makes
-  `targets()` empty.
-- Use `preview_group` to compare `current_request()` with `request_after`
-  for both `Inherit` and `Exclude`. Pass the preview and choice to `group`.
-  The destination keeps its settings and either application's favorite
-  flag. A nonempty source retains its own settings.
-- Use `preview_separation` and `suggested_protection()` before `separate`.
-  Choose a favorite flag and either `KeepRequest` or `Disable`. Both carry
-  over the current group's gain. The separated member inherits, starting
-  unchecked if previously excluded or unchecked.
+- Call `preview_group(identity, source, destination)`, then `group(preview)`.
+  The destination is starred if either application was starred. A nonempty
+  source keeps its ID and star. An empty source disappears.
+- Call `preview_separation(identity, source)`, then `separate(preview, favorite)`.
+  The new application gets its own star choice. The remaining application
+  keeps its ID and star. A sole member cannot be separated.
 
-A discovery gets a persistent key on customization, including a rename
-or grouping. Returning to defaults keeps it. Suspension alone creates
-no keys. `export_preferences()` snapshots only keyed applications and
-global suspension. Preserve member order, labels, criteria and inheritance.
-Export requires criteria and gains in the range 0 through 1, even though
-in-memory custom gains can be larger. Use `validation_errors()` for all
-independent diagnostics. Validation, export and restoration are atomic.
+In both cases, open playbacks move with their identity. Customizing a
+discovery by starring, renaming or grouping it assigns a persistent key.
+Removing the star keeps the key. `export_preferences()` includes only
+keyed applications. Preserve member order, labels and recognition criteria.
+Export requires criteria for every saved member. Use `validation_errors()`
+for all independent diagnostics. Validation, export and restoration are atomic.
 
 After `Catalog::from_preferences`, discard old handles and selections,
 supply history and profiles again and rediscover open playbacks.

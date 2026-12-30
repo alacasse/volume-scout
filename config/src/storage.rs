@@ -65,7 +65,7 @@ pub(crate) fn read(path: &Path) -> io::Result<Option<Snapshot>> {
     }))
 }
 
-fn matches(a: Option<&Snapshot>, b: Option<&Snapshot>) -> bool {
+pub(super) fn matches(a: Option<&Snapshot>, b: Option<&Snapshot>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => a.dev == b.dev && a.ino == b.ino && a.bytes == b.bytes,

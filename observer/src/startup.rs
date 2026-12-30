@@ -1,21 +1,20 @@
 use crate::{LoadHistoryError, storage::load_history_with_masks};
 use std::path::Path;
-use volume_scout_config::{Config, LoadError};
+use volume_scout_config::{Config, Diagnostic};
 use volume_scout_core::Catalog;
 
 /// Independent results of reading preferences and history before observation.
-#[must_use = "check for blocked managed corrections and history errors"]
+#[must_use = "check for configuration and history errors"]
 pub struct Startup {
     /// A fresh catalog with unknown activity, even if either read failed.
     pub catalog: Catalog,
-    /// On failure, report all diagnostics and block managed corrections, including
-    /// previous targets. This neither changes suspension nor confirms a stopped rule.
-    pub config: Result<Config, LoadError>,
+    /// Only a successful load provides a writable preferences handle.
+    pub config: Result<Config, Vec<Diagnostic>>,
     /// On failure history stays empty and profile masks are unknown.
     pub history: Result<(), LoadHistoryError>,
 }
 
-/// Read two explicit paths without saving, observing playbacks or applying rules.
+/// Read two explicit paths without saving or observing playbacks.
 /// Missing files supply defaults. Invalid preferences leave the catalog available
 /// for observation and history without restoring any choices.
 pub fn load_catalog(config_path: &Path, history_path: &Path) -> Startup {

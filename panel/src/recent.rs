@@ -1,5 +1,5 @@
 //! Window-local observations in reception order. Never compare snapshots:
-//! an opening can change several times and close between two GTK frames.
+//! an opening can change several times and close between two polls.
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
@@ -10,7 +10,8 @@ use volume_scout_core::{
 };
 use volume_scout_native::Change;
 use volume_scout_observer::{
-    Comparison, Connections, Coverage, Epoch, FieldChange, GraphId, Levels, ReadingSeries, StreamId,
+    Comparison, Connection, Connections, Coverage, Epoch, FieldChange, GraphId, Levels,
+    ReadingSeries, StreamId,
 };
 
 const LIMIT: usize = 200;
@@ -83,12 +84,18 @@ struct Baseline {
 
 // Count parallel links separately. Keep the endpoint incarnations, ignoring
 // display names, channel labels, enumeration order and negotiation state.
-fn topology(value: &Connections) -> Vec<(GraphId, GraphId, GraphId, GraphId)> {
+pub(crate) type PathKey = (GraphId, GraphId, GraphId, GraphId);
+
+pub(crate) fn path_key(c: &Connection) -> PathKey {
+    (c.output.node, c.output.id, c.input.node, c.input.id)
+}
+
+fn topology(value: &Connections) -> Vec<PathKey> {
     let mut links: Vec<_> = value
         .destinations
         .iter()
         .flat_map(|d| &d.links)
-        .map(|c| (c.output.node, c.output.id, c.input.node, c.input.id))
+        .map(path_key)
         .collect();
     links.sort_unstable();
     links

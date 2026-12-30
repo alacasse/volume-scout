@@ -1,6 +1,6 @@
 use volume_scout_core::{
     Activity, AppIdScope, AudioProperties, Catalog, CatalogError, Criteria, CriteriaError,
-    DiscoveryError, IdentityId, Inheritance, Playback, PlaybackId, Recognition, RestorationScope,
+    DiscoveryError, IdentityId, Playback, PlaybackId, Recognition, RestorationScope,
 };
 
 const GAME: IdentityId = IdentityId(1);
@@ -32,7 +32,7 @@ fn pair(game: Criteria, launcher: Criteria) -> Catalog {
     .unwrap()
 }
 
-fn exclude_launcher(catalog: &mut Catalog) {
+fn group_launcher(catalog: &mut Catalog) {
     let membership = |id| {
         catalog
             .applications()
@@ -43,12 +43,7 @@ fn exclude_launcher(catalog: &mut Catalog) {
     let preview = catalog
         .preview_group(LAUNCHER, membership(LAUNCHER), membership(GAME))
         .unwrap();
-    let joined = catalog
-        .group(preview, Inheritance::Exclude)
-        .unwrap()
-        .membership;
-    catalog.set_protection(joined, true).unwrap();
-    assert_eq!(catalog.targets().collect::<Vec<_>>(), [(GAME, 1.0)]);
+    catalog.group(preview).unwrap();
 }
 
 #[test]
@@ -172,10 +167,10 @@ fn suggestions_prefer_a_known_distinct_id_and_ignore_empty_observations() {
 }
 
 #[test]
-fn skyrim_and_excluded_launcher_remain_distinct_despite_shared_id_and_name() {
+fn skyrim_and_grouped_launcher_remain_distinct_despite_shared_id_and_name() {
     let suggest = |p| Criteria::suggest(p, AppIdScope::SharedOrUnknown).unwrap();
     let mut catalog = pair(suggest(SKYRIM), suggest(START));
-    exclude_launcher(&mut catalog);
+    group_launcher(&mut catalog);
     let game = AudioProperties {
         app_id: None,
         ..SKYRIM
@@ -198,7 +193,7 @@ fn skyrim_and_excluded_launcher_remain_distinct_despite_shared_id_and_name() {
 }
 
 #[test]
-fn an_inactive_or_excluded_match_blocks_even_a_more_specific_match() {
+fn inactive_and_grouped_matches_block_even_a_more_specific_match() {
     let broad = Criteria::new(AudioProperties {
         app_id: SKYRIM.app_id,
         ..Default::default()
@@ -212,11 +207,9 @@ fn an_inactive_or_excluded_match_blocks_even_a_more_specific_match() {
     ] {
         catalog.replace_playbacks(Some(vec![])).unwrap();
         assert_eq!(catalog.recognize(START), Recognition::Ambiguous);
-        exclude_launcher(&mut catalog);
+        group_launcher(&mut catalog);
         assert_eq!(catalog.recognize(START), Recognition::Ambiguous);
         assert_eq!(catalog.recognize(START).attributed_identity(), None);
-        catalog.set_suspended(true);
-        assert_eq!(catalog.recognize(START), Recognition::Ambiguous);
     }
 }
 

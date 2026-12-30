@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
-use volume_scout_core::{Activity, Catalog, Inheritance, ProfileKey, ProfileScope, ProfileStatus};
+use volume_scout_core::{Activity, Catalog, ProfileKey, ProfileScope, ProfileStatus};
 use volume_scout_observer::{
     Epoch, Event, Identity, Levels, LivePlaybacks, ProfileProblem, ProfileReport, Serial, Startup,
     StreamId, load_catalog, load_history, load_profiles,
@@ -14,11 +14,9 @@ const GAME: &str = r#"
 version = 1
 [applications.skyrim]
 favorite = true
-protected = true
-gain = 0.8
 identities = [
     { app_id = "shared.game", binary = "SkyrimSE.exe" },
-    { app_id = "shared.game", binary = "Launcher.exe", excluded = true },
+    { app_id = "shared.game", binary = "Launcher.exe" },
 ]
 "#;
 const SAVED: &str = r#"Output/Audio:application.id:shared.game={"volume":0.25}"#;
@@ -160,8 +158,6 @@ fn skyrim_profiles_change_independently_of_two_playbacks_history_and_preferences
         assert_eq!(app.activity, Activity::Active(&readings));
         assert_eq!(catalog.last_live(game), Some(&first));
         assert_eq!(catalog.last_live(launcher), Some(&second));
-        assert_eq!(app.identities[1].inheritance, Inheritance::Exclude);
-        assert_eq!(catalog.targets().collect::<Vec<_>>(), [(game, 0.8)]);
         assert_eq!(catalog.history(), history);
         assert_eq!(&catalog.export_preferences().unwrap(), prefs.preferences());
     }
@@ -215,7 +211,6 @@ fn skyrim_profiles_change_independently_of_two_playbacks_history_and_preferences
     assert_eq!(catalog.profiles().next().unwrap().0.gain, Some(1.0));
     assert_eq!(catalog.profile_status(), ProfileStatus::Stale);
     assert_eq!(catalog.history(), history);
-    assert_eq!(catalog.targets().collect::<Vec<_>>(), [(game, 0.8)]);
     assert_eq!(&catalog.export_preferences().unwrap(), prefs.preferences());
 }
 

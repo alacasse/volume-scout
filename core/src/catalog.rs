@@ -1,10 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{
-    Compatibility, Criteria, GroupPreview, IdentityId, Inheritance, Playback, PlaybackId,
-    Protection, SeparationChoice, SeparationPreview,
-};
+use crate::{Compatibility, Criteria, IdentityId, Playback, PlaybackId};
 
 pub(crate) mod discovery;
 mod live;
@@ -37,13 +34,40 @@ impl ApplicationId {
     }
 }
 
-/// Capture this when making a choice. A change to members, protection
-/// preferences or suspension invalidates it even after a round trip.
+/// Capture this before editing a group. A membership change invalidates
+/// the selection even if the original members later return.
 /// Playback updates and favorite changes leave it valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Membership {
     application: ApplicationId,
     revision: u64,
+}
+
+/// A move checked against both applications by [Catalog::preview_group].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupPreview {
+    identity: IdentityId,
+    source: Membership,
+    destination: Membership,
+}
+
+impl GroupPreview {
+    pub fn identity(self) -> IdentityId {
+        self.identity
+    }
+}
+
+/// A member checked for separation by [Catalog::preview_separation].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeparationPreview {
+    identity: IdentityId,
+    source: Membership,
+}
+
+impl SeparationPreview {
+    pub fn identity(self) -> IdentityId {
+        self.identity
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +77,6 @@ pub enum CatalogError {
     UnknownApplication(ApplicationId),
     UnknownIdentity(IdentityId),
     StaleMembership(ApplicationId),
-    InvalidGain,
     SameApplication,
     OnlyIdentity,
 }
@@ -69,7 +92,6 @@ pub enum Activity<'a> {
 pub struct Identity {
     pub id: IdentityId,
     pub label: String,
-    pub inheritance: Inheritance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,7 +104,6 @@ pub struct Application<'a> {
     /// An explicit name or the label of the first remaining identity.
     pub label: &'a str,
     pub favorite: bool,
-    pub protection: Protection,
     pub activity: Activity<'a>,
 }
 
@@ -91,24 +112,17 @@ struct Entry {
     label: Option<String>,
     identities: Vec<Identity>,
     revision: u64,
-    protection: Protection,
     favorite: bool,
     playbacks: Vec<Playback>,
 }
 
 impl Entry {
-    fn single(
-        identity: Identity,
-        favorite: bool,
-        protection: Protection,
-        playbacks: Vec<Playback>,
-    ) -> Self {
+    fn single(identity: Identity, favorite: bool, playbacks: Vec<Playback>) -> Self {
         Self {
             key: None,
             label: None,
             identities: vec![identity],
             revision: 0,
-            protection,
             favorite,
             playbacks,
         }
@@ -147,7 +161,6 @@ impl Entry {
             identities: &self.identities,
             label: self.label.as_deref().unwrap_or(&self.identities[0].label),
             favorite: self.favorite,
-            protection: self.protection,
             activity: match (observed, self.playbacks.is_empty()) {
                 (false, _) => Activity::Unknown,
                 (true, true) => Activity::Inactive,
@@ -162,9 +175,8 @@ pub struct Catalog {
     known: BTreeMap<ApplicationId, Entry>,
     history: Vec<discovery::HistoryEntry>,
     profiles: profiles::Profiles,
-    // Membership and protection edits never change the set of candidates.
+    // Membership edits never change the set of candidates.
     pub(crate) criteria: BTreeMap<IdentityId, Criteria>,
-    suspended: bool,
     // None distinguishes loss of visibility from a complete observation.
     unattributed: Option<Vec<Playback>>,
     last_live: BTreeMap<IdentityId, (u64, Playback)>,
@@ -226,16 +238,7 @@ impl Catalog {
             .map(|(id, label)| {
                 (
                     ApplicationId::new(),
-                    Entry::single(
-                        Identity {
-                            id,
-                            label,
-                            inheritance: Inheritance::Inherit,
-                        },
-                        false,
-                        Protection::default(),
-                        vec![],
-                    ),
+                    Entry::single(Identity { id, label }, false, vec![]),
                 )
             })
             .collect();
@@ -245,7 +248,6 @@ impl Catalog {
             criteria,
             history: Vec::new(),
             profiles: Default::default(),
-            suspended: false,
             unattributed: None,
             last_live: BTreeMap::new(),
             last_ceiling: BTreeMap::new(),
@@ -339,121 +341,30 @@ impl Catalog {
         Ok(())
     }
 
-    /// Includes inactive applications, even when every member is excluded.
-    pub fn checked_applications(&self) -> impl Iterator<Item = Application<'_>> {
-        self.applications().filter(|app| app.protection.enabled)
-    }
-
-    /// Requested targets to pass on. This never sends or applies them.
-    pub fn targets(&self) -> impl Iterator<Item = (IdentityId, f64)> {
-        self.checked_applications()
-            .filter(|_| !self.suspended)
-            .flat_map(|app| {
-                app.identities.iter().filter_map(move |member| {
-                    app.protection
-                        .requested_gain(member.inheritance)
-                        .map(|gain| (member.id, gain))
-                })
-            })
-    }
-
-    pub fn suspended(&self) -> bool {
-        self.suspended
-    }
-
-    pub fn set_suspended(&mut self, suspended: bool) {
-        if self.suspended != suspended {
-            self.suspended = suspended;
-            for entry in self.known.values_mut() {
-                entry.revision += 1;
-            }
-        }
-    }
-
-    pub fn set_protection(
-        &mut self,
-        membership: Membership,
-        enabled: bool,
-    ) -> Result<(), CatalogError> {
-        let entry = self.checked_mut(membership)?;
-        if entry.protection.enabled != enabled {
-            entry.protection.enabled = enabled;
-            entry.revision += 1;
-            self.customize(membership.application);
-        }
-        Ok(())
-    }
-
-    /// None restores the default. Choosing a gain never enables protection.
-    pub fn set_custom_gain(
-        &mut self,
-        membership: Membership,
-        gain: Option<f64>,
-    ) -> Result<(), CatalogError> {
-        let entry = self.checked_mut(membership)?;
-        if gain.is_some_and(|g| !g.is_finite() || g < 0.0) {
-            return Err(CatalogError::InvalidGain);
-        }
-        if entry.protection.custom_gain != gain {
-            entry.protection.custom_gain = gain;
-            entry.revision += 1;
-            self.customize(membership.application);
-        }
-        Ok(())
-    }
-
-    pub fn set_inheritance(
-        &mut self,
-        membership: Membership,
-        identity: IdentityId,
-        choice: Inheritance,
-    ) -> Result<(), CatalogError> {
-        let entry = self.checked_mut(membership)?;
-        let member = entry
-            .identities
-            .iter_mut()
-            .find(|m| m.id == identity)
-            .ok_or(CatalogError::UnknownIdentity(identity))?;
-        if member.inheritance != choice {
-            member.inheritance = choice;
-            entry.revision += 1;
-            self.customize(membership.application);
-        }
-        Ok(())
-    }
-
     pub fn preview_group(
         &self,
         identity: IdentityId,
         source: Membership,
         destination: Membership,
     ) -> Result<GroupPreview, CatalogError> {
-        let target = self.check(destination)?;
+        self.check(destination)?;
         if source.application == destination.application {
             return Err(CatalogError::SameApplication);
         }
-        let origin = self.check(source)?;
-        let member = origin.member(identity)?;
+        self.check(source)?.member(identity)?;
         Ok(GroupPreview {
             identity,
             source,
             destination,
-            before: origin.protection.requested_gain(member.inheritance),
-            protection: target.protection,
         })
     }
 
     /// Move one identity into an existing application, retaining either star.
     /// A nonempty source keeps its ID and favorite. An empty source disappears.
-    pub fn group(
-        &mut self,
-        preview: GroupPreview,
-        choice: Inheritance,
-    ) -> Result<Application<'_>, CatalogError> {
+    pub fn group(&mut self, preview: GroupPreview) -> Result<Application<'_>, CatalogError> {
         self.check(preview.destination)?;
         let origin = self.checked_mut(preview.source)?;
-        let (mut member, playbacks) = origin.take_identity(preview.identity)?;
-        member.inheritance = choice;
+        let (member, playbacks) = origin.take_identity(preview.identity)?;
         let favorite = origin.favorite;
         let empty = origin.identities.is_empty();
         let destination = preview.destination.application;
@@ -479,33 +390,21 @@ impl Catalog {
         if origin.identities.len() == 1 {
             return Err(CatalogError::OnlyIdentity);
         }
-        let member = origin.member(identity)?;
-        let mut suggested = origin.protection;
-        suggested.enabled = suggested.requested_gain(member.inheritance).is_some();
-        Ok(SeparationPreview {
-            identity,
-            source,
-            suggested,
-        })
+        origin.member(identity)?;
+        Ok(SeparationPreview { identity, source })
     }
 
-    /// The remaining application keeps its ID, star and protection choices.
+    /// The remaining application keeps its ID, key and favorite flag.
     pub fn separate(
         &mut self,
         preview: SeparationPreview,
         favorite: bool,
-        choice: SeparationChoice,
     ) -> Result<Application<'_>, CatalogError> {
         let origin = self.checked_mut(preview.source)?;
-        let (mut member, playbacks) = origin.take_identity(preview.identity)?;
-        member.inheritance = Inheritance::Inherit;
-        let mut protection = preview.suggested;
-        if choice == SeparationChoice::Disable {
-            protection.enabled = false;
-        }
+        let (member, playbacks) = origin.take_identity(preview.identity)?;
         let id = ApplicationId::new();
         self.known
-            .insert(id, Entry::single(member, favorite, protection, playbacks));
+            .insert(id, Entry::single(member, favorite, playbacks));
         self.customize(id);
         Ok(self.known[&id].view(id, self.unattributed.is_some()))
     }

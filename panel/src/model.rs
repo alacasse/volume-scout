@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use volume_scout_core::{
     Activity, ApplicationId, Catalog, Criteria, HistoryEntry, Identity, IdentityId, Playback,
-    PlaybackId, ProfileStatus, Protection, SavedProfile,
+    PlaybackId, ProfileStatus, SavedProfile,
 };
 use volume_scout_observer::Connections;
 
@@ -36,7 +36,6 @@ pub struct Snapshot {
     pub profiles: Vec<(SavedProfile, Option<IdentityId>)>,
     pub freshness: ProfileStatus,
     pub history: Vec<HistoryEntry>,
-    pub suspended: bool,
 }
 
 impl Snapshot {
@@ -72,7 +71,6 @@ pub struct App {
     pub id: ApplicationId,
     pub label: String,
     pub favorite: bool,
-    pub protection: Protection,
     pub members: Vec<Member>,
     /// None = missing inventory. Some(empty) = confirmed inactive.
     pub open: Option<Vec<Playback>>,
@@ -95,7 +93,6 @@ impl From<&Catalog> for Snapshot {
                 id: app.id,
                 label: app.label.into(),
                 favorite: app.favorite,
-                protection: app.protection,
                 members: app
                     .identities
                     .iter()
@@ -124,7 +121,6 @@ impl From<&Catalog> for Snapshot {
                 .collect(),
             freshness: catalog.profile_status(),
             history: catalog.history().to_vec(),
-            suspended: catalog.suspended(),
         }
     }
 }

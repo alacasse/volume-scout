@@ -1,0 +1,609 @@
+"""Synthetic history projections. Only widget tests require private Xvfb."""
+
+import os
+from types import SimpleNamespace
+import unittest
+
+from frontend.history_records import Page, Row, reconcile
+from frontend.history_rows import channel_summary
+from frontend.i18n import Translator
+
+french = Translator("fr")
+
+
+def event(received, opening=11, app=1, title="Zen", fields=(1,), text="Gain"):
+    return {
+        "received": received,
+        "opening": opening,
+        "app": app,
+        "record": {
+            "time": "12:30:01",
+            "title": title,
+            "playback": f"Playback #{opening}",
+            "filters": [n in fields for n in range(1, 8)],
+            "change": text,
+            "details": text,
+            "links": dict(
+                kind="interrupted", event=received, date="January 1, 2026",
+                interrupted_at=received, resumed_at=None, before_count=None, after_count=None,
+                destinations=[],
+            ) if 3 in fields else None,
+            "comparison": None,
+            "imported": None,
+            "order_by_rank": None,
+            "search": f"{title} #{opening} reception {received} {text}".lower(),
+        },
+    }
+
+
+def side(channel, output, target, state="unknown", text="État inconnu"):
+    def port(number):
+        return dict(label=f"{channel} [{number}]", number=number, channel=channel)
+
+    return dict(output=port(output), input=port(target), state=state, state_text=text)
+
+
+def stereo(replacement=False):
+    fl = side("FL", 1, 2)
+    if replacement:
+        items = [
+            dict(kind="added", before=None, after=side("FL", 1, 3), summary="FL ajoutée · État inconnu"),
+            dict(kind="removed", before=fl, after=None, summary="FL retirée · État inconnu"),
+        ]
+    else:
+        items = [
+            dict(kind="added", before=None, after=side("FR", 3, 4), summary="FR ajoutée · État inconnu"),
+            dict(kind="kept", before=fl, after=fl, summary="FL conservée · État inconnu"),
+        ]
+    name = "Sortie logique · USB Audio Speakers"
+    group = dict(id=[1, 40, 1], before=name, after=name, occurrences=items)
+    sample = event(111, 5, fields=(3,), text="Arbitrary\ntranslated\nrow caption")
+    record = sample["record"]
+    record["playback"] = "Flux #5"
+    record["links"].update(
+        kind="change", before_count=1, after_count=1 if replacement else 2, interrupted_at=None,
+        date="29 décembre 2026", destinations=[group],
+    )
+    record["search"] += " " + " ".join(item["summary"].lower() for item in items)
+    return sample
+
+
+def labels(widget):
+    from frontend.common import Gtk
+
+    if isinstance(widget, Gtk.Label):
+        yield widget
+    child = widget.get_first_child()
+    while child:
+        yield from labels(child)
+        child = child.get_next_sibling()
+
+
+def imported():
+    key = "application.name:Browser"
+    return {
+        "index": 0,
+        "record": {
+            "title": "Browser #11",
+            "time": "",
+            "filters": [False] * 7,
+            "imported": {"key": key, "gain": "0×", "mute": "Mute unknown"},
+            "change": "0×",
+            "comparison": None,
+            "links": None,
+            "search": f"browser #11 {key}".lower(),
+        },
+    }
+
+
+class HistoryTests(unittest.TestCase):
+    def test_hash_number_matches_only_the_live_opening_in_scope_and_counts(self):
+        overflow = "#" + "9" * 5000
+        rows = reconcile([], [event(42, 1), event(42, 11, title="Zen #4 " + overflow)], french)
+        for scope in (None, 1):
+            page = Page(app=scope, category=1)
+            for query in ("#1", " #01 "):
+                page.query = query
+                self.assertEqual(page.matching(rows), (2, [1, 1, 0, 0, 0, 0, 0, 0], rows[:1]))
+            for query in ("#4", "#42", overflow):
+                page.query = query
+                self.assertEqual(page.matching(rows), (2, [0] * 8, []))
+            for query in ("4", "ZEN", "Reception 42", "#"):
+                page.query = query
+                self.assertEqual(page.matching(rows)[2], rows)
+        archive = [Row.imported(imported())]
+        for query in ("#1", "application.name:browser"):
+            self.assertEqual(Page(query=query).matching(archive)[2], archive)
+
+    def test_journal_scope_and_header_follow_identity_not_just_opening_or_name(self):
+        rows = reconcile([], [event(3), event(2, app=2), event(1, title="Other")], french)
+        self.assertIsNone(Page(query="#11").common_identity(rows))
+        page = Page(app=1)
+        total, counts, shown = page.matching(rows)
+        self.assertEqual((total, counts[0], shown), (2, 2, [rows[0], rows[2]]))
+        self.assertIsNone(page.common_identity(shown))
+        self.assertEqual(page.common_identity(shown[:1]), "Zen · Playback #11")
+        self.assertIsNone(Page(query="Zen").common_identity(shown[:1]))
+
+    def test_mixed_reception_counts_once_and_keeps_context_under_each_filter(self):
+        rows = reconcile([], [event(52, fields=(1, 2, 4, 5)), event(51, fields=(7,))], french)
+        for category in (1, 2, 4, 5):
+            page = Page(query="#11", category=category)
+            total, counts, shown = page.matching(rows)
+            self.assertEqual((total, counts), (2, [2, 1, 1, 0, 1, 1, 0, 1]))
+            self.assertIs(shown[0], rows[0])
+            self.assertEqual(len(shown), 1)
+
+    def test_same_reception_can_amend_one_opening_without_affecting_another(self):
+        other = event(52, 1)
+        rows = reconcile([], [event(52, fields=(1, 2)), other], french)
+        fresh = reconcile(rows, [event(52, fields=(2,), text="Ceiling"), other], french)
+        self.assertIs(fresh[1], rows[1])
+        self.assertIsNot(fresh[0], rows[0])
+        page = Page(category=1, selected=(52, 11))
+        shown = page.matching(fresh)[2]
+        self.assertEqual(shown, fresh[1:])
+        self.assertIsNone(page.selection(shown, fresh, False))
+        self.assertEqual(page.selection(shown, fresh, True), 0)
+        self.assertIsNone(page.selection(shown, shown, True))
+        page.category = 0
+        page.oldest_first = True
+        self.assertEqual(page.selection(page.matching(fresh)[2], fresh, False), 1)
+
+    def test_multi_channel_summary_includes_late_changes(self):
+        rows = [
+            ["Rang 1", "0×", "0×"],
+            ["Rang 2", "1×", "1×"],
+            ["Rang 3", "0×", "0×"],
+            ["Rang 4", "1×", "0,5×"],
+        ]
+        self.assertEqual(channel_summary(rows, french), "Rang 4 1× → 0,5× · …")
+        self.assertEqual(channel_summary(rows[:3], french), "Rang 1 0× · Rang 2 1× · …")
+        rows[0][1] = "—"
+        rows[2][2] = "—"
+        self.assertEqual(channel_summary(rows, french), "Rang 1 0× · Rang 3 0× (avant) · …")
+
+    def test_compact_captions_preserve_tracking_and_search(self):
+        sample = event(52, fields=(1, 2, 4, 5))
+        channels = [["Gauche", "0×", "1×"], ["Droite", "1×", "0×"]]
+        sample["record"]["comparison"] = dict(
+            main=["Gain et plafond à 0×", "Sourdine activée"],
+            notes=[{"channels": channels}],
+            mute_text="En sourdine",
+            pairs=[{"setting": k} for k in ("gain", "ceiling", "mute")],
+            channels=None,
+        )
+        rows = reconcile([], [sample], french)
+        suffix = "\nGauche 0× → 1× · Droite 1× → 0×"
+        self.assertEqual(rows[0].regular, "Gain et plafond à 0× · Sourdine activée" + suffix)
+        self.assertEqual(rows[0].compact, "Gain et plafond à 0× · En sourdine" + suffix)
+        for phrase in ("En sourdine", "Sourdine activée", "Droite 1× → 0×"):
+            self.assertEqual(Page(query=phrase).matching(rows)[2], rows)
+
+        order = event(48, fields=(6,))
+        title = "Les niveaux changent de côté"
+        order["record"]["comparison"] = dict(
+            main=[title],
+            notes=[{"channels": channels}],
+            pairs=[],
+            channels=dict(order={"same_sides": False}, title=title, rows=channels),
+        )
+        row = reconcile([], [order], french)[0]
+        self.assertEqual(row.compact, title + "\nGauche 1× · Droite 0×")
+        order["record"]["filters"][6] = True
+        order["record"]["comparison"]["notes"].append("Suivi interrompu · Gain")
+        row = reconcile([], [order], french)[0]
+        self.assertIsNone(row.compact)
+        self.assertIn("Suivi interrompu · Gain", row.regular)
+
+
+@unittest.skipUnless(os.environ.get("VOLUME_SCOUT_TEST_DISPLAY") == "1", "requires isolated Xvfb")
+class HistoryWidgetTests(unittest.TestCase):
+    def setUp(self):
+        from frontend.common import Adw
+        from frontend.history import History
+
+        Adw.init()
+        app = SimpleNamespace(root=Adw.ToolbarView(), tr=Translator("en"))
+        self.root = app.root
+        self.history = History(app)
+        app.root.set_content(self.history.root)
+        self.addCleanup(app.root.set_content, None)
+
+    def update(self, *events):
+        self.history.update(
+            {
+                "snapshot": {"history": [imported()]},
+                "recent": list(events),
+                "history_failed": False,
+            }
+        )
+
+    def test_link_repair_replaces_open_disclosure_then_withdrawal_clears_it(self):
+        from frontend.common import Adw, GLib, selection_bounds
+
+        h = self.history
+        other = event(304, 1, fields=(3,), text="Other")
+        window = Adw.Window(content=self.root, default_width=900, default_height=300)
+        self.addCleanup(window.destroy)
+
+        def settle():
+            loop = GLib.MainLoop()
+            GLib.timeout_add(100, loop.quit)
+            loop.run()
+
+        def change(end):
+            row = event(304, fields=(3,), text="Links")
+            removed = dict(kind="removed", before=side("FL", 1, 2, "active", "Active"),
+                           after=None, summary="FL removed · Active")
+            group = dict(id=[1, 40, 1], before="Logical output · USB", after=None,
+                         occurrences=[removed])
+            row["record"]["links"].update(
+                kind="change", before_count=1, after_count=0, interrupted_at=301, resumed_at=end,
+                destinations=[group],
+            )
+            return row
+
+        def select_ports():
+            ports = next(w for w in labels(h.display.technical.get_child())
+                         if w.get_name() == "history-link-ports")
+            self.assertTrue(ports.grab_focus())
+            ports.select_region(1, 6)
+            settle()
+            self.assertIs(window.get_focus(), ports)
+            self.assertEqual(selection_bounds(ports), (1, 6))
+
+        self.update(change(302), other)
+        h.buttons[3].set_active(True)
+        h.display.technical.set_expanded(True)
+        window.present()
+        settle()
+        for end in (303, None):
+            if end:
+                select_ports()
+            else:
+                self.assertTrue(h.buttons[3].grab_focus())
+            adjustment = h.reading.get_vadjustment()
+            adjustment.set_value(35)
+            self.assertEqual(adjustment.get_value(), 35)
+            self.update(change(end), other)
+            settle()
+            self.assertIs(window.get_focus(), h.display.technical if end else h.buttons[3])
+            self.assertEqual(adjustment.get_value(), 35)
+            self.assertEqual(h.page.selected, (304, 11))
+            self.assertTrue(h.display.technical.get_expanded())
+            facts = list(labels(h.display.technical.get_child()))
+            self.assertFalse(any(selection_bounds(w) for w in facts))
+            text = [w.get_text() for w in facts]
+            self.assertEqual(text[-1], "FL [1] → FL [2]")
+            self.assertEqual(text[1:-1], ["Observation interrupted at 301"] +
+                             (["Resumed at 303"] if end else []))
+            self.assertNotIn("resumed at 302", h.shown[0].search)
+            self.assertEqual("resumed at 303" in h.shown[0].search, end is not None)
+            self.assertEqual(h.buttons[3].get_label(), "Links  2")
+        repaired = change(304)
+        repaired["record"]["links"].update(kind="resumed", before_count=None, destinations=[])
+        select_ports()
+        self.update(repaired, other)
+        settle()
+        self.assertIs(window.get_focus(), h.display.technical)
+        self.assertFalse(any(selection_bounds(w) for w in labels(h.display.technical.get_child())))
+        self.assertEqual(h.page.selected, (304, 11))
+        body = [w.get_text() for w in labels(h.display.body)]
+        self.assertIn("Observed at resumption · 0", body)
+        self.assertIn("No visible links", body)
+        self.assertNotIn("After resumption", body)
+        self.assertTrue(h.display.technical.get_expanded())
+        self.check_parallel_states(other)
+        self.update(other)
+        self.assertIsNone(h.display.technical.get_child())
+        self.assertIsNone(h.list.get_selected_row())
+        self.assertFalse(h.inspector.get_visible())
+        self.assertTrue(h.prompt.get_visible())
+        self.assertEqual(h.summary.get_text(), "Selection unavailable. Select a row.")
+        self.assertEqual(h.buttons[3].get_label(), "Links  1")
+        h.list.select_row(h.list.get_row_at_index(0))
+        self.assertEqual(h.page.selected, (304, 1))
+        self.assertTrue(h.inspector.get_visible())
+        body = [w.get_text() for w in labels(h.display.body)]
+        self.assertIn("The complete set of links is unknown.", body)
+        self.assertNotIn("No visible links", body)
+
+    def check_parallel_states(self, other):
+        h = self.history
+        active = side("FL", 1, 2, "active", "Active")
+        paused = side("FL", 3, 4, "paused", "Paused")
+        for resumed in (True, False):
+            first = dict(kind="observed", before=None, after=active, summary="FL observed · Active")
+            second = dict(kind="observed", before=None, after=paused, summary="FL observed · Paused")
+            name = "Logical output · USB"
+            group = dict(id=[1, 40, 1], before=None, after=name, occurrences=[first, second])
+            row = event(304, fields=(3,), text="Links")
+            links = row["record"]["links"]
+            links.update(kind="resumed", interrupted_at=301, resumed_at=304, after_count=2,
+                         destinations=[group])
+            if not resumed:
+                links.update(kind="change", resumed_at=302, before_count=2, after_count=3)
+                group["before"] = name
+                first.update(kind="kept", before=active, summary="FL kept · Active")
+                second.update(kind="kept", before=side("FL", 3, 4, "active", "Active"),
+                              summary="FL kept · Active → Paused")
+                group["occurrences"].insert(0, dict(
+                    kind="added", before=None, after=side("FR", 5, 6, "active", "Active"),
+                    summary="FR added · Active",
+                ))
+            self.update(row, other)
+            ports = [w.get_text() for w in labels(h.display.technical.get_child())
+                     if w.get_name() == "history-link-ports"]
+            expected = (["Observed · FL [1] → FL [2] · Active",
+                         "Observed · FL [3] → FL [4] · Paused"] if resumed else
+                        ["FR [5] → FR [6]", "Kept · FL [1] → FL [2] · Active",
+                         "Kept · FL [3] → FL [4] · Active → Paused"])
+            self.assertEqual(ports, expected)
+            self.assertEqual(Page(query=expected[-1]).matching(h.recent)[2], h.shown[:1])
+            self.assertFalse(Page(query="FL [1] → FL [2] · Paused").matching(h.recent)[2])
+            self.assertTrue(h.display.technical.get_expanded())
+            self.assertEqual(h.page.selected, (304, 11))
+
+    def test_journal_scope_restores_window_and_import_independently(self):
+        h = self.history
+        events = [event(52, 11, fields=(3,)), event(51, 1, fields=(3,))]
+        self.update(*events)
+        h.search.set_text("#1")
+        h.order.emit("clicked")
+        h.import_button.set_active(True)
+        h.search.set_text("Browser")
+        self.assertEqual(h.page.selected, 0)
+        self.assertFalse(h.order.get_visible())
+        h.navigate({"app_id": 1, "name": "Zen", "opening": 11})
+        self.update(event(53, fields=(3,)), *events)
+        self.assertEqual(h.page.selected, (53, 11))
+        self.assertEqual(h.search.get_text(), "#11")
+        self.assertFalse(h.source.get_visible())
+        h.navigate({})
+        self.assertEqual(h.search.get_text(), "Browser")
+        self.assertEqual(h.page.selected, 0)
+        h.source.get_first_child().set_active(True)
+        self.assertEqual(h.search.get_text(), "#1")
+        self.assertEqual(h.page.selected, (51, 1))
+        self.assertTrue(h.page.oldest_first)
+
+    def test_mute_and_tracking_ignore_translated_labels(self):
+        from frontend.common import Gtk
+        from frontend.history_inspector import _single, _tracking
+
+        mute = dict(id="mute", name="Silenced?", value="Off", mute=True, unknown="???")
+        line = _single(mute, False)
+        self.assertTrue(line.has_css_class("vs-h-muted"))
+        self.assertEqual(
+            line.get_first_child().get_next_sibling().get_icon_name(), "audio-volume-muted-symbolic"
+        )
+        disabled = _single(dict(mute, value="On", mute=False), False)
+        self.assertEqual(
+            disabled.get_first_child().get_next_sibling().get_icon_name(),
+            "audio-volume-high-symbolic",
+        )
+        for field, missing in [
+            (dict(mute, mute=None), True),
+            (dict(mute, id="gain", name="Mute", mute=None), False),
+        ]:
+            row = _single(field, missing)
+            self.assertIs(row.get_first_child().get_next_sibling(), row.get_last_child())
+
+        channels = dict(id="channels", name="Mute", value="0×", mute=None, unknown="…")
+        for resumed in (True, False):
+            body = Gtk.Box()
+            _tracking(
+                french,
+                body,
+                dict(
+                    affected=["mute", "channels"], fields=[mute, channels], resumed=resumed, note=""
+                ),
+            )
+            action = "repris" if resumed else "interrompu"
+            self.assertEqual(body.get_first_child().get_text(), f"Suivi {action} pour 2 réglages")
+            last = body.get_last_child()
+            for row, field in [(last, channels), (last.get_prev_sibling(), mute)]:
+                known, unknown = (14, 6) if resumed else (6, 14)
+                self.assertEqual(row.get_child_at(known, 0).get_text(), field["value"])
+                self.assertEqual(row.get_child_at(unknown, 0).get_text(), field["unknown"])
+                self.assertTrue(row.get_child_at(unknown, 0).has_css_class("vs-h-missing"))
+
+    def test_theme_keeps_filtered_row_and_disclosure(self):
+        from frontend.common import Adw, GLib, panel_style, selection_bounds, set_demo_style
+        from frontend.history import History
+
+        h = self.history = History(SimpleNamespace(root=self.root, tr=french))
+        self.root.set_content(h.root)
+        panel_style(self.root)
+        window = Adw.Window(content=self.root, default_width=930, default_height=620)
+        self.addCleanup(window.destroy)
+        window.present()
+
+        def settle():
+            loop = GLib.MainLoop()
+            GLib.timeout_add(100, loop.quit)
+            loop.run()
+
+        for journal in (False, True):
+            if journal:
+                h.navigate(dict(app_id=1, name="Zen", opening=5))
+            sample = stereo()
+            self.update(event(112, 51, fields=(3,)), event(112, 5, fields=(3,)), sample)
+            h.search.set_text("#5")
+            h.buttons[3].set_active(True)
+            self.assertEqual(len(h.shown), 2)
+            row = h.list.get_row_at_index(1)
+            h.list.select_row(row)
+            child = row.get_child()
+            h.display.technical.set_expanded(False)
+            settle()
+            facts = list(labels(h.display.body))
+            self.assertEqual([w.get_text() for w in facts], [
+                "Zen  ·  Flux #5", "Liaisons · 1 → 2", "Sortie logique · USB Audio Speakers",
+                "FR ajoutée · État inconnu", "FL conservée · État inconnu",
+            ])
+            self.assertTrue(all(w.get_selectable() and w.get_mapped() for w in facts))
+            details = h.display.technical.get_child()
+            h.display.technical.set_expanded(True)
+            settle()
+            ports = list(labels(details))
+            self.assertEqual([w.get_text() for w in ports], [
+                "Réception 111 · 29 décembre 2026 · 12:30:01",
+                "FR [3] → FR [4]", "FL [1] → FL [2]",
+            ])
+            self.assertTrue(all(w.get_selectable() for w in ports))
+            ports[1].grab_focus()
+            ports[1].select_region(0, 6)
+            for style in ("terminal", "standard"):
+                set_demo_style(self.root, style)
+                for palette in ("vs-light", "vs-dark"):
+                    self.root.remove_css_class("vs-light" if palette == "vs-dark" else "vs-dark")
+                    self.root.add_css_class(palette)
+                    self.root.add_css_class("vs-high-contrast")
+                    settle()
+                    self.root.remove_css_class("vs-high-contrast")
+                    settle()
+                    self.assertIs(h.list.get_selected_row(), row)
+                    self.assertIs(row.get_child(), child)
+                    self.assertEqual(h.page.selected, (111, 5))
+                    self.assertEqual((h.page.category, h.page.query), (3, "#5"))
+                    self.assertTrue(h.display.technical.get_expanded())
+                    self.assertIs(h.display.technical.get_child(), details)
+                    self.assertEqual(list(labels(h.display.body)), facts)
+                    self.assertIs(window.get_focus(), ports[1])
+                    self.assertEqual(selection_bounds(ports[1]), (0, 6))
+
+            self.update(stereo(replacement=True))
+            self.assertIn("Liaisons · 1 → 1 · Ports modifiés", [w.get_text() for w in labels(h.display.body)])
+            self.assertEqual([w.get_text() for w in labels(h.display.technical.get_child())][1:], [
+                "Ajoutée · FL [1] → FL [3]", "Retirée · FL [1] → FL [2]",
+            ])
+            h.search.set_text("retirée · fl [1] → fl [2]")
+            self.assertEqual(len(h.shown), 1)
+            h.search.set_text("fr ajoutée")
+            self.assertFalse(h.shown)
+
+    def test_mixed_event_expiry_replaces_facts_and_filter_counts(self):
+        from frontend.common import Gtk
+
+        def labels(widget):
+            if isinstance(widget, Gtk.Label):
+                yield widget.get_text()
+            child = widget.get_first_child()
+            while child:
+                yield from labels(child)
+                child = child.get_next_sibling()
+
+        def change(expired):
+            sample = event(52, fields=(2,) if expired else (1, 2), text="Ceiling")
+            pairs = [
+                {"name": "Gain", "setting": "gain", "from": "1×", "to": "0×", "values": [1, 0]},
+                {
+                    "name": "Ceiling",
+                    "setting": "ceiling",
+                    "from": "10×",
+                    "to": "0.5×",
+                    "values": None,
+                },
+            ]
+            extra = [{"name": "Gain", "previous": "1×", "event": "0×"}]
+            sample["record"]["comparison"] = dict(
+                title="Ceiling fell" if expired else "2 settings changed together",
+                pairs=pairs[1:] if expired else pairs,
+                channels=None,
+                positions=None,
+                main=["Ceiling 10× → 0.5×"] if expired else ["Gain 1× → 0×", "Ceiling 10× → 0.5×"],
+                notes=[],
+                explanation="",
+                identical_fields=[],
+                missing_fields=[],
+                baseline_fields=[],
+                tracking=[],
+                receipt=dict(
+                    previous=51,
+                    event=52,
+                    connection=1,
+                    date="January 1, 2026",
+                    supplemental=extra if expired else [],
+                    gap=False,
+                ),
+            )
+            return sample
+
+        h = self.history
+        self.update(change(False))
+        h.display.technical.set_expanded(True)
+        self.assertIn("Gain", list(labels(h.display.body)))
+        self.assertNotIn("Gain", list(labels(h.display.technical.get_child())))
+        self.update(change(True))
+        self.assertEqual(h.page.selected, (52, 11))
+        self.assertNotIn("Gain", list(labels(h.display.body)))
+        self.assertIn("Gain", list(labels(h.display.technical.get_child())))
+        self.assertEqual(h.buttons[1].get_label(), "Gain  0")
+        self.assertFalse(h.buttons[1].get_sensitive())
+        self.assertNotIn("gain", h.shown[0].search)
+        self.update(change(False))
+        h.buttons[1].set_active(True)
+        self.update(change(True))
+        self.assertFalse(h.shown)
+        self.assertFalse(h.inspector.get_visible())
+        self.assertIsNone(h.display.technical.get_child())
+        h.buttons[2].set_active(True)
+        self.assertTrue(h.inspector.get_visible())
+        self.assertEqual(h.page.selected, (52, 11))
+
+
+@unittest.skipUnless(os.environ.get("VOLUME_SCOUT_TEST_DISPLAY") == "1", "requires isolated Xvfb")
+class JournalRestartTests(unittest.TestCase):
+    def test_later_preserves_zen_selection_and_restart_warns_even_when_filtered(self):
+        from frontend.protocol import Session
+        from frontend.window import Adw, GLib, Panel
+
+        Adw.init()
+        requests = []
+        panel = Panel(None, "en", False, lambda request: session.send(request))
+        session = Session(panel, SimpleNamespace(send=requests.append))
+        self.addCleanup(panel.window.destroy)
+        panel.window.present()
+        panel.navigate("history", app_id=1, name="Zen", opening=11)
+        frame = dict(
+            snapshot={"history": [imported()]}, recent=[event(291), event(290)],
+            history_failed=False, saves=0, save_error=None, warnings="", profile_diagnostic=None,
+            profile_warning=False, status_text="Ready", status_detail="",
+        )
+        panel.update(frame)
+        history = panel.pages["history"]
+        history.buttons[1].set_active(True)
+        history.list.select_row(history.list.get_row_at_index(1))
+        panel.dialogs.open("preferences")
+        row, ids = panel.dialogs.rows["language"]
+
+        def choose(code, effective):
+            row.set_selected(ids.index(code))
+            self.assertIsNone(panel.dialogs.restart_dialog)
+            session.receive(requests.pop(), dict(lang="en", demo=False, next_lang=effective,
+                            quit=False, ok=True, update=None, pending=False, error=None))
+            return panel.dialogs.restart_dialog
+
+        alert = choose("fr", "fr")
+        self.assertIn("journal", alert.get_body())
+        panel.update(dict(frame, recent=[event(292), *frame["recent"]]))
+        alert.close()
+        loop = GLib.MainLoop()
+        GLib.timeout_add(400, loop.quit)
+        loop.run()
+        self.assertEqual(panel.page, "history")
+        self.assertEqual(history.search.get_text(), "#11")
+        self.assertEqual(history.page.category, 1)
+        self.assertEqual(history.page.selected, (290, 11))
+        self.assertEqual(panel.preferences.confirmed.language, "fr")
+        self.assertEqual(panel.lang, "en")
+        self.assertFalse(requests)
+        self.assertIsNone(choose("system", "en"))
+        history.search.set_text("#999")
+        self.assertFalse(history.shown)
+        alert = choose("fr", "fr")
+        self.assertIn("journal", alert.get_body())
+        alert.emit("response", "restart")
+        self.assertEqual(requests, [dict(v=1, op="restart", warned=True)])

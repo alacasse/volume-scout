@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 import links
 from relay import Relay
-from run import PANEL, client_command
+from run import PANEL, client_command, namespaces
 from trace import require
 
 
@@ -28,14 +28,14 @@ class Edge(NamedTuple):
     state: str
 
 
-def decode(value):
+def decode(value, *, ordered=False):
     coverage, *items = value.split(";")
     edges = []
     for item in items:
         key, source, output, left, node, port, right, kind, state = item.split(",")
         edges.append(Edge(int(key), int(source), int(output), left, int(node), int(port),
                           right, kind, state))
-    return coverage, tuple(sorted(edges))
+    return coverage, tuple(edges if ordered else sorted(edges))
 
 
 def expected(graph, name):
@@ -95,68 +95,118 @@ def check_opening(row, pid):
     return caption, inspector, details
 
 
-def check_row(row, change, nodes):
-    """Compare the actual GTK inspector with the matching reception and opening."""
+def link_groups(before, after, nodes):
+    """Expected folded facts and corresponding port labels from worker endpoints."""
+    ports = {}
+
+    def port(serial):
+        return ports.setdefault(serial, len(ports) + 1)
+
+    def state(item):
+        return {"Unknown": "State unknown", "Init": "Initializing"}.get(item.state, item.state)
+
+    def paths(edges):
+        result = {}
+        for edge in edges:
+            key = edge.node, edge.output, edge.port
+            # These stimuli never create two links between the very same ports.
+            require(key not in result and edge.left == edge.right, "unexpected bench wiring")
+            result[key] = edge
+            port(edge.output)
+            port(edge.port)
+        return result
+
+    resumed = before[0] == "Partial"
+    old = paths(() if resumed else before[1])
+    new = paths(after[1])
+    groups = {}
+    for key in sorted(old.keys() | new.keys()):
+        edge = new.get(key) or old[key]
+        if resumed:
+            kind = "observed"
+        elif key not in old:
+            kind = "added"
+        elif key not in new:
+            kind = "removed"
+        else:
+            kind = "kept"
+
+        status = state(edge)
+        if kind == "kept" and old[key].state != edge.state:
+            status = f"{state(old[key])} → {status}"
+        fact = f"{edge.left} {kind} · {status}"
+        pair = f"{edge.left} [{ports[edge.output]}] → {edge.right} [{ports[edge.port]}]"
+        group = groups.setdefault((edge.node, destination(edge, nodes)), [])
+        group.append((kind, edge.left, fact, pair))
+
+    for number, ((_, name), items) in enumerate(groups.items(), 1):
+        if len(groups) > 1:
+            yield f"{number}. {name}", f"Destination {number}"
+        else:
+            yield name, None
+        # A repeated channel name needs the role beside its local port labels.
+        channels = [channel for _, channel, _, _ in items]
+        order = {"added": 0, "removed": 1, "kept": 2, "observed": 2}
+        for kind, channel, fact, pair in sorted(items, key=lambda item: order[item[0]]):
+            if channels.count(channel) > 1:
+                pair = f"{kind.title()} · {pair}"
+            yield fact, pair
+
+
+def check_row(row, change, nodes, previous_break):
+    """Match every collapsed fact and expanded label to the same worker reception."""
     received, pid, before, after = change
     caption, inspector, details = check_opening(row, pid)
-    require(f"  {row[0]}" in details and f"Playback #{pid}  ·  Reception {received} " in details,
-            f"wrong link reception: {row}")
-    # The inspector can also show an explanation below the selected event.
-    body = inspector.partition("|")[2]
-    require((body + "|").startswith(caption + "|"), f"wrong link inspector: {row}")
-    visible = body.removeprefix(caption + "|").split("|")
+    receipt, *extra = details.split("|")
+    require(re.fullmatch(rf"Reception {received} · [A-Z][a-z]+ [0-9]{{1,2}}, [0-9]{{4}} · {row[0]}",
+                         receipt), f"wrong link reception: {row}")
+    references = []
     if after[0] == "Partial":
-        require("interrupted" in caption and "complete set of links is unknown" in details
-                and visible[0] == "The complete set of links is unknown."
-                and "Before ·" not in details, "false change at interruption")
-        return
-    if before[0] == "Partial":
-        require("resumed" in caption and "Before ·" not in details, "compared across interruption")
-        views = [("Observed", after)]
+        expected = "Link tracking|interrupted"
+        visible = ["Link tracking interrupted", "The complete set of links is unknown."]
     else:
-        require(caption.split("|")[:2] == ["Links", f"{len(before[1])} → {len(after[1])}"],
-                f"wrong caption: {row}")
-        views = [("Before", before), ("After", after)]
-    lines = details.split("|")
-    pairs, wanted = [], []
-    for index, (side, view) in enumerate(views):
-        heading = "Observed at resumption" if side == "Observed" else side
-        offset = 2 * index
-        require(len(visible) > offset + 1 and visible[offset] == heading,
-                f"wrong visible link heading: {row}")
-        check_summary(visible[offset + 1], view, nodes)
-        summary = next(s for s in lines if s.startswith(side + " · "))
-        check_summary(summary, view, nodes)
-        for edge in view[1]:
-            state = {"Unknown": "State unknown", "Init": "Initializing"}.get(edge.state, edge.state)
-            wanted.append((side + " · " + destination(edge, nodes), edge.left, edge.right, state))
-    heading = ""
-    for line in lines:
-        if line.startswith(("Before · ", "After · ", "Observed · ")):
-            heading = line
-        elif match := re.fullmatch(r"  (FL|FR) \[\d+\] → (FL|FR) \[\d+\]  ·  (.+)", line):
-            pairs.append((heading, *match.groups()))
-    require(sorted(pairs) == sorted(wanted), f"wrong channels or link states: {row}")
+        count = len(after[1])
+        if before[0] == "Partial":
+            expected = "Link tracking|resumed"
+            visible = ["Link tracking resumed", f"Observed at resumption · {count}"]
+        else:
+            delta = f"{len(before[1])} → {count}"
+            same_count = len(before[1]) == count
+            expected = "Links|Ports changed" if same_count else f"Links|{delta}"
+            visible = [f"Links · {delta}" + (" · Ports changed" if same_count else "")]
+            if previous_break:
+                expected += "|After resumption"
+                visible.append("After resumption")
+        if not count:
+            visible.append("No visible links")
+        if previous_break:
+            start, end = previous_break
+            references.append(f"Observation interrupted at {start}")
+            if end is not None:
+                references.append(f"Resumed at {end}")
+        for fact, ports in link_groups(before, after, nodes):
+            visible.append(fact)
+            if ports:
+                references.append(ports)
+    visible.append("These readings describe the selected event. See Home for current settings. "
+                   "They cannot establish audibility or who made a change.")
+    require(caption == expected, f"wrong link caption: {row}")
+    require(inspector.partition("|")[2].split("|") == visible,
+            f"wrong folded link inspector: {row}, expected {visible}")
+    require(extra == references, f"wrong link references or ports: {row}, expected {references}")
 
 
 def check_history(rows, changes, nodes):
     require(changes and len(rows) == len(changes), "history length mismatch")
     breaks = {}
-    for row, change in zip(reversed(rows), changes):
-        check_row(row, change, nodes)
+    for row, change in zip(reversed(rows), changes, strict=True):
         received, pid, before, after = change
+        check_row(row, change, nodes, breaks.get(pid))
         if after[0] == "Partial":
             breaks[pid] = (received, None)
         elif before[0] == "Partial":
             start, _ = breaks[pid]
-            require(f"Interrupted at reception {start}|" in row[-1], "wrong interruption number")
             breaks[pid] = (start, received)
-        elif pid in breaks:
-            start, end = breaks[pid]
-            require(f"Observation interrupted at {start} · Resumed at {end}|" in row[-1]
-                    and "After resumption" in row[3], "missing interruption context")
-        else:
-            require("After resumption" not in row[3], "unrelated interruption")
 
 
 def check_rejections(rows, changes, nodes):
@@ -166,7 +216,11 @@ def check_rejections(rows, changes, nodes):
     bad.append([row[:4] + [row[4].replace("headphones", "speakers"), row[5]] for row in rows])
     for old, new in [("Playback #", "Playback #0"), ("Reception ", "Reception 0"),
                      ("Active", "Paused"), ("FL [", "FR ["), ("headphones", "speakers"),
-                     ("After resumption", "Unknown"), ("No visible links", "Partial view")]:
+                     ("After resumption", "Unknown"), ("No visible links", "Partial view"),
+                     ("[1]", "[99]"), (" added ·", " kept ·"), (" removed ·", " kept ·"),
+                     (" observed ·", " added ·"), (" kept ·", " added ·"),
+                     ("Observation interrupted at ", "Observation interrupted at 0"),
+                     ("Resumed at ", "Resumed at 0"), ("Destination 2", "Destination 1")]:
         variant = [[cell.replace(old, new) for cell in row] for row in rows]
         bad.append(variant)
     for i, variant in enumerate(bad):
@@ -189,8 +243,8 @@ class Client:
         self.b_changes = False
         self.allow_partial = False
         self.relay = Relay()
-        self.process = subprocess.Popen([*client_command(PANEL), "--ignored", "--exact",
-                                         "bench::integrated", "--nocapture", "--test-threads=1"],
+        self.process = subprocess.Popen([*client_command(PANEL), "-I", "-B",
+                                         "/bench/gtk.py", *namespaces()],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         stack.callback(stop, self.process)
         self.queue = Queue()
@@ -198,7 +252,9 @@ class Client:
         self.relay.accept()
         self.names = {}
         self.views = {}
+        self.history_views = {}
         self.frames = []
+        self.taken = None
         self.changes = []
         self.rows = []
         self.member = None
@@ -273,7 +329,10 @@ class Client:
             require((float(gain), int(mute), list(map(float, channels.split(",")))) ==
                     self.graph.levels[name] and float(ceiling) == self.graph.ceilings[name],
                     f"changed controls on {name}")
-            view = views[name] = decode(value)
+            # The graph comparison ignores enumeration order. The local port
+            # numbers in the inspector follow the worker's first encounter.
+            observed = decode(value, ordered=True)
+            view = views[name] = (observed[0], tuple(sorted(observed[1])))
             for edge in view[1]:
                 require(not self.removed.intersection((edge.link, edge.source, edge.output,
                                                        edge.node, edge.port)), "stale endpoint")
@@ -282,13 +341,14 @@ class Client:
                 require(view[0] == "Ready" or (self.allow_partial and name == "A"
                         and view[0] == "Partial"), f"lost coverage for {name}")
                 if before[0] != view[0] or (view[0] == "Ready" and endpoints(before) != endpoints(view)):
-                    self.changes.append((self.received, pid, before, view))
+                    self.changes.append((self.received, pid, self.history_views[name], observed))
                 if name == "B" and not self.b_changes:
                     require(before == view, "B changed")
+            self.history_views[name] = observed
         self.views = views
 
-    def wait(self, condition):
-        deadline = time.monotonic() + 6
+    def wait(self, condition, *, timeout=6):
+        deadline = time.monotonic() + timeout
         while True:
             event, *fields = self.queue.get(timeout=max(0, deadline - time.monotonic()))
             if event == "open":
@@ -300,8 +360,13 @@ class Client:
                 self.reception(*fields)
             elif event == "published":
                 self.published = int(fields[0])
+            elif event == "taken":
+                require(not self.held and self.taken is None, "unexpected worker consumption")
+                self.taken = sorted(fields)
             elif event == "gtk":
                 require(not self.held, "GTK consumed while held")
+                require(self.taken == sorted(fields), "GTK frame differs from worker snapshot")
+                self.taken = None
                 status, *views = fields
                 if status == "Ready":
                     frame = {self.names[k]: decode(v) for k, v in (s.split(":") for s in views)}
@@ -384,8 +449,10 @@ class Client:
 
     def barrier(self, graph):
         target = {name: expected(graph, name) for name in links.LEVELS}
+        # On first presentation GTK may still be building private font caches.
         self.wait(lambda e: self.views == target and (self.held or
-                  (e == "gtk" and self.frames and self.frames[-1] == target)))
+                  (e == "gtk" and self.frames and self.frames[-1] == target)),
+                  timeout=6 if self.frames else 20)
         print(f"Matched rx={self.received} GTK frames={len(self.frames)} held={self.held} "
               f"IDs={self.names} A={target['A']}", flush=True)
         self.graph = graph
@@ -439,6 +506,7 @@ class Client:
 
     def finish(self):
         self.command("quit", "end")
+        require(self.taken is None, "unapplied worker snapshot")
         self.process.stdin.close()
         require(self.process.wait(timeout=5) == 0 and self.queue.get(timeout=2) == ["eof"],
                 "test failed or extra records")

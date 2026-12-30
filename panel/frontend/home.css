@@ -1,0 +1,110 @@
+.vs-cards { border-spacing: 12px; }
+.vs-cards .vs-app-head { margin: 9px 8px 8px 10px; }
+.vs-cards .vs-app-head .title-3 { font-size: 1.3em; font-weight: 735; letter-spacing: -0.35px; }
+.vs-cards .vs-app-live { margin: 0 8px 8px; }
+.vs-cards .vs-app-foot { margin: 0 8px 6px; }
+.vs-cards .vs-app-foot > box > button.flat { padding: 3px 5px; }
+.vs-cards #app-journal { padding: 6px 11px; }
+.vs-cards .vs-legend { font-weight: 620; min-height: 23px; }
+.vs-cards .vs-legend > label:first-child, .vs-cards #stream-id { padding-right: 8px; }
+.vs-cards #stream-ceiling.vs-amber { font-weight: 700; }
+.vs-cards .vs-digest { border-radius: 8px; padding: 4px 8px; font-weight: 500; }
+.vs-cards .vs-drawer { border-radius: 10px; padding: 10px; }
+.vs-cards .vs-section { padding: 9px; border-radius: 8px; background-color: @card_bg_color; }
+.vs-cards .vs-mark { border-radius: 5px; }
+.vs-cards #stream-state.vs-amber, .vs-cards #stream-mute.vs-amber { background: transparent; }
+.vs-cards #compare-headings { border-radius: 6px; }
+.vs-cards #compare-headings button { padding: 2px 1px; min-height: 26px; min-width: 0; }
+.vs-cards #compare-pack { padding: 2px 4px; font-size: 0.90em; }
+.vs-cards #compare-journal, .vs-cards #compare-pin { min-width: 24px; min-height: 24px; padding: 3px; }
+.vs-cards #stream-details { min-width: 20px; min-height: 26px; padding: 3px 6px; }
+.vs-cards #stream-state { font-weight: 500; }
+.vs-cards #stream-state.vs-amber { font-weight: 650; }
+.vs-cards #stream-gain { font-weight: 750; }
+.vs-cards #compare-gain { font-weight: 650; }
+.vs-cards #compare-headings button { font-size: 0.86em; }
+.vs-cards .vs-cell.vs-amber { font-weight: 700; }
+.vs-high-contrast .vs-cards .vs-cell.vs-amber { text-decoration-line: underline; }
+
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .card {
+    background: #fcfcfb; color: #212528; box-shadow: inset 0 -1px #9ca2a1;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .card:nth-child(even) { background: #f6f7f6; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards avatar { background: #303535; color: white; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-app-live { box-shadow: inset 0 -1px #c8cbca; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards separator { background: #c8cbca; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #app-journal {
+    box-shadow: inset 0 0 0 1px #c8cbca;
+    background: #fcfcfb; color: #212528;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #app-journal:hover,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #app-journal:focus-visible {
+    background: #353a3c; color: white;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards button:focus-visible {
+    outline: 2px solid #1e599f; outline-offset: -2px;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #app-journal:focus-visible {
+    outline-color: white; outline-offset: -3px;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-favorite { color: #616966; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-digest {
+    box-shadow: inset 3px 0 #ef510f;
+    background: #eceeed; color: #353b3c;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-legend .vs-accent,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #stream-gain.vs-accent,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #compare-gain.vs-accent { color: #212528; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-meter-track { color: #c7ccca; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-meter { color: #51585a; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-left { color: #de490f; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #stream-gain.vs-amber,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #stream-ceiling.vs-amber {
+    background: transparent; color: #a73509;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #stream-state.vs-amber,
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #stream-mute.vs-amber { background: transparent; color: #93282c; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards button.flat.vs-accent { color: #545b60; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards button.flat.vs-accent:checked {
+    background: #e6e8e7; color: #212528; box-shadow: inset 0 -2px #ef510f;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-drawer {
+    box-shadow: inset 0 2px #303538, inset 0 -1px #c8cbca;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-section {
+    background: #fcfcfb; box-shadow: inset 0 -1px #c8cbca;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-section image { color: #545b60; }
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #compare-headings {
+    box-shadow: inset 0 2px #303538;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-reference {
+    background: #e6e8e7; color: #212528; box-shadow: inset 3px 0 #ef510f;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .vs-cell.vs-amber {
+    background: #faede6; color: #a73509;
+}
+.vs-panel.vs-light:not(.vs-high-contrast) .vs-cards #compare-mute.vs-amber { color: #93282c; }
+
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .card { background: #27282d; color: #f4f4f6; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards #app-journal {
+    background: #303238; color: #f4f4f6; box-shadow: inset 0 0 0 1px #51545d;
+}
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-digest { background: #303238; color: #e1e3ea; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards button.flat.vs-accent,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards #stream-details { color: #d8dbe4; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards #stream-gain.vs-accent,
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards #compare-gain.vs-accent { color: #f4f4f6; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-meter-track { color: #51545d; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-meter { color: #b4bfd4; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-left { color: #84dbc0; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-reference { background: #304563; color: #f4f4f6; }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards button:focus-visible {
+    outline: 2px solid #94bdff; outline-offset: -2px;
+}
+.vs-panel:not(.vs-high-contrast) .vs-cards #app-journal:hover { filter: brightness(1.12); }
+.vs-panel:not(.vs-high-contrast) .vs-cards #app-journal:active { filter: brightness(0.9); }
+.vs-panel.vs-dark:not(.vs-high-contrast) .vs-cards .vs-favorite { color: #ffd184; }
+
+.vs-panel.vs-high-contrast .vs-cards .vs-meter-track { color: alpha(currentColor, 0.22); }
+.vs-panel.vs-high-contrast .vs-cards .vs-meter-track .vs-meter { color: @window_fg_color; }

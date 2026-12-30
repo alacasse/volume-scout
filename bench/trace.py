@@ -6,7 +6,7 @@ import os
 import select
 import time
 
-FIELDS = set("seq epoch event serial id activity open last profile_status profile history requested".split())
+FIELDS = set("seq epoch event serial id activity open last profile_status profile history".split())
 STREAM_EVENTS = {"added", "identified", "props", "removed"}
 
 
@@ -47,10 +47,9 @@ class Trace:
     stream_events = STREAM_EVENTS
     discovery = {"added", "identified", "props"}
 
-    def __init__(self, process, history, requested):
+    def __init__(self, process, history):
         self.process = process
         self.history = history
-        self.requested = requested
         self.buffer = b""
         self.seq = 0
         self.ids = {}
@@ -125,7 +124,7 @@ class Trace:
             raise error(f"expected serial {serial} member {member!r} levels {levels}, got {actual}")
 
     def check_snapshot(self, row, graph, profile):
-        require(number(row["history"], self.history) and number(row["requested"], self.requested)
+        require(number(row["history"], self.history)
                 and number(row["profile"], profile)
                 and row["profile_status"] == ("unknown" if profile is None else "current"),
                 f"incorrect stored values: {row}")
@@ -211,7 +210,7 @@ def synthetic(records, code=0, checker=Trace):
             stream.write(json.dumps(row).encode() + b"\n")
         stream.seek(0)
         process = SimpleNamespace(stdout=stream, stdin=io.BytesIO(), wait=lambda timeout: code)
-        yield checker(process, 0.4, 0.8)
+        yield checker(process, 0.4)
 
 
 def check_rejections():
@@ -220,7 +219,7 @@ def check_rejections():
     a, b = [dict(id=str(key), member="game", gain=gain, mute=mute, channels=channels)
             for key, (gain, mute, channels) in levels.items()]
     base = dict(epoch=1, activity="unknown", open=None, last=None, profile_status="unknown",
-                profile=None, history=0.4, requested=0.8)
+                profile=None, history=0.4)
     rows = []
     for playback in (a, b):
         for event in ("added", "identified", "props"):
@@ -248,6 +247,8 @@ def check_rejections():
     faults = [
         (dict(ready, seq=8), [end], 0),
         ({k: v for k, v in ready.items() if k != "profile"}, [end], 0),
+        (dict(ready, history=0.5), [end], 0),
+        (dict(ready, profile=0.0), [end], 0),
         (dict(ready, open=[a, a]), [end], 0),
         (dict(ready, open=[a, dict(b, member=None)]), [end], 0),
         (dict(ready, open=[dict(a, channels=None), b]), [end], 0),

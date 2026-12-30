@@ -1,0 +1,1017 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: volume-scout-panel 0.1.0\n"
+"PO-Revision-Date: 2026-12-29 00:00+0000\n"
+"Last-Translator: Volume Scout contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "\nLink observation interrupted. The complete set of links is unknown."
+msgstr "\nObservation des liaisons interrompue. La liste complète est inconnue."
+
+msgid "\nLink observation resumed"
+msgstr "\nObservation des liaisons reprise"
+
+msgid "\nOrigin unknown"
+msgstr "\nOrigine inconnue"
+
+#, python-brace-format
+msgid "#{number}   Gain {gain}   ·   {mute}"
+msgstr "#{number}   Gain {gain}   ·   {mute}"
+
+msgid "A media name alone cannot identify its source."
+msgstr "Un nom de média seul ne permet pas d’identifier sa source."
+
+msgid "A role describes a use, such as music. It does not identify the application."
+msgstr "Le rôle décrit un usage, comme la musique. Il ne désigne pas une application."
+
+msgid "Active"
+msgstr "Active"
+
+msgid "Activity unknown"
+msgstr "Activité inconnue"
+
+msgid "Add at least one identity."
+msgstr "Ajoutez au moins une identité."
+
+msgid "Add name or binary to the shared profile ID."
+msgstr "Ajoutez name ou binary à l’identifiant de profil partagé."
+
+msgid "After"
+msgstr "Après"
+
+msgid "After resumption"
+msgstr "Après reprise"
+
+msgid "All"
+msgstr "Tout"
+
+msgid "Allocating"
+msgstr "Allocation"
+
+msgid "An application ID alone does not prove which playback used this setting."
+msgstr "L’identifiant seul ne permet pas de savoir si une lecture a utilisé ce réglage."
+
+msgid "Another application can have the same name."
+msgstr "Une autre application peut porter le même nom."
+
+#, python-brace-format
+msgid "At this reception: {readings}"
+msgstr "À cette réception : {readings}"
+
+msgid "Before"
+msgstr "Avant"
+
+#, python-brace-format
+msgid "Before {before} · After {after} · Epoch {epoch}"
+msgstr "Avant {before} · Après {after} · Époque {epoch}"
+
+msgid "Binary"
+msgstr "Exécutable"
+
+msgid "Both levels fell"
+msgstr "Les deux niveaux baissent"
+
+msgid "Both levels rose"
+msgstr "Les deux niveaux montent"
+
+msgid "Browser"
+msgstr "Navigateur"
+
+msgid "Cannot locate preferences or state files. Check HOME and the XDG directories."
+msgstr "Chemins des préférences ou de l’état introuvables. Vérifiez HOME et les dossiers XDG."
+
+msgid "Cannot preserve the file during this edit. Edit it manually and restart the panel."
+msgstr "Impossible de préserver le fichier lors de cette modification. Modifiez-le manuellement et redémarrez le panneau."
+
+msgid "Cannot read history. Saved profiles are hidden."
+msgstr "Historique illisible. Les profils mémorisés sont masqués."
+
+msgid "Cannot read panel.toml. Check permissions and reopen the panel."
+msgstr "Lecture de panel.toml impossible. Vérifiez les permissions et rouvrez le panneau."
+
+msgid "Cannot read preferences. Check the file and permissions."
+msgstr "Lecture des préférences impossible. Vérifiez le fichier et ses permissions."
+
+#, python-brace-format
+msgid "Cannot read saved profiles (stream-properties). {reason}"
+msgstr "Lecture des profils mémorisés impossible (stream-properties). {reason}"
+
+msgid "Cannot save panel preferences. Check permissions and disk space."
+msgstr "Enregistrement des préférences du panneau impossible. Vérifiez les permissions et l’espace disque."
+
+msgid "Cannot save preferences. Check permissions and disk space."
+msgstr "Enregistrement des préférences impossible. Vérifiez les permissions et l’espace disque."
+
+msgid "Cannot start observation."
+msgstr "Impossible de lancer l’observation."
+
+msgid "Ceiling"
+msgstr "Plafond"
+
+msgid "Ceiling fell"
+msgstr "Le plafond baisse"
+
+msgid "Ceiling rose"
+msgstr "Le plafond monte"
+
+#, python-brace-format
+msgid "Ceiling still {value}"
+msgstr "Plafond toujours à {value}"
+
+#, python-brace-format
+msgid "Ceiling unchanged at {value}"
+msgstr "Plafond inchangé à {value}"
+
+msgid "Channel levels unavailable in both readings."
+msgstr "Niveaux indisponibles dans les deux relevés."
+
+msgid "Channels"
+msgstr "Canaux"
+
+#, python-brace-format
+msgid "Channels  {levels}"
+msgstr "Canaux  {levels}"
+
+msgid "Channels unknown"
+msgstr "Canaux inconnus"
+
+msgid "Channels · Changed"
+msgstr "Canaux · Variation"
+
+msgid "Check the file and try again."
+msgstr "Vérifiez le fichier et réessayez."
+
+msgid "Correct the TOML syntax."
+msgstr "Corrigez la syntaxe TOML."
+
+msgid "Demo offline"
+msgstr "Démo hors ligne"
+
+msgid "Destinations"
+msgstr "Destinations"
+
+msgid "Differences"
+msgstr "Différences"
+
+msgid "Duplicate profile key."
+msgstr "Clé de profil en double."
+
+msgid "Each side keeps its level in the new order."
+msgstr "Chaque côté garde son niveau dans le nouvel ordre."
+
+msgid "Empty channels or mismatched channel map."
+msgstr "Canaux vides ou disposition des canaux incohérente."
+
+msgid "Equalizer"
+msgstr "Égaliseur"
+
+msgid "Error"
+msgstr "Erreur"
+
+msgid "Expected a regular file."
+msgstr "Un fichier ordinaire est requis."
+
+msgid "Favorite change was not saved."
+msgstr "La modification du favori n’a pas été enregistrée."
+
+msgid "Favorites cannot be edited."
+msgstr "Modification des favoris désactivée."
+
+msgid "Favorites cannot be edited. Fix preferences and restart."
+msgstr "Modification des favoris désactivée. Corrigez les préférences et redémarrez le panneau."
+
+msgid "Fictional data"
+msgstr "Données fictives"
+
+msgid "Finding links…"
+msgstr "Recherche des liaisons…"
+
+msgid "Finding playbacks…"
+msgstr "Recherche de lectures…"
+
+msgid "Floor"
+msgstr "Plancher"
+
+msgid "Free search across all visible settings. Choose a criterion for an exact match."
+msgstr "Recherche libre dans tous les réglages visibles. Choisissez un critère pour une correspondance exacte."
+
+msgid "Free search. This application has several identities. Choose a criterion from Sources for an exact match."
+msgstr "Recherche libre. Cette application regroupe plusieurs identités. Choisissez un critère de Sources pour une correspondance exacte."
+
+msgid "From unattributed playback"
+msgstr "Depuis le flux non attribué"
+
+msgid "From unavailable source"
+msgstr "Depuis une source indisponible"
+
+#, python-brace-format
+msgid "From {source}"
+msgstr "Depuis {source}"
+
+msgid "Gain"
+msgstr "Gain"
+
+#, python-brace-format
+msgid "Gain and ceiling at {value}"
+msgstr "Gain et plafond à {value}"
+
+msgid "Gain fell"
+msgstr "Le gain baisse"
+
+msgid "Gain rose"
+msgstr "Le gain monte"
+
+#, python-brace-format
+msgid "Gain still {value}"
+msgstr "Gain toujours à {value}"
+
+#, python-brace-format
+msgid "Gain unchanged at {value}"
+msgstr "Gain inchangé à {value}"
+
+msgid "Headphones"
+msgstr "Casque"
+
+msgid "Identifier"
+msgstr "Identifiant"
+
+#, python-brace-format
+msgid "Identity #{number}"
+msgstr "Identité #{number}"
+
+#, python-brace-format
+msgid "Identity #{number}   ·   {name}"
+msgstr "Identité #{number}   ·   {name}"
+
+msgid "Inactive"
+msgstr "Inactive"
+
+msgid "Incomplete view"
+msgstr "Vue incomplète"
+
+#, python-brace-format
+msgid "Index {index}"
+msgstr "Rang {index}"
+
+msgid "Initializing"
+msgstr "Initialisation"
+
+msgid "Intermediate"
+msgstr "Intermédiaire"
+
+#, python-brace-format
+msgid "Interrupted at reception {number}"
+msgstr "Interrompue à la réception {number}"
+
+msgid "Invalid JSON or duplicate field."
+msgstr "JSON invalide ou champ en double."
+
+msgid "Invalid UTF-8."
+msgstr "Encodage UTF-8 invalide."
+
+msgid "Invalid panel request."
+msgstr "Requête de panneau invalide."
+
+msgid "Invalid panel.toml. Correct the file and reopen the panel."
+msgstr "Fichier panel.toml invalide. Corrigez le fichier et rouvrez le panneau."
+
+msgid "Invalid profile data. Check gain, mute and channels."
+msgstr "Profil invalide. Vérifiez le gain, la sourdine et les canaux."
+
+msgid "Last ceiling · None"
+msgstr "Dernier plafond · Aucun"
+
+#, python-brace-format
+msgid "Last ceiling · {value} · {origin} #{number}"
+msgstr "Dernier plafond · {value} · {origin} #{number}"
+
+msgid "Last gain · None"
+msgstr "Dernier gain · Aucun"
+
+#, python-brace-format
+msgid "Last gain · {value} · {origin} #{number}"
+msgstr "Dernier gain · {value} · {origin} #{number}"
+
+#, python-brace-format
+msgid "Last live reading   ·   {reading}"
+msgstr "Dernière mesure en direct   ·   {reading}"
+
+#, python-brace-format
+msgid "Last mixing ceiling   ·   Playback #{number}   ·   {ceiling}"
+msgstr "Dernier plafond de mixage   ·   Lecture #{number}   ·   {ceiling}"
+
+msgid "Last values before the gap"
+msgstr "Dernières valeurs avant l’interruption"
+
+msgid "Left"
+msgstr "Gauche"
+
+#, python-brace-format
+msgid "Left {left} · Right {right}"
+msgstr "Gauche {left} · Droite {right}"
+
+msgid "Left · Right"
+msgstr "Gauche · Droite"
+
+msgid "Levels available"
+msgstr "Niveaux disponibles"
+
+msgid "Levels by side"
+msgstr "Niveaux par côté"
+
+msgid "Levels in received order"
+msgstr "Niveaux dans l’ordre reçu"
+
+msgid "Levels swap sides"
+msgstr "Les niveaux changent de côté"
+
+msgid "Levels unavailable"
+msgstr "Niveaux indisponibles"
+
+#, python-brace-format
+msgid "Limit the file to {bytes} bytes."
+msgstr "Limitez le fichier à {bytes} octets."
+
+msgid "Link tracking\ninterrupted"
+msgstr "Suivi des liaisons\ninterrompu"
+
+msgid "Link tracking\nresumed"
+msgstr "Suivi des liaisons\nrepris"
+
+msgid "Linked"
+msgstr "Associé"
+
+#, python-brace-format
+msgid "Linked · {app}"
+msgstr "Associé · {app}"
+
+msgid "Links"
+msgstr "Liaisons"
+
+msgid "Links unknown"
+msgstr "Liaisons inconnues"
+
+#, python-brace-format
+msgid "Links · {status}"
+msgstr "Liaisons · {status}"
+
+msgid "Live observation"
+msgstr "Observation en direct"
+
+msgid "Logical output"
+msgstr "Sortie logique"
+
+msgid "Looking for playbacks. Activity unknown."
+msgstr "Recherche de lectures en cours. Activité inconnue."
+
+msgid "Malformed section or assignment."
+msgstr "Section ou affectation mal formée."
+
+msgid "Malformed, empty or oversized profile key."
+msgstr "Clé de profil mal formée, vide ou trop longue."
+
+msgid "Media player"
+msgstr "Lecteur multimédia"
+
+msgid "Mixed states"
+msgstr "États différents"
+
+msgid "Mixing ceiling"
+msgstr "Plafond de mixage"
+
+msgid "More than 256 profiles."
+msgstr "Plus de 256 profils."
+
+msgid "Mute"
+msgstr "Sourdine"
+
+#, python-brace-format
+msgid "Mute   {from} → {to}"
+msgstr "Sourdine   {from} → {to}"
+
+msgid "Mute remains on · Ceiling at 0×"
+msgstr "Sourdine maintenue · Plafond à 0×"
+
+msgid "Mute turned off"
+msgstr "Sourdine désactivée"
+
+msgid "Mute turned on"
+msgstr "Sourdine activée"
+
+msgid "Mute unchanged · On"
+msgstr "Sourdine maintenue"
+
+msgid "Mute unknown"
+msgstr "Sourdine inconnue"
+
+msgid "Name"
+msgstr "Nom"
+
+msgid "Negotiating"
+msgstr "Négociation"
+
+msgid "New reference"
+msgstr "Nouvelle référence"
+
+msgid "New references · any change during the gap cannot be dated"
+msgstr "Nouvelles références · impossible de dater un éventuel changement pendant l’interruption"
+
+msgid "No applications in this view."
+msgstr "Aucune application dans cette vue."
+
+msgid "No ceiling reading yet"
+msgstr "Aucune mesure du plafond"
+
+msgid "No complete scan"
+msgstr "Aucune lecture complète du fichier"
+
+msgid "No complete scan available"
+msgstr "Aucun relevé complet disponible"
+
+msgid "No confirmed identity. Each playback is listed separately."
+msgstr "Aucune identité confirmée. Chaque flux est présenté séparément."
+
+msgid "No criteria available"
+msgstr "Aucun critère disponible"
+
+msgid "No favorites or open playbacks."
+msgstr "Aucun favori ni aucune lecture ouverte."
+
+msgid "No gain reading yet"
+msgstr "Aucune mesure de gain"
+
+msgid "No linked saved profile"
+msgstr "Aucun profil mémorisé attribué"
+
+msgid "No matching applications."
+msgstr "Aucune application ne correspond à la recherche."
+
+msgid "No name or ID available for this source. Search all visible settings."
+msgstr "Aucun nom ou identifiant disponible pour cette source. La recherche porte sur tous les réglages visibles."
+
+msgid "No visible links"
+msgstr "Aucune liaison visible"
+
+msgid "No visible setting matches this exact criterion."
+msgstr "Aucun réglage visible ne reprend exactement ce critère."
+
+msgid "No visible settings"
+msgstr "Aucun réglage visible"
+
+msgid "No visible settings to compare."
+msgstr "Aucun réglage visible à comparer."
+
+msgid "Notifications"
+msgstr "Notifications"
+
+msgid "Numbers refer to the received order only."
+msgstr "Les numéros indiquent seulement le rang reçu."
+
+#, python-brace-format
+msgid "Observation interrupted at {number}"
+msgstr "Observation interrompue à la réception {number}"
+
+msgid "Observed"
+msgstr "Observé"
+
+msgid "Offline · Activity unknown"
+msgstr "Hors ligne · Activité inconnue"
+
+msgid "Only the latest reading identifies a level for each side."
+msgstr "Seul le dernier relevé associe un niveau à chaque côté."
+
+msgid "Order and levels changed"
+msgstr "Ordre et niveaux modifiés"
+
+msgid "Order reversed, same levels"
+msgstr "Ordre inversé, mêmes niveaux"
+
+msgid "Outdated scan"
+msgstr "Données périmées"
+
+msgid "Outdated · Showing the last complete scan"
+msgstr "Données périmées · Dernier relevé complet conservé"
+
+msgid "Panel frontend failed"
+msgstr "Échec de l’interface du panneau"
+
+msgid "Panel frontend missing from the build source tree."
+msgstr "Interface du panneau introuvable dans les sources de compilation."
+
+msgid "Panel preferences cannot be edited."
+msgstr "Les préférences du panneau ne peuvent pas être modifiées."
+
+msgid "Panel preferences changed elsewhere. Reopen the panel to reload them."
+msgstr "Les préférences du panneau ont changé ailleurs. Rouvrez le panneau pour les recharger."
+
+msgid "Partial view"
+msgstr "Vue partielle"
+
+msgid "Paused"
+msgstr "En pause"
+
+msgid "Permission denied."
+msgstr "Accès refusé."
+
+msgid "PipeWire socket location unknown. Activity unknown."
+msgstr "Emplacement du socket PipeWire inconnu. Activité inconnue."
+
+msgid "PipeWire unavailable. Activity unknown. Retrying…"
+msgstr "PipeWire indisponible. Activité inconnue. Nouvelle tentative…"
+
+#, python-brace-format
+msgid "Playback #{number} · Direct links"
+msgstr "Lecture #{number} · Liaisons directes"
+
+#, python-brace-format
+msgid "Playback #{opening}"
+msgstr "Flux #{opening}"
+
+msgid "Playback activity is unknown."
+msgstr "L’activité des lectures est inconnue."
+
+msgid "Playback node"
+msgstr "Nœud de lecture"
+
+#, python-brace-format
+msgid "Playback {reading}   ·   Mixing ceiling {ceiling}"
+msgstr "Lecture {reading}   ·   Plafond de mixage {ceiling}"
+
+#, python-brace-format
+msgid "Port {number}"
+msgstr "Port {number}"
+
+msgid "Ports changed"
+msgstr "Ports modifiés"
+
+msgid "Position codes in received order"
+msgstr "Codes de position dans l’ordre reçu"
+
+msgid "Position labels changed"
+msgstr "Libellés de position modifiés"
+
+msgid "Positions"
+msgstr "Positions"
+
+msgid "Positions available"
+msgstr "Positions disponibles"
+
+msgid "Positions changed"
+msgstr "Positions modifiées"
+
+msgid "Positions keep the same order."
+msgstr "Les positions gardent le même ordre."
+
+msgid "Positions reverse. Compare each side separately."
+msgstr "Les positions s’inversent. Chaque ligne compare le même côté."
+
+msgid "Positions unavailable"
+msgstr "Positions indisponibles"
+
+msgid "Positions unavailable. Compare by index only."
+msgstr "Positions indisponibles. Seuls les rangs sont comparables."
+
+msgid "Positions · Changed"
+msgstr "Positions · Variation"
+
+#, python-brace-format
+msgid "Positions · {positions}"
+msgstr "Positions · {positions}"
+
+msgid "Preferences changed on disk. Restart the panel to reload them before retrying."
+msgstr "Les préférences ont changé sur le disque. Redémarrez le panneau pour les recharger avant de réessayer."
+
+#, python-brace-format
+msgid "Previous reading  No. {previous}\nEvent reading  No. {event}\nAudio connection  No. {connection}\nOrigin of change  Unknown\n{reference}  ·  {title}  ·  {timestamp}"
+msgstr "Relevé précédent  Nº {previous}\nRelevé de l’événement  Nº {event}\nConnexion audio  Nº {connection}\nOrigine du changement  Inconnue\n{reference}  ·  {title}  ·  {timestamp}"
+
+msgid "Profile outside [stream-properties]."
+msgstr "Profil en dehors de [stream-properties]."
+
+msgid "Received levels"
+msgstr "Niveaux reçus"
+
+msgid "Refreshing…"
+msgstr "Actualisation…"
+
+msgid "Remove the duplicate key."
+msgstr "Retirez la clé en double."
+
+#, python-brace-format
+msgid "Resumed at {number}"
+msgstr "Reprise à la réception {number}"
+
+msgid "Right"
+msgstr "Droite"
+
+msgid "Right · Left"
+msgstr "Droite · Gauche"
+
+msgid "Same application ID as in Sources. We cannot tell whether this setting was used or who changed it."
+msgstr "Même identifiant d’application que dans Sources. On ignore si ce réglage a été utilisé et qui l’a modifié."
+
+msgid "Same application name as in Sources. We cannot tell whether this setting was used or who changed it."
+msgstr "Même nom d’application que dans Sources. On ignore si ce réglage a été utilisé et qui l’a modifié."
+
+msgid "Save the file as UTF-8."
+msgstr "Enregistrez le fichier en UTF-8."
+
+#, python-brace-format
+msgid "Saved gain {gain}   ·   {mute}"
+msgstr "Gain mémorisé {gain}   ·   {mute}"
+
+#, python-brace-format
+msgid "Saved gain {gain} (identity #{number})   ·   {freshness}"
+msgstr "Gain mémorisé {gain} (identité #{number})   ·   {freshness}"
+
+#, python-brace-format
+msgid "Saved gain {gain} · {mute}"
+msgstr "Gain mémorisé {gain} · {mute}"
+
+msgid "Saving favorites…"
+msgstr "Enregistrement des favoris…"
+
+msgid "Set version = 1."
+msgstr "Indiquez version = 1."
+
+msgid "Setting unavailable"
+msgstr "Mesure interrompue"
+
+msgid "Settings hidden. Restart after fixing the history file so hidden keys can be checked."
+msgstr "Réglages masqués. Corrigez l’historique et redémarrez pour vérifier les clés à masquer."
+
+msgid "Settings tracking"
+msgstr "Suivi des réglages"
+
+msgid "Several applications can send these sounds."
+msgstr "Plusieurs applications peuvent envoyer ces sons."
+
+msgid "Several settings changed together"
+msgstr "Plusieurs réglages changent ensemble"
+
+msgid "Shared · Sender unknown"
+msgstr "Partagé · Origine inconnue"
+
+msgid "Software channels"
+msgstr "Canaux logiciels"
+
+msgid "Software mute"
+msgstr "Sourdine logicielle"
+
+msgid "Some readings stopped, others resumed"
+msgstr "Certaines mesures s’interrompent, d’autres reprennent"
+
+msgid "Speakers"
+msgstr "Haut-parleurs"
+
+msgid "Specify app_id, name or binary."
+msgstr "Indiquez app_id, name ou binary."
+
+msgid "State unknown"
+msgstr "État inconnu"
+
+msgid "Still muted"
+msgstr "Toujours en sourdine"
+
+msgid "Supply an array of identity tables."
+msgstr "Fournissez un tableau de tables d’identité."
+
+msgid "The application has no recognition criteria."
+msgstr "L’application n’a aucun critère de reconnaissance."
+
+msgid "The application is no longer available. Select it again."
+msgstr "L’application n’est plus disponible. Sélectionnez-la de nouveau."
+
+msgid "The audio node name does not identify the application."
+msgstr "Le nom du nœud audio ne permet pas de reconnaître l’application."
+
+msgid "The file exceeds 1 MiB."
+msgstr "Le fichier dépasse 1 Mio."
+
+msgid "The received levels stay in the same order. Only the positions reverse."
+msgstr "Les niveaux arrivent dans le même ordre. Seules les positions s’inversent."
+
+msgid "The selected language is unavailable. Following the system language."
+msgstr "La langue sélectionnée est indisponible. Le panneau suit la langue du système."
+
+msgid "This language is unavailable. Reopen the panel to refresh the list."
+msgstr "Cette langue est indisponible. Rouvrez le panneau pour actualiser la liste."
+
+msgid "Tracking interrupted"
+msgstr "Suivi interrompu"
+
+msgid "Tracking resumed"
+msgstr "Suivi repris"
+
+msgid "USB headphones"
+msgstr "Casque USB"
+
+msgid "Unattributed"
+msgstr "Non attribué"
+
+msgid "Unchanged levels in received order"
+msgstr "Niveaux inchangés dans l’ordre reçu"
+
+#, python-brace-format
+msgid "Unknown key. Choose from {keys}."
+msgstr "Clé inconnue. Choisissez parmi {keys}."
+
+msgid "Unknown type"
+msgstr "Type inconnu"
+
+msgid "Unlinked"
+msgstr "Déliée"
+
+msgid "Unnamed"
+msgstr "Sans nom"
+
+msgid "Unsupported profile type skipped. The last complete scan covers only recognized settings."
+msgstr "Ce type de profil non pris en charge a été ignoré. Le dernier relevé complet porte uniquement sur les réglages reconnus."
+
+msgid "Usage: volume-scout-panel [--demo]\n  --demo  Use fictional data and keep favorites in memory.\n          Ctrl+S adds Studio with 22 playbacks.\n          Ctrl+E advances the Zen example. Ctrl+G changes the gain. Ctrl+P toggles the mixing ceiling between 10× and 0.5×.\n          Ctrl+L changes the first Chromium playback’s links.\n          Speakers → headphones → no visible links → speakers.\n          Ctrl+I switches the first Chromium playback between partial and complete link observation.\n          Ctrl+O disconnects or reconnects."
+msgstr "Utilisation : volume-scout-panel [--demo]\n  --demo  Utiliser des données fictives et garder les favoris en mémoire.\n          Ctrl+S ajoute Studio avec 22 flux.\n          Ctrl+E avance l’exemple de Zen. Ctrl+G change le gain. Ctrl+P fait alterner le plafond de mixage entre 10× et 0,5×.\n          Ctrl+L change les liaisons de la première lecture de Chromium.\n          Haut-parleurs → casque → aucune liaison visible → haut-parleurs.\n          Ctrl+I alterne entre observation partielle et complète des liaisons de la première lecture de Chromium.\n          Ctrl+O coupe ou rétablit la connexion."
+
+msgid "Use a TOML table."
+msgstr "Utilisez une table TOML."
+
+msgid "Use a nonblank application key."
+msgstr "Utilisez une clé d’application non vide."
+
+msgid "Use a nonempty string."
+msgstr "Utilisez une chaîne non vide."
+
+msgid "Use a quoted string."
+msgstr "Utilisez une chaîne entre guillemets."
+
+msgid "Use a unique application key."
+msgstr "Utilisez une clé d’application unique."
+
+msgid "Use distinct criteria for each identity."
+msgstr "Utilisez des critères distincts pour chaque identité."
+
+msgid "Use true or false without quotes."
+msgstr "Utilisez true ou false sans guillemets."
+
+msgid "Volume lock"
+msgstr "Verrouillage du volume"
+
+msgid "activity unknown"
+msgstr "activité inconnue"
+
+msgid "ceiling 0×"
+msgstr "plafond 0×"
+
+#, python-brace-format
+msgid "ceiling {value}"
+msgstr "plafond de {value}"
+
+msgid "closed playback"
+msgstr "lecture fermée"
+
+#, python-brace-format
+msgid "gain {gain}"
+msgstr "gain {gain}"
+
+#, python-brace-format
+msgid "gain {value}"
+msgstr "gain de {value}"
+
+#, python-brace-format
+msgid "stream-properties · line {line} — {reason}"
+msgstr "stream-properties · ligne {line} — {reason}"
+
+msgid "muted"
+msgstr "en sourdine"
+
+msgid "off"
+msgstr "non"
+
+msgid "on"
+msgstr "oui"
+
+msgid "open playback"
+msgstr "lecture ouverte"
+
+msgid "unknown"
+msgstr "inconnu"
+
+msgid "zero gain without mute"
+msgstr "gain nul sans sourdine"
+
+#, python-brace-format
+msgid "{count} destination"
+msgid_plural "{count} destinations"
+msgstr[0] "{count} destination"
+msgstr[1] "{count} destinations"
+
+#, python-brace-format
+msgid "{count} playback"
+msgid_plural "{count} playbacks"
+msgstr[0] "{count} lecture"
+msgstr[1] "{count} lectures"
+
+#, python-brace-format
+msgid "{count} reading available again"
+msgid_plural "{count} readings available again"
+msgstr[0] "{count} mesure de nouveau disponible"
+msgstr[1] "{count} mesures de nouveau disponibles"
+
+#, python-brace-format
+msgid "{count} reading unavailable"
+msgid_plural "{count} readings unavailable"
+msgstr[0] "{count} mesure indisponible"
+msgstr[1] "{count} mesures indisponibles"
+
+#, python-brace-format
+msgid "{count} setting changed"
+msgid_plural "{count} settings changed together"
+msgstr[0] "{count} réglage change"
+msgstr[1] "{count} réglages changent ensemble"
+
+#, python-brace-format
+msgid "{name}   {from} → {to}"
+msgstr "{name}   {from} → {to}"
+
+#, python-brace-format
+msgid "{name} {from} → {to}"
+msgstr "{name} {from} → {to}"
+
+#, python-brace-format
+msgid "{name} {value}"
+msgstr "{name} {value}"
+
+#, python-brace-format
+msgid "{name} {value} (before)"
+msgstr "{name} {value} (avant)"
+
+#, python-brace-format
+msgid "{output} → {input}   ·   Link · {state}"
+msgstr "{output} → {input}   ·   Liaison · {state}"
+
+#, python-brace-format
+msgid "{playbacks} · All at {gain}"
+msgstr "{playbacks} · Gain commun {gain}"
+
+#, python-brace-format
+msgid "{playback}  ·  Reception {number}"
+msgstr "{playback}  ·  Réception {number}"
+
+#, python-brace-format
+msgid "{title}  ·  Origin unknown\nHistorical gain   {value}  ·  {mute}\n{key}"
+msgstr "{title}  ·  Origine inconnue\nGain historique   {value}  ·  {mute}\n{key}"
+
+msgctxt "channels"
+msgid "Unknown"
+msgstr "Inconnus"
+
+msgctxt "date"
+msgid "Unknown"
+msgstr "Inconnue"
+
+#, python-brace-format
+msgctxt "date"
+msgid "{month} {day}, {year}"
+msgstr "{day} {month} {year}"
+
+msgctxt "decimal separator"
+msgid "."
+msgstr ","
+
+msgctxt "inventory"
+msgid "Unattributed playbacks"
+msgstr "Lectures non attribuées"
+
+msgctxt "level"
+msgid "Unknown"
+msgstr "Inconnu"
+
+msgctxt "lock"
+msgid "Off"
+msgstr "Désactivé"
+
+msgctxt "lock"
+msgid "On"
+msgstr "Activé"
+
+msgctxt "month"
+msgid "April"
+msgstr "avril"
+
+msgctxt "month"
+msgid "August"
+msgstr "août"
+
+msgctxt "month"
+msgid "December"
+msgstr "décembre"
+
+msgctxt "month"
+msgid "February"
+msgstr "février"
+
+msgctxt "month"
+msgid "January"
+msgstr "janvier"
+
+msgctxt "month"
+msgid "July"
+msgstr "juillet"
+
+msgctxt "month"
+msgid "June"
+msgstr "juin"
+
+msgctxt "month"
+msgid "March"
+msgstr "mars"
+
+msgctxt "month"
+msgid "May"
+msgstr "mai"
+
+msgctxt "month"
+msgid "November"
+msgstr "novembre"
+
+msgctxt "month"
+msgid "October"
+msgstr "octobre"
+
+msgctxt "month"
+msgid "September"
+msgstr "septembre"
+
+msgctxt "mute"
+msgid "Off"
+msgstr "Désactivée"
+
+msgctxt "mute"
+msgid "On"
+msgstr "Activée"
+
+msgctxt "mute"
+msgid "Unknown"
+msgstr "Inconnue"
+
+#, python-brace-format
+msgctxt "open"
+msgid "{count} playback"
+msgid_plural "{count} playbacks"
+msgstr[0] "{count} flux ouvert"
+msgstr[1] "{count} flux ouverts"
+
+msgctxt "openings"
+msgid "Unattributed playbacks"
+msgstr "Flux non attribués"
+
+msgctxt "playback"
+msgid "Muted"
+msgstr "Sourdine activée"
+
+msgctxt "playback"
+msgid "Unmuted"
+msgstr "Sourdine désactivée"
+
+msgctxt "positions"
+msgid "Unknown"
+msgstr "Inconnues"
+
+msgctxt "profile"
+msgid "Last complete scan"
+msgstr "Dernière lecture complète du fichier"
+
+msgctxt "scan"
+msgid "Last complete scan"
+msgstr "Dernier relevé complet"
+
+msgctxt "state"
+msgid "Muted"
+msgstr "En sourdine"
+
+msgctxt "state"
+msgid "Unmuted"
+msgstr "Sans sourdine"
+
+msgid "Could not restart Volume Scout. Your current session is still open."
+msgstr "Impossible de redémarrer Volume Scout. La session en cours reste ouverte."
+
+#, python-brace-format
+msgid "{channel} added · {state}"
+msgstr "{channel} ajoutée · {state}"
+
+#, python-brace-format
+msgid "{channel} removed · {state}"
+msgstr "{channel} retirée · {state}"
+
+#, python-brace-format
+msgid "{channel} kept · {state}"
+msgstr "{channel} conservée · {state}"
+
+#, python-brace-format
+msgid "{channel} observed · {state}"
+msgstr "{channel} observée · {state}"

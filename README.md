@@ -31,8 +31,22 @@ A ceiling can change while the gain and both channel settings stay at 1.
   a playback's **Details** or the application's **Sources**. A matching
   name or ID alone cannot show whether the system applied that setting.
 
-The star saves a favorite in [preferences](docs/configuration.md).
-The panel observes audio settings without changing them.
+Star an application to keep it on **Home** even when it has no open
+playbacks. Removing the star keeps the group and its identities in
+[`config.toml`](docs/configuration.md#catalog-preferences). Look under
+**All** to find it again. If an older file contains unknown keys,
+[keep your favorites](docs/configuration.md#keep-favorites-from-an-older-file)
+by editing a copy before reopening the panel.
+
+Press **F10** for the main menu, including **Preferences** (**Ctrl+,**),
+**Keyboard Shortcuts** and **About Volume Scout**. Under **Interface**,
+appearance and language follow the system by default. Choose light or
+dark to switch immediately. After a language change, choose **Later**
+to keep observing or **Restart Now** to open a new session in that
+language. Restarting clears this window’s journal and preserves imported
+history.
+The panel saves [these choices](docs/configuration.md#panel-interface)
+separately from favorites.
 
 With the [panel prerequisites](docs/testing.md#prerequisites), build from
 the repository root.
@@ -41,8 +55,12 @@ the repository root.
 cargo build --locked --manifest-path panel/Cargo.toml
 ```
 
-The desktop executable is `panel/target/debug/volume-scout-panel` with
-Cargo's default target directory. Start it with fictional data first:
+With Cargo's default target directory, the executable is
+`panel/target/debug/volume-scout-panel`. It starts the
+[Python frontend](panel/frontend) with `python3` from your PATH. Keep
+the frontend, its CSS and the [translation resources](panel/po) at
+their build-time source paths. Rebuild after moving the checkout or
+changing the catalogs. Start with fictional data first.
 
 ```sh
 panel/target/debug/volume-scout-panel --demo
@@ -66,14 +84,43 @@ Press **Ctrl+G** to change a playback's gain,
 **Ctrl+P** to change only its mixing ceiling or **Ctrl+O**
 to simulate losing and regaining the connection. Press **Ctrl+L** in
 successive steps to move one Chromium playback to headphones, remove
-that output and link the playback to speakers again. Favorites stay in
-memory. The demo does not open the PipeWire socket or load your profiles,
-preferences or history.
+that output and link the playback to speakers again. Favorites and
+interface choices stay in memory, so a language choice will not carry
+over to another demo. The demo does not open the PipeWire socket or load
+your profiles, preferences or history.
 
 Starting the executable **without** `--demo` reads the configured files
 and connects to PipeWire. Use [package checks](docs/testing.md) for
 testing without a desktop. See [using the panel](docs/architecture.md#using-the-panel)
 for filters, file locations and connection behavior.
+
+### Add the desktop launcher (optional)
+
+The window and **About Volume Scout** load the magnifying glass from
+[the frontend](panel/frontend/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg),
+including in the demo. For the desktop to match windows to that icon in
+the taskbar and overview, register the normal panel after building it.
+From the repository root, using Cargo's default debug build, run
+
+```sh
+python3 -I panel/desktop.py install panel/target/debug/volume-scout-panel
+```
+
+This writes or replaces two files under `$XDG_DATA_HOME` (default
+`~/.local/share`). Building and running the panel never register it.
+
+- `applications/io.github.alacasse.VolumeScout.desktop`
+- `icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg`
+
+The launcher opens the live panel. Keep the checkout and executable in
+place. You can pass a different build path, including spaces. Avoid
+`%`, `=`, tabs and line breaks in the executable path. After moving the
+checkout, rebuild and register again. Reopen the panel and refresh any
+old pinned shortcut if the desktop still shows a cached icon. Window
+grouping and icon display depend on the shell.
+
+To remove those two files and keep the build and preferences, run
+`python3 -I panel/desktop.py remove` with the same XDG settings.
 
 ## Investigate with your agent
 
@@ -98,7 +145,7 @@ reproducing the symptom. The CLI can also inspect a finished file offline.
 | [`audio-pipewire`](audio-pipewire/src/lib.rs) | Supply playback events from a connected PipeWire socket without loading Volume Scout. |
 | [`volume-scout-panel`](panel/src/main.rs) | Compare current playbacks, inspect changes and saved settings, and save favorites. |
 | [`volume-scout-diagnose`](cli/src/main.rs) | Capture a bounded observation on request or inspect its readings offline. |
-| [`volume-scout-core`](core/src/lib.rs) | Recognize applications, group identities and track playbacks, favorites and requested gains in memory. |
+| [`volume-scout-core`](core/src/lib.rs) | Recognize applications, group identities and track playbacks and favorites in memory. |
 | [`volume-scout-config`](config/src/lib.rs) | Load, validate and explicitly save [TOML preferences](docs/configuration.md). |
 | [`volume-scout-observer`](observer/src/lib.rs) | Read history and saved profiles and feed playback events to the catalog. |
 | [`volume-scout-native`](native/src/lib.rs) | Follow playback streams on a supplied PipeWire socket and inspect the catalog after each change. |
@@ -115,7 +162,7 @@ tools/check core
 Each package has its own Cargo manifest and lockfile. For an example of
 using the catalog with the observer, see the [profile tests](observer/tests/profiles.rs).
 They show how a saved gain can change while the live readings, history
-and requested gain stay the same. No GTK or audio session is required.
+and favorites stay the same. No GTK or audio session is required.
 
 For playback tracking alone, see the [standalone client](audio-pipewire/examples/minimal.rs).
 It uses only the two audio libraries from this repository.
@@ -123,7 +170,9 @@ It uses only the two audio libraries from this repository.
 Run `tools/check all` for the engine, core, config and observer. With the PipeWire
 development files, `tools/check audio-pipewire` checks the adapter and
 `tools/check native` also builds the bench client and `tools/check cli`
-checks diagnosis without GTK. None connects to an audio server.
+checks diagnosis without GTK. With GLib development files and GNU gettext,
+`tools/check panel` checks the Rust backend and the headless Python tests.
+None connects to an audio server.
 The [isolated bench](docs/testing.md#isolated-pipewire-bench)
 is a separate check that creates synthetic streams on a disposable server.
 

@@ -2,8 +2,8 @@ use super::{Cause, Diagnostic, Expected};
 use std::path::Path;
 use toml_edit::{Document, Item, Key, TableLike};
 use volume_scout_core::{
-    ApplicationPreference, AudioProperties, Criteria, CriteriaError, Inheritance, MemberPreference,
-    PreferenceError, Preferences, Protection,
+    ApplicationPreference, AudioProperties, Criteria, CriteriaError, MemberPreference,
+    PreferenceError, Preferences,
 };
 
 fn position(source: &str, offset: usize) -> (usize, usize) {
@@ -73,7 +73,6 @@ pub(super) fn validate(path: &Path, prefs: &Preferences) -> Vec<Diagnostic> {
 /// the temporary snapshot used to find independent Core errors.
 struct Location {
     app: Option<usize>,
-    gain: Option<usize>,
     members: Vec<(usize, Option<usize>)>,
     malformed_members: bool,
 }
@@ -86,9 +85,9 @@ struct Reader<'a> {
     locations: Vec<Location>,
 }
 
-const ROOT: &[&str] = &["version", "protection", "applications"];
-const APP: &[&str] = &["name", "favorite", "protected", "gain", "identities"];
-const MEMBER: &[&str] = &["app_id", "name", "binary", "label", "excluded"];
+const ROOT: &[&str] = &["version", "applications"];
+const APP: &[&str] = &["name", "favorite", "identities"];
+const MEMBER: &[&str] = &["app_id", "name", "binary", "label"];
 
 impl Reader<'_> {
     fn error(&mut self, property: &str, offset: Option<usize>, cause: Cause, expected: Expected) {
@@ -164,22 +163,6 @@ impl Reader<'_> {
             self.error("version", Some(0), Cause::Missing, Expected::VersionOne);
         }
         let mut prefs = Preferences::default();
-        if let Some(t) = self.field(
-            root.get("protection"),
-            "protection",
-            Expected::Table,
-            Item::as_table_like,
-        ) {
-            self.keys(t, "protection.", &["suspended"]);
-            prefs.suspended = self
-                .field(
-                    t.get("suspended"),
-                    "protection.suspended",
-                    Expected::Boolean,
-                    Item::as_bool,
-                )
-                .unwrap_or(false);
-        }
         if let Some(apps) = self.field(
             root.get("applications"),
             "applications",
@@ -199,7 +182,6 @@ impl Reader<'_> {
                         .and_then(Key::span)
                         .map(|s| s.start)
                         .or_else(|| start(item)),
-                    gain: t.get("gain").and_then(start),
                     members: vec![],
                     malformed_members: table.is_none(),
                 };
@@ -220,20 +202,6 @@ impl Reader<'_> {
                         Item::as_bool,
                     )
                     .unwrap_or(false);
-                let enabled = self
-                    .field(
-                        t.get("protected"),
-                        &format!("{path}.protected"),
-                        Expected::Boolean,
-                        Item::as_bool,
-                    )
-                    .unwrap_or(false);
-                let custom_gain = self.field(
-                    t.get("gain"),
-                    &format!("{path}.gain"),
-                    Expected::Gain,
-                    |i| i.as_float().or_else(|| i.as_integer().map(|n| n as f64)),
-                );
                 let mut members = vec![];
                 if let Some(list) = t.get("identities") {
                     if !list.is_array() && !list.is_array_of_tables() {
@@ -260,10 +228,6 @@ impl Reader<'_> {
                     key: key.into(),
                     label,
                     favorite,
-                    protection: Protection {
-                        enabled,
-                        custom_gain,
-                    },
                     members,
                 });
             }
@@ -274,14 +238,6 @@ impl Reader<'_> {
     fn member(&mut self, item: &Item, path: &str) -> Option<MemberPreference> {
         let t = self.field(Some(item), path, Expected::Table, Item::as_table_like)?;
         self.keys(t, &format!("{path}."), MEMBER);
-        let excluded = self
-            .field(
-                t.get("excluded"),
-                &format!("{path}.excluded"),
-                Expected::Boolean,
-                Item::as_bool,
-            )
-            .unwrap_or(false);
         let label = self.field(
             t.get("label"),
             &format!("{path}.label"),
@@ -339,11 +295,6 @@ impl Reader<'_> {
         Some(MemberPreference {
             label: label.unwrap_or_else(|| default_label(props)).into(),
             criteria,
-            inheritance: if excluded {
-                Inheritance::Exclude
-            } else {
-                Inheritance::Inherit
-            },
         })
     }
 
@@ -354,7 +305,6 @@ impl Reader<'_> {
                 EmptyKey { application } => (*application, "", Expected::NonemptyString),
                 DuplicateKey { application, .. } => (*application, "", Expected::UniqueApplication),
                 EmptyGroup { application } => (*application, ".identities", Expected::Identities),
-                InvalidGain { application } => (*application, ".gain", Expected::Gain),
                 ProfileOnly { application, .. } => {
                     (*application, ".identities", Expected::Criterion)
                 }
@@ -380,7 +330,6 @@ impl Reader<'_> {
             }
             match &mut error {
                 EmptyGroup { .. } if loc.is_some_and(|l| l.malformed_members) => continue,
-                InvalidGain { .. } => offset = loc.and_then(|l| l.gain),
                 ProfileOnly { member, .. } | DuplicateCriteria { member, .. } => {
                     if let Some(l) = loc {
                         (*member, offset) = l.members[*member];

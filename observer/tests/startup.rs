@@ -3,18 +3,14 @@ use std::{
     os::unix::fs::MetadataExt,
     sync::atomic::{AtomicU64, Ordering},
 };
-use volume_scout_config::{Cause, LoadError};
-use volume_scout_core::{
-    Activity, AppIdScope, AudioProperties, CatalogEntry, Inheritance, Preferences,
-};
+use volume_scout_config::{Cause, Expected};
+use volume_scout_core::{Activity, AppIdScope, AudioProperties, CatalogEntry, Preferences};
 use volume_scout_observer::{LoadHistoryError, Startup, load_catalog};
 
 const GAME: &str = r#"
 version = 1
 [applications.skyrim]
 favorite = true
-protected = true
-gain = 0.8
 
 [[applications.skyrim.identities]]
 app_id = "shared.game"
@@ -23,7 +19,6 @@ binary = "SkyrimSE.exe"
 [[applications.skyrim.identities]]
 app_id = "shared.game"
 binary = "SkyrimSELauncher.exe"
-excluded = true
 "#;
 
 const HISTORY: &str = r#"{
@@ -71,11 +66,9 @@ fn check_game(startup: &Startup) {
     assert_eq!(game.key, Some("skyrim"));
     assert!(game.favorite);
     assert_eq!(game.activity, Activity::Unknown);
-    assert_eq!(game.identities[1].inheritance, Inheritance::Exclude);
-    assert_eq!(
-        catalog.targets().collect::<Vec<_>>(),
-        [(game.identities[0].id, 0.8)]
-    );
+    assert_eq!(game.identities.len(), 2);
+    assert_eq!(game.identities[0].label, "SkyrimSE.exe");
+    assert_eq!(game.identities[1].label, "SkyrimSELauncher.exe");
 }
 
 #[test]
@@ -100,12 +93,12 @@ fn startup_keeps_preferences_when_history_fails() {
 }
 
 #[test]
-fn startup_blocks_managed_corrections_but_keeps_history_and_discovery() {
+fn invalid_config_keeps_history_and_discovery_available() {
     let invalid = format!(
         "{GAME}\n[applications.other]\nfavorite = 1\ntypo = true\nidentities = [{{ binary = 'Other.exe' }}]"
     );
     let mut startup = start(Some(&invalid), Some(HISTORY));
-    let LoadError::BlockManagedCorrections(errors) = startup.config.unwrap_err();
+    let errors = startup.config.unwrap_err();
     assert_eq!(errors.len(), 2);
     assert!(
         errors
@@ -120,8 +113,6 @@ fn startup_blocks_managed_corrections_but_keeps_history_and_discovery() {
     startup.history.unwrap();
     let catalog = &mut startup.catalog;
     assert_eq!(catalog.applications().count(), 0);
-    assert!(!catalog.suspended());
-    assert_eq!(catalog.targets().count(), 0);
     assert_eq!(catalog.history()[0].title, "Game or launcher");
     catalog
         .discover(
@@ -140,13 +131,93 @@ fn startup_blocks_managed_corrections_but_keeps_history_and_discovery() {
 }
 
 #[test]
+fn obsolete_fields_are_unknown_and_leave_history_and_playbacks_observable() {
+    use volume_scout_observer::{Epoch, Event, Identity, Levels, LivePlaybacks, Serial, StreamId};
+
+    let mixed = format!(
+        r#"{GAME}
+[protection]
+suspended = false
+
+[applications.music]
+favorite = true
+protected = true
+gain = 0.8
+[[applications.music.identities]]
+binary = "Music"
+excluded = true
+"#
+    );
+    let startup = start(Some(&mixed), Some(HISTORY));
+    let errors = startup.config.unwrap_err();
+    assert_eq!(errors.len(), 4);
+    for property in [
+        "protection",
+        "applications.music.protected",
+        "applications.music.gain",
+        "applications.music.identities[0].excluded",
+    ] {
+        let error = errors.iter().find(|e| e.property == property).unwrap();
+        assert_eq!(error.cause, Cause::UnknownKey);
+        assert!(matches!(error.expected, Expected::KnownKeys(_)));
+        assert!(error.position.is_some());
+    }
+    startup.history.unwrap();
+    let mut catalog = startup.catalog;
+    assert_eq!(
+        catalog.export_preferences().unwrap(),
+        Preferences::default()
+    );
+    let history = catalog.history().to_vec();
+    assert_eq!(history[0].gain, Some(0.25));
+    assert_eq!(history[0].mute, Some(true));
+
+    let epoch = Epoch(1);
+    let stream = StreamId {
+        epoch,
+        serial: Serial(1),
+    };
+    let mut live = LivePlaybacks::new(&mut catalog, epoch);
+    for event in [
+        Event::Added(stream),
+        Event::Identified(
+            stream,
+            Identity::new(
+                Some("shared.game"),
+                Some("Skyrim"),
+                Some("SkyrimSE.exe"),
+                None,
+            ),
+        ),
+        Event::Props(
+            stream,
+            Levels {
+                gain: Some(0.0),
+                mute: Some(false),
+                ..Levels::default()
+            },
+        ),
+        Event::Ready,
+    ] {
+        live.audio_event(&mut catalog, epoch, &event);
+    }
+    let app = catalog.applications().next().unwrap();
+    assert!(!app.favorite);
+    let Activity::Active([playback]) = app.activity else {
+        panic!("expected one live playback");
+    };
+    assert_eq!((playback.gain, playback.mute), (Some(0.0), Some(false)));
+    assert_eq!(catalog.history(), history);
+    assert_eq!(catalog.entries()[1], CatalogEntry::HistoryOnly(&history[0]));
+}
+
+#[test]
 fn startup_reports_both_invalid_files() {
     let startup = start(Some("["), Some("{"));
-    let LoadError::BlockManagedCorrections(errors) = startup.config.unwrap_err();
+    let errors = startup.config.unwrap_err();
     assert!(matches!(errors[0].cause, Cause::Syntax(_)));
     assert_eq!(startup.history, Err(LoadHistoryError::IncompleteHistory));
     assert!(startup.catalog.entries().is_empty());
-    assert!(!startup.catalog.suspended());
 }
 
 #[test]

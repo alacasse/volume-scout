@@ -1,6 +1,6 @@
 use volume_scout_core::{
-    AppIdScope, AudioProperties, Catalog, Criteria, IdentityId, Inheritance, ProfileKey,
-    ProfileScan, ProfileScope, ProfileStatus, SavedProfile,
+    AppIdScope, AudioProperties, Catalog, Criteria, IdentityId, ProfileKey, ProfileScan,
+    ProfileScope, ProfileStatus, SavedProfile,
 };
 
 fn saved(key: ProfileKey) -> SavedProfile {
@@ -52,10 +52,8 @@ fn dedicated_scope_and_unique_resolution_are_both_required_and_rechecked() {
             .collect::<Vec<_>>(),
         [Some(owner), None, None]
     );
-    let selection = catalog.applications().next().unwrap().membership;
-    catalog
-        .set_inheritance(selection, owner, Inheritance::Exclude)
-        .unwrap();
+    let app = catalog.applications().next().unwrap().id;
+    catalog.set_favorite(app, true).unwrap();
     assert_eq!(catalog.profiles().next().unwrap().1, Some(owner));
     for scope in [None, Some(ProfileScope::Shared)] {
         profile.scope = scope;
@@ -78,10 +76,8 @@ fn dedicated_profile_cannot_bypass_missing_or_competing_requirements() {
                 .map(|(i, rule)| (IdentityId(i as u64), "Player".into(), rule)),
         )
         .unwrap();
-        let last = catalog.applications().last().unwrap();
-        catalog
-            .set_inheritance(last.membership, last.identities[0].id, Inheritance::Exclude)
-            .unwrap();
+        let last = catalog.applications().last().unwrap().id;
+        catalog.set_favorite(last, true).unwrap();
         let mut profile = saved(id());
         profile.scope = Some(ProfileScope::Dedicated);
         catalog.update_profiles(ProfileScan::Complete(vec![profile.clone()]));

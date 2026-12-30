@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-import tomllib
 
 import links
 from run import LINK_CASES, RELAY, SERVER, REMOTE, check_inside, check_client, client_command
@@ -118,12 +117,8 @@ KEY = f"application.id:{APP}"
 CONFIG, HISTORY, PROFILES = (Path("/inputs", name) for name in
                              ("config.toml", "history.json", "stream-properties"))
 TOML = f"""version = 1
-[protection]
-suspended = false
 [applications.game]
 name = "Game"
-protected = true
-gain = 0.8
 [[applications.game.identities]]
 app_id = "{APP}"
 """
@@ -133,8 +128,7 @@ def fixtures():
     CONFIG.write_text(TOML)
     HISTORY.write_text(json.dumps({"known": {KEY: {"title": "Game", "volume": 0.4,
                                                     "mute": None}}, "forgotten": []}))
-    return (json.loads(HISTORY.read_text())["known"][KEY]["volume"],
-            tomllib.loads(CONFIG.read_text())["applications"]["game"]["gain"])
+    return json.loads(HISTORY.read_text())["known"][KEY]["volume"]
 
 
 def inject(gain):
@@ -160,14 +154,14 @@ def probe(expected):
     relay.close()
 
 
-def connect(stack, relay, history, requested, *, direct=False):
+def connect(stack, relay, history, *, direct=False):
     args = ["--links"] if direct else []
     proc = subprocess.Popen([*client_command("/scout-bench"), CONFIG, HISTORY, PROFILES, *args],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     stack.callback(stop, proc)
     relay.accept()
     checker = links.LinkTrace if direct else Trace
-    return checker(proc, history, requested)
+    return checker(proc, history)
 
 
 def stereo_players(stack, *, metadata=False):
@@ -187,13 +181,13 @@ def stereo_players(stack, *, metadata=False):
 
 
 def direct_links(stack, case, self_test):
-    history, requested = fixtures()
+    history = fixtures()
     stereo_players(stack)
     steps = links.move(APP, case)
     initial = next(steps)
     if not self_test:
         relay = Relay()
-        trace = connect(stack, relay, history, requested, direct=True)
+        trace = connect(stack, relay, history, direct=True)
         trace.initial(initial)
         relay.verify()
         initial.confirm(APP)
@@ -218,7 +212,7 @@ def scenario(stack, self_test):
     if self_test:
         check_rejections()
         check_gate()
-    history, requested = fixtures()
+    history = fixtures()
     first_profile = inject(0.25)  # Present before startup, visible only on scan.
     start(stack)
     expected = {}
@@ -231,7 +225,7 @@ def scenario(stack, self_test):
         trace = None
     else:
         relay = Relay()
-        trace = connect(stack, relay, history, requested)
+        trace = connect(stack, relay, history)
         trace.expect("ready", initial)
         relay.verify()
         require(snapshot(expected) == initial, "graph changed on connection")
@@ -281,14 +275,14 @@ def scenario(stack, self_test):
 
 
 def subscription(stack, case, relay):
-    history, requested = fixtures()
+    history = fixtures()
     inject(0.25)
     start(stack)
     expected = {}
     a, first = open_stream(stack, expected, 0.5, [0.625])
     initial = witness(expected)
     print(f"{case} A serial={a}, graph (global ID, levels)={initial}", flush=True)
-    trace = connect(stack, relay, history, requested)
+    trace = connect(stack, relay, history)
     trace.expect("ready", expected)
     trace.anchor = a
     relay.verify()

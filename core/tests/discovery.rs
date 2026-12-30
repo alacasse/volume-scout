@@ -1,8 +1,7 @@
 use volume_scout_core::{
     Activity, AppIdScope, Application, ApplicationPreference, AudioProperties, Catalog,
     CatalogEntry, Criteria, DiscoveryError, HistoryEntry, HistoryError, HistoryKey, IdentityId,
-    Inheritance, MemberPreference, Playback, PlaybackId, Preferences, Protection, Recognition,
-    RestorationScope,
+    MemberPreference, Playback, PlaybackId, Preferences, Recognition, RestorationScope,
 };
 
 const SHARED: AppIdScope = AppIdScope::SharedOrUnknown;
@@ -17,25 +16,16 @@ const LAUNCHER: AudioProperties<'static> = AudioProperties {
 };
 
 fn skyrim() -> Preferences {
-    let member = |observed, inheritance| MemberPreference {
+    let member = |observed| MemberPreference {
         label: "Skyrim".into(),
         criteria: Criteria::suggest(observed, SHARED).unwrap(),
-        inheritance,
     };
     Preferences {
-        suspended: true,
         applications: vec![ApplicationPreference {
             key: "skyrim".into(),
             label: None,
             favorite: true,
-            protection: Protection {
-                enabled: true,
-                custom_gain: Some(0.8),
-            },
-            members: vec![
-                member(GAME, Inheritance::Inherit),
-                member(LAUNCHER, Inheritance::Exclude),
-            ],
+            members: vec![member(GAME), member(LAUNCHER)],
         }],
     }
 }
@@ -68,7 +58,7 @@ fn playback(id: u64, identity: IdentityId, gain: f64) -> Playback {
 }
 
 #[test]
-fn restored_game_keeps_its_exclusion_and_request_across_history_and_new_openings() {
+fn restored_game_keeps_its_group_and_favorite_across_history_and_new_openings() {
     let mut c = Catalog::from_preferences(skyrim()).unwrap();
     let original = c.applications().next().unwrap();
     let (app, selection) = (original.id, original.membership);
@@ -124,15 +114,12 @@ fn restored_game_keeps_its_exclusion_and_request_across_history_and_new_openings
     let restored = owner(&c, game);
     assert_eq!((restored.id, restored.membership), (app, selection));
     assert!(restored.favorite);
-    assert_eq!(restored.identities[1].inheritance, Inheritance::Exclude);
+    assert_eq!(restored.identities[1].id, launcher);
     assert_eq!(restored.activity, Activity::Active(&[first, second]));
     assert_eq!(owner(&c, twin).activity, Activity::Active(&[unrelated]));
     assert_eq!(owner(&c, music).activity, Activity::Active(&[song]));
     assert_eq!(c.history(), history);
     assert_eq!(c.export_preferences().unwrap(), skyrim());
-    assert_eq!(c.targets().count(), 0);
-    c.set_suspended(false);
-    assert_eq!(c.targets().collect::<Vec<_>>(), [(game, 0.8)]);
 }
 
 #[test]
@@ -151,7 +138,6 @@ fn historical_keys_keep_order_and_unknown_values_without_creating_identities() {
     assert_eq!(c.applications().count(), 0);
     assert_eq!(c.unattributed(), None);
     assert_eq!(c.recognize(GAME), Recognition::NoMatch);
-    assert_eq!(c.targets().count(), 0);
     assert_eq!(c.export_preferences().unwrap(), Preferences::default());
 
     let id = c.discover("Skyrim", GAME, SHARED).unwrap();
@@ -287,7 +273,7 @@ fn a_favorited_discovery_returns_once_after_export_and_restoration() {
 }
 
 #[test]
-fn discovery_preserves_suggestions_and_reuses_an_excluded_member() {
+fn discovery_preserves_suggestions_and_reuses_a_group_member() {
     let mut c = Catalog::from_preferences(skyrim()).unwrap();
     let music = AudioProperties {
         app_id: Some("music"),
@@ -301,8 +287,7 @@ fn discovery_preserves_suggestions_and_reuses_an_excluded_member() {
     );
     let launcher = c.discover("New label", LAUNCHER, SHARED).unwrap();
     assert_eq!(owner(&c, launcher).identities[1].id, launcher);
-    c.set_suspended(false);
-    assert_eq!(c.targets().count(), 1);
+    assert_eq!(c.export_preferences().unwrap(), skyrim());
     assert_eq!(c.applications().count(), 2);
 }
 
@@ -389,7 +374,7 @@ fn consolidated_history_links_only_attested_ids_after_discovery_and_restoration(
     let id = c.discover("Radio", RADIO, distinct).unwrap();
     let app = owner(&c, id);
     assert_eq!(app.activity, Activity::Unknown);
-    assert_eq!(app.protection, Protection::default());
+    assert!(!app.favorite);
     assert_eq!(
         c.entries(),
         [
@@ -427,7 +412,6 @@ fn consolidated_history_links_only_attested_ids_after_discovery_and_restoration(
             history: vec![(fresh, &radio)]
         }]
     );
-    assert_eq!(restored.targets().count(), 0);
     assert_eq!(restored.export_preferences().unwrap(), prefs);
 }
 
@@ -472,7 +456,7 @@ fn independent_id_and_binary_coexist_in_either_order_until_an_actual_collision()
         let mut c = Catalog::new([]).unwrap();
         for (label, observed, scope) in order {
             let id = c.discover(label, observed, scope).unwrap();
-            c.set_protection(owner(&c, id).membership, true).unwrap();
+            c.set_favorite(owner(&c, id).id, true).unwrap();
         }
         let first = c.discover("Game", binary, SHARED).unwrap();
         let second = c.discover("Player", RADIO, AppIdScope::Distinct).unwrap();
@@ -491,7 +475,7 @@ fn independent_id_and_binary_coexist_in_either_order_until_an_actual_collision()
 }
 
 #[test]
-fn missing_binary_cannot_bypass_an_excluded_sibling_with_independent_criteria() {
+fn missing_binary_cannot_rule_out_a_group_member_with_independent_criteria() {
     let mut prefs = skyrim();
     let shared = AudioProperties {
         app_id: GAME.app_id,

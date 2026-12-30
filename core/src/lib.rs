@@ -4,11 +4,7 @@
 
 mod catalog;
 mod compatibility;
-mod protection;
 mod recognition;
-
-/// Pure simulation of hypothetical outcomes for synthetic incidents.
-pub mod simulation;
 
 pub use catalog::discovery::{
     CatalogEntry, DiscoveryError, HistoryEntry, HistoryError, HistoryKey,
@@ -18,12 +14,12 @@ pub use catalog::preferences::{
 };
 pub use catalog::profiles::{ProfileKey, ProfileScan, ProfileScope, ProfileStatus, SavedProfile};
 pub use catalog::{
-    Activity, Application, ApplicationId, Catalog, CatalogError, Identity, Membership,
+    Activity, Application, ApplicationId, Catalog, CatalogError, GroupPreview, Identity,
+    Membership, SeparationPreview,
 };
 
 use compatibility::Compatibility;
 pub use compatibility::application_key;
-pub use protection::{GroupPreview, Inheritance, Protection, SeparationChoice, SeparationPreview};
 pub use recognition::{AppIdScope, AudioProperties, Criteria, CriteriaError, Recognition};
 
 /// A source handle local to a catalog. Assigned by the caller for supplied

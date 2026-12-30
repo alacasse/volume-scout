@@ -85,7 +85,7 @@ impl Criteria {
     }
 
     // A missing requirement could conceal a second match, e.g. the
-    // excluded launcher when the shared ID is present but its binary is not.
+    // launcher when the shared ID is present but its binary is not.
     pub(crate) fn shares_field(&self, observed: AudioProperties<'_>) -> bool {
         let required = self.properties();
         (required.app_id.is_some() && observed.app_id.is_some())
@@ -161,8 +161,8 @@ impl Catalog {
         self.criteria.get(&id)
     }
 
-    /// Direct matches for diagnostics, including excluded members. Even
-    /// one candidate may be insufficient. Use [Self::resolve] for attribution.
+    /// A single direct match may still be insufficient for attribution.
+    /// Use [Self::resolve] to check for competing identities.
     pub fn matching_identities(
         &self,
         observed: AudioProperties<'_>,

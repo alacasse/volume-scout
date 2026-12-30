@@ -1,6 +1,6 @@
 use volume_scout_core::{
-    Activity, Application, AudioProperties, Catalog, Criteria, IdentityId, Inheritance, Playback,
-    PlaybackId, Protection, Recognition, RestorationScope, SeparationChoice,
+    Activity, Application, AudioProperties, Catalog, Criteria, IdentityId, Playback, PlaybackId,
+    Recognition, RestorationScope,
 };
 
 const GAME: IdentityId = IdentityId(80);
@@ -47,15 +47,11 @@ fn catalog() -> Catalog {
 }
 
 #[test]
-fn skyrim_preferences_round_trip_without_observations_or_old_launcher_choices() {
+fn skyrim_group_and_favorite_round_trip_without_observations() {
     let mut c = catalog();
     c.set_favorite(owner(&c, GAME).id, true).unwrap();
-    for (identity, gain) in [(GAME, 0.8), (LAUNCHER, 0.4)] {
-        c.set_custom_gain(owner(&c, identity).membership, Some(gain))
-            .unwrap();
-        c.set_protection(owner(&c, identity).membership, true)
-            .unwrap();
-    }
+    c.rename(owner(&c, LAUNCHER).id, "Old launcher title".into())
+        .unwrap();
     let join = c
         .preview_group(
             LAUNCHER,
@@ -63,7 +59,7 @@ fn skyrim_preferences_round_trip_without_observations_or_old_launcher_choices() 
             owner(&c, GAME).membership,
         )
         .unwrap();
-    c.group(join, Inheritance::Exclude).unwrap();
+    c.group(join).unwrap();
     let observed = Playback {
         id: PlaybackId(700),
         identity: Some(GAME),
@@ -74,7 +70,6 @@ fn skyrim_preferences_round_trip_without_observations_or_old_launcher_choices() 
         scope: Some(RestorationScope::Dedicated("game-profile".into())),
     };
     c.replace_playbacks(Some(vec![observed.clone()])).unwrap();
-    c.set_suspended(true);
     let old_id = owner(&c, GAME).id;
     let old_membership = owner(&c, GAME).membership;
     let snapshot = c.export_preferences().unwrap();
@@ -100,17 +95,23 @@ fn skyrim_preferences_round_trip_without_observations_or_old_launcher_choices() 
     assert_ne!(app.membership, old_membership);
     assert_eq!(app.activity, Activity::Unknown);
     assert!(app.favorite);
-    assert_eq!(
-        app.protection,
-        Protection {
-            enabled: true,
-            custom_gain: Some(0.8)
-        }
-    );
+    assert_eq!(app.label, "Skyrim");
     assert_eq!(restored.playback(observed.id), None);
     assert_eq!(restored.unattributed(), None);
-    assert!(restored.suspended());
-    assert_eq!(restored.targets().count(), 0);
+    let mut unstarred = snapshot.clone();
+    unstarred.applications[0].favorite = false;
+    assert_eq!(
+        restored.preview_favorite(app.id, false),
+        Ok(Some(unstarred.clone()))
+    );
+    restored.set_favorite(app.id, false).unwrap();
+    let saved = restored.export_preferences().unwrap();
+    assert_eq!(saved, unstarred);
+    let mut restored = Catalog::from_preferences(saved).unwrap();
+    assert_eq!(restored.active_or_favorite().count(), 0);
+    let game = known(&restored, "Skyrim.exe");
+    let launcher = known(&restored, "Launcher.exe");
+    assert_eq!(owner(&restored, game).id, owner(&restored, launcher).id);
     let homonym = AudioProperties {
         name: Some("Skyrim"),
         binary: Some("unrelated.exe"),
@@ -129,8 +130,6 @@ fn skyrim_preferences_round_trip_without_observations_or_old_launcher_choices() 
         restored.unattributed(),
         Some(std::slice::from_ref(&anonymous))
     );
-    restored.set_suspended(false);
-    assert_eq!(restored.targets().collect::<Vec<_>>(), [(game, 0.8)]);
     let returned = Playback {
         id: PlaybackId(701),
         identity: Some(launcher),
@@ -144,22 +143,13 @@ fn skyrim_preferences_round_trip_without_observations_or_old_launcher_choices() 
         owner(&restored, game).activity,
         Activity::Active(std::slice::from_ref(&returned))
     );
-    assert_eq!(restored.targets().collect::<Vec<_>>(), [(game, 0.8)]);
     let split = restored
         .preview_separation(launcher, owner(&restored, game).membership)
         .unwrap();
-    let detached = restored
-        .separate(split, false, SeparationChoice::KeepRequest)
-        .unwrap();
+    let detached = restored.separate(split, false).unwrap();
     assert!(!detached.favorite);
-    assert_eq!(
-        detached.protection,
-        Protection {
-            enabled: false,
-            custom_gain: Some(0.8)
-        }
-    );
-    assert_eq!(detached.identities[0].inheritance, Inheritance::Inherit);
+    assert_eq!(detached.label, "Launcher");
+    assert_eq!(detached.identities[0].id, launcher);
     assert_eq!(
         detached.activity,
         Activity::Active(std::slice::from_ref(&returned))
@@ -202,12 +192,12 @@ fn persistent_keys_are_unique_and_survive_rename_group_split_and_restore() {
             owner(&c, GAME).membership,
         )
         .unwrap();
-    c.group(join, Inheritance::Inherit).unwrap();
+    c.group(join).unwrap();
     assert_eq!(owner(&c, GAME).key, Some("skyrim"));
     let split = c
         .preview_separation(LAUNCHER, owner(&c, GAME).membership)
         .unwrap();
-    c.separate(split, false, SeparationChoice::Disable).unwrap();
+    c.separate(split, false).unwrap();
     assert_eq!(owner(&c, GAME).key, Some("skyrim"));
     let saved = c.export_preferences().unwrap();
     let restored = Catalog::from_preferences(saved.clone()).unwrap();
@@ -218,7 +208,7 @@ fn persistent_keys_are_unique_and_survive_rename_group_split_and_restore() {
 }
 
 #[test]
-fn disabled_explicit_default_and_absent_gain_survive_without_resolving_overlap() {
+fn favoriting_one_of_two_overlapping_applications_does_not_resolve_ambiguity() {
     let mut c = Catalog::with_criteria([
         (
             GAME,
@@ -236,21 +226,15 @@ fn disabled_explicit_default_and_absent_gain_survive_without_resolving_overlap()
         ),
     ])
     .unwrap();
-    c.set_custom_gain(owner(&c, GAME).membership, Some(1.0))
-        .unwrap();
-    c.set_protection(owner(&c, GAME).membership, false).unwrap();
+    c.rename(owner(&c, GAME).id, "Game".into()).unwrap();
     c.set_favorite(owner(&c, LAUNCHER).id, true).unwrap();
     let saved = c.export_preferences().unwrap();
     let restored = Catalog::from_preferences(saved.clone()).unwrap();
     assert_eq!(restored.export_preferences().unwrap(), saved);
-    let gains: Vec<_> = restored
-        .applications()
-        .map(|a| a.protection.custom_gain)
-        .collect();
-    assert!(gains.contains(&Some(1.0)));
-    assert!(gains.contains(&None));
-    assert!(restored.applications().all(|a| !a.protection.enabled));
-    assert_eq!(restored.targets().count(), 0);
+    assert_eq!(
+        restored.active_or_favorite().next().unwrap().label,
+        "Specific"
+    );
     assert_eq!(
         restored.recognize(AudioProperties {
             app_id: Some("game.id"),

@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import runpy
 import select
 import stat
 import subprocess
@@ -20,6 +21,7 @@ DIAGNOSE = "/volume-scout-diagnose"
 X11 = Path("/tmp/.X11-unix")
 GTK_DATA = ("/usr/share/fonts", "/usr/share/icons/Adwaita", "/usr/share/icons/hicolor",
             "/usr/share/glib-2.0/schemas")
+MSGFMT = "/usr/bin/msgfmt"
 
 
 def readonly(source, target=None):
@@ -91,17 +93,35 @@ def client_command(program, *, probe_display=False):
             args.extend(readonly(path))
         for name, value in {
             "DISPLAY": ":0", "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo",
+            "XDG_CACHE_HOME": "/tmp/cache",
             "GTK_IM_MODULE": "gtk-im-context-simple", "GTK_A11Y": "none", "GSETTINGS_BACKEND": "memory",
             "FONTCONFIG_FILE": "/tmp/fonts.conf", "XDG_CONFIG_HOME": "/inputs/config",
             "XDG_STATE_HOME": "/inputs/state",
         }.items():
             args.extend(["--setenv", name, value])
+        # The package parent is the sandbox root. Keep it read-only.
+        args.extend(readonly("/frontend"))
+        args.extend(readonly("/po"))
+        args.extend(readonly(MSGFMT))
+        args.extend(readonly("/bench/run.py"))
+        if program == PANEL:
+            args.extend(readonly(PYTHON))
+            args.extend(readonly("/bench/gtk.py"))
+            program = PYTHON
+        else:
+            args.extend(readonly("/bench/frontend.py"))
+            args.extend(readonly("/bench/preferences.py"))
+        args.extend(["--remount-ro", "/"])
     return [*args, "--", program]
 
 
 def check_client(*, panel=False):
     # Check the observer sandbox with a Python probe before starting audio.
     cmd = client_command(PYTHON, probe_display=panel)
+    if panel:
+        subprocess.run([*cmd, "-I", "-B", "/bench/frontend.py", *namespaces()],
+                       check=True, timeout=45)
+        return
     cmd[-2:-2] = readonly("/bench/run.py")
     subprocess.run([*cmd, "-IS", "-c",
                     "import runpy,sys; runpy.run_path('/bench/run.py')"
@@ -205,7 +225,15 @@ def main():
             parser.error("expected an executable volume-scout-diagnose file")
         cmd.extend(readonly(binary, DIAGNOSE))
     if options.panel:
-        cmd.extend(readonly(HERE / "panel.py", "/bench/panel.py"))
+        for script in ("panel.py", "gtk.py", "frontend.py", "preferences.py"):
+            cmd.extend(readonly(HERE / script, "/bench/" + script))
+        cmd.extend(readonly(MSGFMT))
+        # Bind only the reviewed source and test files, never caches or
+        # unrelated files under the developer's frontend directory.
+        inventory = runpy.run_path(str(HERE.parent / "tools/check"))["inventory"]
+        for name in inventory("panel", HERE.parent):
+            if name.startswith(("panel/frontend/", "panel/po/")):
+                cmd.extend(readonly(HERE.parent / name, name.removeprefix("panel")))
         for path in (*GTK_DATA, "/usr/share/X11/xkb"):
             system_tree(path)
             cmd.extend(readonly(path))
@@ -251,5 +279,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         sys.exit(f"Bench unavailable: {exc}")

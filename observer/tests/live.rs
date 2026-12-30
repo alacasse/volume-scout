@@ -1,5 +1,5 @@
 use volume_scout_core::{
-    Activity, Application, Catalog, IdentityId, Inheritance, Playback, ProfileScan, ProfileStatus,
+    Activity, Application, Catalog, IdentityId, Playback, ProfileScan, ProfileStatus,
 };
 use volume_scout_observer::{
     Epoch, Event, Identity, Levels, LivePlaybacks, NodeState, Serial, StreamId, load_catalog,
@@ -78,9 +78,7 @@ fn start(config: &str) -> Catalog {
 }
 
 fn skyrim() -> Catalog {
-    let mut catalog = start(include_str!("../../docs/config.example.toml"));
-    catalog.set_suspended(false);
-    catalog
+    start(include_str!("../../docs/config.example.toml"))
 }
 
 fn game(catalog: &Catalog) -> Application<'_> {
@@ -150,7 +148,6 @@ fn skyrim_tracks_two_openings_and_keeps_the_latest_gain_after_both_close() {
     assert_eq!(game(&catalog).activity, Activity::Inactive);
     assert_eq!(catalog.last_live(member), Some(&measured));
     assert!(game(&catalog).favorite);
-    assert!(catalog.targets().any(|pair| pair == (member, 0.8)));
     assert_eq!(catalog.export_preferences().unwrap(), choices);
     assert_eq!(catalog.history(), history);
     let restored = Catalog::from_preferences(choices).unwrap();
@@ -192,12 +189,11 @@ fn late_identification_and_identical_props_use_measurement_reception_order() {
 }
 
 #[test]
-fn launcher_and_namesake_never_inherit_the_game_measurement_or_request() {
+fn launcher_and_namesake_keep_separate_measurements_from_the_game() {
     let mut catalog = skyrim();
     let choices = catalog.export_preferences().unwrap();
     let app = game(&catalog);
     let (game_id, launcher) = (app.identities[0].id, app.identities[1].id);
-    assert_eq!(app.identities[1].inheritance, Inheritance::Exclude);
     let mut live = LivePlaybacks::new(&mut catalog, FIRST);
     let (a, b) = (stream(1), stream(2));
     send(
@@ -227,26 +223,19 @@ fn launcher_and_namesake_never_inherit_the_game_measurement_or_request() {
     assert_eq!(last(&catalog, launcher), 0.125);
     assert_eq!(last(&catalog, game_id), 0.5);
     assert_eq!(last(&catalog, other), 0.25);
-    assert!(
-        !catalog
-            .targets()
-            .any(|(id, _)| id == launcher || id == other)
-    );
     assert_eq!(catalog.export_preferences().unwrap(), choices);
 }
 
 #[test]
-fn partial_and_ambiguous_evidence_cannot_bypass_an_excluded_sibling() {
+fn partial_and_ambiguous_evidence_leaves_group_members_unattributed() {
     let mut catalog = start(
         r#"
 version = 1
 [applications.skyrim]
-protected = true
 [[applications.skyrim.identities]]
 app_id = "shared"
 [[applications.skyrim.identities]]
 binary = "SkyrimSELauncher.exe"
-excluded = true
 "#,
     );
     let mut live = LivePlaybacks::new(&mut catalog, FIRST);
@@ -370,6 +359,45 @@ fn inventory_loss_requires_a_new_epoch_and_rejects_stale_events() {
     assert_eq!(catalog.unattributed(), None);
     live.audio_event(&mut catalog, Epoch(3), &Event::Ready);
     assert_eq!(game(&catalog).activity, Activity::Inactive);
+    assert_eq!(last(&catalog, member), 0.5);
+}
+
+#[test]
+fn conflicting_app_id_invalidates_gain_for_the_same_member() {
+    let mut catalog = Catalog::new([]).unwrap();
+    let mut live = LivePlaybacks::new(&mut catalog, FIRST);
+    let s = stream(1);
+    let music =
+        |app_id| Event::Identified(s, Identity::new(app_id, Some("Music"), Some("music"), None));
+    send(
+        &mut live,
+        &mut catalog,
+        [Event::Added(s), music(None), Event::Ready, gain(s, 0.125)],
+    );
+    let id = live.playback_id(s).unwrap();
+    let member = catalog.playback(id).unwrap().identity.unwrap();
+
+    // Supplying the missing ID keeps the reading. Replacing it contradicts it.
+    send(&mut live, &mut catalog, [music(Some("a"))]);
+    let current = catalog.playback(id).unwrap();
+    assert_eq!(current.identity, Some(member));
+    assert_eq!(current.gain, Some(0.125));
+    assert_eq!(live.measurement(id).unwrap().1.gain, Some(0.125));
+
+    send(&mut live, &mut catalog, [music(Some("b"))]);
+    assert_eq!(live.playback_id(s), Some(id));
+    let current = catalog.playback(id).unwrap();
+    assert_eq!(current.identity, Some(member));
+    assert_eq!(current.gain, None);
+    assert_eq!(live.measurement(id), None);
+    assert_eq!(last(&catalog, member), 0.125);
+
+    send(&mut live, &mut catalog, [gain(s, 0.5)]);
+    assert_eq!(live.playback_id(s), Some(id));
+    let current = catalog.playback(id).unwrap();
+    assert_eq!(current.identity, Some(member));
+    assert_eq!(current.gain, Some(0.5));
+    assert_eq!(live.measurement(id).unwrap().1.gain, Some(0.5));
     assert_eq!(last(&catalog, member), 0.5);
 }
 

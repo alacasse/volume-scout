@@ -111,8 +111,8 @@ exercise both orders of adding and removing connections.
 ## Which gain?
 
 Consider a game and its launcher grouped under one application. They share
-an application ID but have different binaries. The launcher is excluded
-from protection. The [profile tests](../observer/tests/profiles.rs) show
+an application ID but have different binaries.
+The [profile tests](../observer/tests/profiles.rs) show
 why the catalog keeps these values separate.
 
 | Source | Example | Where to look |
@@ -121,30 +121,10 @@ why the catalog keeps these values separate.
 | Last live measurement | Each member retains its own reading after closure | `last_live(member_id)` |
 | Saved profile | The shared ID's saved volume changes from `0.25` to `1` | `profiles()` and `profile_status()` |
 | Imported history | An earlier entry for that ID reports `0.4` | `history()` |
-| Requested gain | Only the game requests `0.8` | `targets()` |
 
 Reading the updated profile changes only the saved state. A stored gain
 cannot tell us who set it, whether it was intentional or which playback
 used it. No library applies a gain.
-
-## Simulating a protection decision
-
-The [simulation](../core/src/simulation.rs) is separate from the panel,
-the engine and the user's preferences. Its [test client](../observer/tests/simulation.rs)
-feeds ordered transitions and the matching catalog state into a trial.
-It models **Codex as the trigger**, not necessarily the player that became
-quieter. A music playback drops from 0.50 to 0.125. The test supplies
-evidence that one dictation episode applied this change and ended. It
-also assumes opt-in, isolation, continuity and no intervening user choice
-or competing episode. These are synthetic inputs, not PipeWire facts.
-
-With those assumptions the trial can return `WouldRestore` for that
-opening at 0.50 once. With the same readings but no evidence of the
-episode's end, it returns nothing. A volume lock at the start or a
-simultaneous change to the mixing controls also rules out this gain-only
-scenario. Closing the opening cancels the trial;
-no decision follows the profile to a new opening. This checks decision
-logic, not real incident detection, safe writes or profile recovery.
 
 ## Startup and history
 
@@ -155,7 +135,7 @@ of at most 1 MiB each, including for subsequent profile reads.
 
 | Input | Missing | Unreadable or invalid |
 | --- | --- | --- |
-| `config` | Default preferences, no targets | Keep history and discovery available. [Block managed corrections](configuration.md#client-responsibilities). |
+| `config` | No saved applications | Report the [diagnostics](configuration.md#client-responsibilities) and disable favorite edits. Keep history and discovery available. |
 | `history` | Empty history and no hidden keys | Keep preferences. Hide saved profiles because the hidden keys are unknown. |
 
 A single history read supplies visible entries and the keys in `forgotten`.
@@ -223,7 +203,7 @@ available.
 
 A profile never creates an application. Linking history or a profile to a
 member requires independent evidence of a distinct application ID and
-unambiguous resolution by that ID alone. Excluded members count too.
+unambiguous resolution by that ID alone, even within a group.
 File readers cannot establish exclusivity. Imported history therefore
 appears as `HistoryOnly` in `entries()`. The Notification role is shared
 even when the sender is unknown.
@@ -395,9 +375,19 @@ separate permission to capture from permission to disclose excerpts.
 
 The three pages are **Home** (Ctrl+1), **History** (Ctrl+2) and
 **Saved settings** (Ctrl+3). Use the back arrow or Alt+Left after opening
-a journal or a saved setting search from a card. The panel follows the
-system theme and chooses English or French from the user's language
-preferences.
+a journal or a saved setting search from a card. Press **F10** to open
+the main menu. It includes **Preferences** (Ctrl+,), **Keyboard Shortcuts**
+(Ctrl+?) and **About Volume Scout**.
+
+Under **Preferences → Interface**, both choices follow the system by
+default. **Appearance** changes immediately. Light and dark override
+desktop color scheme changes for this window. High contrast still follows
+the desktop in all three modes. **Language** stays fixed for the session.
+After a saved change to a different effective language, **Later** (also
+Escape or dismissing the prompt) keeps observing with the same filters
+and selection. **Restart Now** opens a fresh session for this instance.
+The prompt warns about losing this session’s journal whenever it contains
+events, including hidden rows. Imported history stays on disk.
 
 ### Current playbacks
 
@@ -426,7 +416,7 @@ destination lists do not count as disagreements.
 With several open playbacks, **Compare** uses the current snapshot.
 Measurements may have arrived at different times. Choose a **Reference**
 or pin a playback to keep it first while sorting the others. The
-[comparison](../panel/src/ui/cards/measurements.rs) uses the underlying
+[comparison](../panel/src/cards/measurements.rs) uses the underlying
 values, including the received order and the direct connections. Two
 destinations with the same name can still be different nodes. Playback
 numbers identify openings for the lifetime of the panel and do not
@@ -458,7 +448,7 @@ with similar names. Identity numbers are local to a row. Each identity
 has its own last gain and ceiling readings, possibly from different or
 closed playbacks. A missing current gain stays unknown.
 
-**Find saved settings** uses the [available criteria](../panel/src/ui/profiles/lookup.rs)
+**Find saved settings** uses the [available criteria](../panel/src/profiles/lookup.rs)
 from **Sources**. Starting from a playback's **Details** narrows the
 criteria to its identified member. Starting from an application with
 several identities lets you choose a criterion. An exact match requires
@@ -536,8 +526,29 @@ When the panes no longer fit side by side, use **List** or
 **List & filters** to return to the events.
 
 Choose **Settings tracking** to see when measurements stop and resume.
-Choose **Links** to see changes to direct connections and any gaps in
-link tracking.
+In either the application **Journal** or window **History**, choose
+**Links** to inspect [direct connections](#direct-playback-connections).
+Each destination groups the links added, removed and kept. The comparison
+matches both nodes and both ports by identity. Two destinations can have
+the same name. Moving a link to another port removes one path and adds
+another, even if the channel names and total count stay the same.
+Parallel links count separately. If two links share the same endpoints
+and one remains, the inspector shows one removed and one kept.
+
+For example, suppose playback #5 has one FL link to USB speakers and
+reception 111 adds FR to the same destination. With **Direct links**
+collapsed, the inspector names the speakers once, shows FR added and FL
+kept, and reports unknown states if neither link has a known state.
+Expand the disclosure to see reception 111 and the port pairs, for example
+`FL [1] → FL [2]` and `FR [3] → FR [4]`. The bracketed numbers identify
+ports only within this comparison. The previous link view has no recorded
+reception number. Reception 110 could concern another playback.
+
+An interruption means the complete set of links is unknown. A resumption
+shows the links observed when coverage returned. They form a new baseline.
+Only a complete view with zero links establishes that no link was visible.
+Where available, the disclosure includes interruption and resumption
+reception numbers for context.
 
 A gain event such as `0.5 → 0.125` tells you which playback changed,
 not who changed it or which value is right. Closing the panel discards
@@ -545,24 +556,85 @@ these changes. It does not update the imported file.
 
 ### Live files and preferences
 
-The [worker](../panel/src/backend.rs) loads preferences and history once
-at startup, then scans profiles. It uses these paths.
+The launcher reads [interface preferences](configuration.md#panel-interface)
+from `panel.toml` once per window. The [worker](../panel/src/backend.rs)
+loads catalog preferences and history once at startup, then scans profiles.
 
-- [Preferences](configuration.md) follow `XDG_CONFIG_HOME`.
+- `panel.toml` and [`config.toml`](configuration.md#catalog-preferences)
+  share the same directory under `XDG_CONFIG_HOME`.
 - History is `gains-audio/history.json` and profiles are
   `wireplumber/stream-properties` under `XDG_STATE_HOME`, falling back to
   `$HOME/.local/state`.
 - The socket is `PIPEWIRE_REMOTE` (default `pipewire-0`). Relative names
   resolve under `PIPEWIRE_RUNTIME_DIR` or `XDG_RUNTIME_DIR`.
 
-The star previews a preference export, saves it through the loaded
-configuration handle and updates the catalog only on success. Invalid
-preferences disable editing. After correcting a file or encountering an
+The star previews a catalog export, saves it through the loaded
+`config.toml` handle and updates the catalog only on success. An invalid
+file blocks edits to that file alone. After correcting a file or encountering an
 external edit, restart the panel to reload it. History and profiles are
 read-only. If you close the window while saving, the panel waits for
 the result and stays open on failure so you can read the diagnostic.
 
 ### Panel data flow
+
+Each window has its own Rust process and Python frontend. The
+[launcher](../panel/src/main.rs) starts `python3 -I -B` with the absolute
+path of the frontend directory in the build's source tree. The two
+processes exchange UTF-8 JSON Lines over anonymous pipes. No shared
+panel service or network listener is involved.
+
+The GTK application ID, Wayland app ID, X11 window class, icon name
+and [desktop entry](../README.md#add-the-desktop-launcher-optional)
+share `io.github.alacasse.VolumeScout`. The frontend keeps
+`G_APPLICATION_NON_UNIQUE` so launches and language restarts can overlap.
+GTK searches the bundled hicolor directory first. The shell needs its
+own entry and icon in the user's data directory to associate windows
+independently of Python or the working directory.
+
+The launcher sends both stored choices, the available languages and the
+effective language at startup. In system mode it uses GLib's language
+order, trying regional variants before their base language and falling
+back to English. Rust and Python use separate gettext catalogs for the
+same language. The frontend sets the language before initializing GTK
+and checks the language of each reply. The Journal uses field IDs and
+the mute value (on, off or unknown) to interpret readings independently
+of translated labels.
+
+Before loading GTK, the [Python entry point](../panel/frontend/__main__.py)
+duplicates the original stdout pipe for requests and redirects native
+stdout to stderr. This keeps library diagnostics out of the protocol.
+The [channel](../panel/frontend/protocol.py) writes to that private
+descriptor and reads replies on stdin, one exchange at a time off the
+GTK thread. The first poll starts observation or the demo. The
+[window](../panel/frontend/window.py) checks
+for updates every 40 ms when idle. A reply with a null update leaves
+the previous snapshot in place. Actions can also return a new snapshot.
+When closing during a save, the frontend waits for the result before
+requesting shutdown. The [backend](../panel/src/protocol.rs) refuses
+to quit while a save is pending and drains queued work on EOF.
+
+The frontend sends both interface choices in one `preferences` request.
+It waits for confirmation before sending the latest pending choices.
+The reply leaves the observation frame and any favorite result available
+for the next poll. The backend's `pending` flag tracks favorites only.
+After all pending saves succeed, the frontend compares the effective language
+with the last choice and the window language. It keeps polling while the
+prompt is open and checks the full `recent` list on each update. Before
+accepting an unwarned `restart`, the backend asks the worker to publish
+immediately. If an event has arrived, the window asks again with the
+warning. A failed preference or concurrent favorite save leaves the
+window open without a restart prompt.
+
+Only the live window can request a restart. Its Rust launcher reloads
+preferences, verifies the intended language and starts another isolated
+Python frontend. The replacement must send its initial poll within ten
+seconds and the launcher must start a new worker and answer the poll
+before it acknowledges shutdown to the old window. Startup failure
+leaves the previous worker and pipes available. Other instances have
+their own launchers.
+
+Neither `--help` nor the private `--stdio` protocol mode opens `panel.toml`.
+The latter can still start live observation unless paired with `--demo`.
 
 One worker owns a disconnected session from startup, including during
 socket failures. It retries every two seconds and abandons initial
@@ -608,11 +680,25 @@ after a later interruption or expiry of the original marker.
 
 The worker publishes the latest
 [owned snapshot](../panel/src/model.rs) and typed diagnostics in one slot.
-GTK can skip intermediate frames. The [presentation](../panel/src/ui.rs)
-keeps cards by application ID, sends favorite and refresh commands
-and uses [localized text](../panel/src/i18n.rs). The session never owns
-widgets or translates messages.
+The [projection](../panel/src/projection.rs) gives the window stable
+application handles, readings, comparison evidence, [localized
+descriptions](../panel/src/i18n.rs) and the available actions. GTK can
+skip intermediate frames. The [frontend](../panel/frontend) keeps cards
+by application handle and manages navigation, filters, selection, focus
+and scrolling. It builds GTK and libadwaita widgets and draws with Cairo.
+Rust has no GTK dependency.
+
+Each page adapts to the available space and its content. For example,
+the window measures the translated tabs to decide when to stack their
+icons above the labels. The [common helpers](../panel/frontend/common.py)
+apply a light or dark palette to the root independently of high contrast.
+In high contrast, the desktop supplies the accessible colors. Changing
+appearance leaves the page widgets and their layout rules in place.
 
 With [`--demo`](../panel/src/demo.rs), an in-memory source replaces
 the worker. The same GTK views receive synthetic snapshots and handle
-favorite and refresh actions without saving to disk.
+favorite and refresh actions without saving to disk. The demo frontend
+keeps interface changes local to the window. **Demo → Terminal** previews
+square corners, fine outlines and segmented gain gauges. Home and Saved
+settings share the same gauge drawing code and scale in both styles.
+The preview has no saved preference or backend command.

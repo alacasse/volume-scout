@@ -340,7 +340,7 @@ def check_rejections(before, after):
     partial = dict(a, connections=dict(coverage="partial", destinations=[]))
     rows = [dict(seq=i, epoch=1, received=i, event="graph", removed=key, serial=None, id=None,
                  open=[a if i == len(removed) else partial, b], activity="active",
-                 last=None, profile_status="unknown", profile=None, history=0.4, requested=0.8)
+                 last=None, profile_status="unknown", profile=None, history=0.4)
             for i, key in enumerate(removed, 1)]
 
     def replay(records):

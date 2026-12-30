@@ -5,8 +5,11 @@ mod common;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
-use volume_scout_config::{Cause, Config, config_path};
+use volume_scout_config::{Cause, Config, Expected, config_path};
 use volume_scout_core::Preferences;
+
+const FAVORITE: &str =
+    "version = 1\n[applications.game]\nfavorite = true\nidentities = [{binary='Game'}]\n";
 
 fn write(path: &Path, contents: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -57,7 +60,7 @@ fn absent_file_stays_absent_until_private_first_save() {
 fn unchanged_private_file_preserves_bytes_comments_and_inode() {
     let dir = common::Temp::new();
     let path = dir.path();
-    let original = "# Keep this comment\nversion = 1 # format\n\n[protection]\nsuspended = true\n";
+    let original = "# Keep this comment\nversion = 1 # format\n\n[applications.game]\nidentities = [{binary='Game'}]\n";
     write(&path, original);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let inode = fs::metadata(&path).unwrap().ino();
@@ -86,12 +89,11 @@ fn external_edit_blocks_even_noop_save_and_reload_recovers() {
     let path = dir.path();
     write(&path, "version = 1\n");
     let mut config = Config::load(&path).unwrap();
-    let external = "version = 1\n[protection]\nsuspended = true\n";
-    fs::write(&path, external).unwrap();
+    fs::write(&path, FAVORITE).unwrap();
     assert_conflict(&mut config);
-    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+    assert_eq!(fs::read_to_string(&path).unwrap(), FAVORITE);
     let mut reloaded = Config::load(&path).unwrap();
-    assert!(reloaded.preferences().suspended);
+    assert!(reloaded.preferences().applications[0].favorite);
     let preferences = reloaded.preferences().clone();
     reloaded.save(&preferences).unwrap();
 }
@@ -131,12 +133,11 @@ fn identical_replacement_is_detected_by_file_identity() {
 fn stale_writer_cannot_overwrite_another_adapter_save() {
     let dir = common::Temp::new();
     let path = dir.path();
+    write(&path, FAVORITE);
     let mut first = Config::load(&path).unwrap();
     let mut stale = Config::load(&path).unwrap();
-    let preferences = Preferences {
-        suspended: true,
-        ..Preferences::default()
-    };
+    let mut preferences = first.preferences().clone();
+    preferences.applications[0].favorite = false;
     first.save(&preferences).unwrap();
     assert_conflict(&mut stale);
     assert_eq!(Config::load(&path).unwrap().preferences(), &preferences);
@@ -174,26 +175,24 @@ fn unusable_parent_fails_without_replacing_existing_data() {
 
 #[test]
 fn oversized_input_and_output_are_rejected_without_truncation() {
-    use volume_scout_config::{Expected, LoadError};
     let dir = common::Temp::new();
     let path = dir.path();
     const LIMIT: usize = 1024 * 1024;
-    let prefix = "version = 1\n#";
+    let prefix = format!("{FAVORITE}#");
     let at_limit = format!("{prefix}{}", "x".repeat(LIMIT - prefix.len()));
     write(&path, &at_limit);
     let mut config = Config::load(&path).unwrap();
-    let next = Preferences {
-        suspended: true,
-        ..Preferences::default()
-    };
+    let mut next = config.preferences().clone();
+    next.applications[0].favorite = false;
     assert_eq!(
         config.save(&next).unwrap_err()[0].expected,
         Expected::MaximumBytes(LIMIT)
     );
+    assert!(config.preferences().applications[0].favorite);
     assert_eq!(fs::read_to_string(&path).unwrap(), at_limit);
     let oversized = at_limit + "x";
     write(&path, &oversized);
-    let LoadError::BlockManagedCorrections(errors) = Config::load(&path).unwrap_err();
+    let errors = Config::load(&path).unwrap_err();
     assert_eq!(errors[0].expected, Expected::MaximumBytes(LIMIT));
     assert_eq!(fs::read_to_string(&path).unwrap(), oversized);
 }

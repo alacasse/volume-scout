@@ -4,9 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Application, ApplicationId, Catalog, Entry, Identity};
-use crate::{
-    AppIdScope, AudioProperties, Criteria, IdentityId, Inheritance, Protection, Recognition,
-};
+use crate::{AppIdScope, AudioProperties, Criteria, IdentityId, Recognition};
 
 /// The two application keys in panel history. A shared role has no sender.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +106,7 @@ impl Catalog {
 
     /// Resolve one opening before building the next playback snapshot.
     /// A new identity starts in its own uncustomized application. Reuse
-    /// preserves all choices, including exclusions and display labels.
+    /// preserves membership, favorites and display labels.
     pub fn discover(
         &mut self,
         label: &str,
@@ -148,13 +146,10 @@ impl Catalog {
         let member = Identity {
             id,
             label: label.to_owned(),
-            inheritance: Inheritance::Inherit,
         };
         self.criteria.insert(id, criteria);
-        self.known.insert(
-            ApplicationId::new(),
-            Entry::single(member, false, Protection::default(), vec![]),
-        );
+        self.known
+            .insert(ApplicationId::new(), Entry::single(member, false, vec![]));
         Ok(id)
     }
 
@@ -177,7 +172,7 @@ impl Catalog {
         }
     }
 
-    // An excluded sibling may require a different property entirely.
+    // Another group member may require a different property entirely.
     // Independent applications need actual common evidence to compete.
     pub(crate) fn has_competitor(
         &self,

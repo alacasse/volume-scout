@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
 use toml_parser::{Source, lexer::TokenKind};
-use volume_scout_core::{Inheritance, MemberPreference, Preferences};
+use volume_scout_core::{MemberPreference, Preferences};
 
 pub(super) fn render(source: Option<&str>, next: &Preferences) -> Option<String> {
     let original = source.unwrap_or_default();
@@ -71,14 +71,6 @@ fn retain_comments(original: &str, output: &mut String) {
 }
 
 fn patch(doc: &mut DocumentMut, prefs: &Preferences) {
-    if prefs.suspended || doc.contains_key("protection") {
-        let table = doc
-            .entry("protection")
-            .or_insert(toml_edit::table())
-            .as_table_like_mut()
-            .unwrap();
-        flag(table, "suspended", prefs.suspended);
-    }
     if prefs.applications.is_empty() {
         doc.remove("applications");
         return;
@@ -106,14 +98,6 @@ fn patch(doc: &mut DocumentMut, prefs: &Preferences) {
         let t = apps.get_mut(&app.key).unwrap().as_table_like_mut().unwrap();
         string(t, "name", app.label.as_deref());
         flag(t, "favorite", app.favorite);
-        flag(t, "protected", app.protection.enabled);
-        let gain = app.protection.custom_gain;
-        let current = t
-            .get("gain")
-            .and_then(|i| i.as_float().or_else(|| i.as_integer().map(|n| n as f64)));
-        if gain != current {
-            set(t, "gain", gain.map(Value::from));
-        }
 
         // Avoid attaching old identity comments to a different member.
         let unchanged = t.get("identities").is_some_and(|list| {
@@ -135,24 +119,23 @@ fn patch(doc: &mut DocumentMut, prefs: &Preferences) {
                 string(&mut row, "app_id", p.app_id);
                 string(&mut row, "name", p.name);
                 string(&mut row, "binary", p.binary);
-                member_options(&mut row, member);
+                member_label(&mut row, member);
                 list.push(row);
             }
             t.insert("identities", Item::ArrayOfTables(list));
         } else {
             let list = t.get_mut("identities").unwrap();
             for (i, member) in app.members.iter().enumerate() {
-                member_options(list[i].as_table_like_mut().unwrap(), member);
+                member_label(list[i].as_table_like_mut().unwrap(), member);
             }
         }
     }
 }
 
-fn member_options(t: &mut dyn TableLike, m: &MemberPreference) {
+fn member_label(t: &mut dyn TableLike, m: &MemberPreference) {
     if m.label != default_label(m.criteria.properties()) || t.contains_key("label") {
         string(t, "label", Some(&m.label));
     }
-    flag(t, "excluded", m.inheritance == Inheritance::Exclude);
 }
 
 fn flag(t: &mut dyn TableLike, key: &str, value: bool) {

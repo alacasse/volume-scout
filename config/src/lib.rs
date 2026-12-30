@@ -1,8 +1,10 @@
-//! Versioned preferences for Linux clients. No rule or audio integration.
-//! Load again after an external edit. Never reuse targets after a load failure.
+//! Versioned preferences for Linux clients. No audio integration.
+//! Load again after an external edit.
 mod decode;
 mod edit;
+mod panel;
 mod storage;
+pub use panel::{PanelConfig, PanelError, panel_path, valid_language_id};
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -46,7 +48,6 @@ pub enum Expected {
     Identities,
     Boolean,
     String,
-    Gain,
     NonemptyString,
     Criterion,
     UniqueIdentity,
@@ -82,12 +83,6 @@ impl Diagnostic {
     }
 }
 
-/// Caller instruction. This neither changes suspension nor confirms a stopped rule.
-#[derive(Debug)]
-pub enum LoadError {
-    BlockManagedCorrections(Vec<Diagnostic>),
-}
-
 /// Only a successful load provides a writable handle.
 #[derive(Debug)]
 pub struct Config {
@@ -98,22 +93,19 @@ pub struct Config {
 
 impl Config {
     /// Missing files start empty. On failure display all diagnostics immediately.
-    pub fn load(path: impl AsRef<Path>) -> Result<Self, LoadError> {
-        use LoadError::BlockManagedCorrections;
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, Vec<Diagnostic>> {
         let path = path.as_ref();
         let read_error = |e: std::io::Error| {
-            BlockManagedCorrections(vec![Diagnostic::file(
+            vec![Diagnostic::file(
                 path,
                 Cause::Io(e.kind()),
                 Expected::ReadableFile,
-            )])
+            )]
         };
         let path = std::path::absolute(path).map_err(read_error)?;
         let original = storage::read(&path).map_err(read_error)?;
         let preferences = match &original {
-            Some(snapshot) => {
-                decode::parse(&path, snapshot.bytes()).map_err(BlockManagedCorrections)?
-            }
+            Some(snapshot) => decode::parse(&path, snapshot.bytes())?,
             None => Preferences::default(),
         };
         Ok(Self {

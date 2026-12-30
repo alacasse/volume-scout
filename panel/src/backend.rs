@@ -1,4 +1,4 @@
-//! Serialize file and playback changes on one thread. GTK can skip rendered
+//! Serialize file and playback changes on one thread. The frontend can skip
 //! frames, never input events. The lock only protects the latest complete frame.
 use crate::{
     favorites::{self, SaveError},
@@ -14,7 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use volume_scout_config::{Config, Diagnostic, LoadError, config_path};
+use volume_scout_config::{Config, Diagnostic, config_path};
 use volume_scout_core::{ApplicationId, PlaybackId};
 use volume_scout_native::{Change, ProfileDiagnostic, Session};
 use volume_scout_observer::load_catalog;
@@ -53,8 +53,13 @@ pub struct Update {
 
 type Latest = Arc<Mutex<Option<Update>>>;
 
+enum Work {
+    Command(Command),
+    Publish(mpsc::Sender<()>),
+}
+
 pub struct Backend {
-    sender: Option<mpsc::Sender<Command>>,
+    sender: Option<mpsc::Sender<Work>>,
     latest: Latest,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -80,10 +85,26 @@ impl Backend {
         })
     }
 
-    pub fn send(&self, command: Command) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.send(command);
-        }
+    pub fn send(&self, command: Command) -> bool {
+        self.sender
+            .as_ref()
+            .is_some_and(|sender| sender.send(Work::Command(command)).is_ok())
+    }
+
+    // Before accepting an unwarned restart, include events already processed
+    // by the worker even if the next scheduled frame is not due yet.
+    pub fn publish_now(&self) -> bool {
+        let (ready, published) = mpsc::channel();
+        self.sender.as_ref().is_some_and(|sender| {
+            sender.send(Work::Publish(ready)).is_ok()
+                && published.recv_timeout(Duration::from_secs(2)).is_ok()
+        })
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_none_or(thread::JoinHandle::is_finished)
     }
 
     pub fn take(&self) -> Option<Update> {
@@ -177,7 +198,7 @@ impl Worker {
         let startup = load_catalog(&paths.config, &paths.history);
         let (config, diagnostics) = match startup.config {
             Ok(config) => (Some(config), Vec::new()),
-            Err(LoadError::BlockManagedCorrections(errors)) => (None, errors),
+            Err(errors) => (None, errors),
         };
         Self {
             paths,
@@ -223,11 +244,13 @@ impl Worker {
         match command {
             Command::Favorite(id, value) => {
                 self.saves += 1;
-                if let Some(config) = &mut self.config {
-                    self.save_error = favorites::save(&mut self.session, config, id, value)
-                        .err()
-                        .map(Arc::new);
-                }
+                self.save_error = self
+                    .config
+                    .as_mut()
+                    .ok_or(SaveError::Unavailable)
+                    .and_then(|config| favorites::save(&mut self.session, config, id, value))
+                    .err()
+                    .map(Arc::new);
             }
             Command::Refresh if self.scan == Scan::Idle => self.scan = Scan::Queued,
             Command::Refresh => {}
@@ -328,16 +351,20 @@ impl Worker {
         true
     }
 
-    fn run(mut self, commands: mpsc::Receiver<Command>, output: Latest) {
+    fn run(mut self, commands: mpsc::Receiver<Work>, output: Latest) {
         // Report an unavailable socket only after actually trying to connect.
         self.refresh();
         self.poll();
         let mut dirty = true;
         let mut publish_at = Instant::now();
         loop {
+            let mut ready = None;
             match commands.try_recv() {
-                Ok(command) => {
-                    self.command(command);
+                Ok(work) => {
+                    match work {
+                        Work::Command(command) => self.command(command),
+                        Work::Publish(sender) => ready = Some(sender),
+                    }
                     dirty = true;
                     publish_at = Instant::now();
                 }
@@ -347,6 +374,9 @@ impl Worker {
             if dirty && Instant::now() >= publish_at {
                 let frame = self.update();
                 output.lock().unwrap().replace(frame);
+                if let Some(sender) = ready {
+                    let _ = sender.send(());
+                }
                 #[cfg(test)]
                 crate::bench::published(self.session.engine().received());
                 publish_at = Instant::now() + Duration::from_millis(33);
@@ -362,7 +392,7 @@ impl Worker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     use volume_scout_core::{ProfileKey, ProfileStatus};
@@ -373,6 +403,130 @@ mod tests {
             _ => None,
         })
         .unwrap()
+    }
+
+    pub(crate) fn isolated(root: &Path) -> Backend {
+        Backend::spawn(paths(root)).unwrap()
+    }
+
+    pub(crate) fn disconnected() -> Backend {
+        let (sender, _) = mpsc::channel();
+        Backend {
+            sender: Some(sender),
+            latest: Latest::default(),
+            thread: None,
+        }
+    }
+
+    #[test]
+    fn unavailable_config_cannot_acknowledge_a_successful_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = paths(dir.path());
+        let invalid = "version = 1\n[protection]\nsuspended = true\n";
+        write(&files.config, invalid);
+        write(
+            &files.history,
+            r#"{"known":{"application.name:Radio":{"title":"Radio","volume":0.4,"mute":null}},"forgotten":[]}"#,
+        );
+        let mut worker = Worker::load(files);
+        assert!(worker.config.is_none());
+        let mut demo = crate::demo::Demo::new(crate::i18n::EN);
+        let app = demo.take().unwrap().snapshot.apps[0].id;
+        worker.command(Command::Favorite(app, true));
+        let frame = worker.update();
+        assert_eq!(frame.saves, 1);
+        assert!(matches!(
+            frame.save_error.as_deref(),
+            Some(SaveError::Unavailable)
+        ));
+        assert!(!frame.editable);
+        assert!(
+            crate::i18n::EN
+                .warnings(&frame)
+                .contains(" · protection — Unknown key")
+        );
+        assert_eq!(frame.snapshot.history[0].gain, Some(0.4));
+        assert_eq!(fs::read_to_string(&worker.paths.config).unwrap(), invalid);
+    }
+
+    #[test]
+    fn group_favorite_survives_offline_reloads_and_failed_edits() {
+        use crate::model::Filter;
+        let dir = tempfile::tempdir().unwrap();
+        let path = paths(dir.path()).config;
+        write(
+            &path,
+            r#"
+version = 1
+[applications.studio]
+name = "My studio"
+identities = [
+    { label = "Player", app_id = "shared", binary = "play" },
+    { label = "Editor", app_id = "shared", binary = "edit" },
+]
+[applications.radio]
+name = "Other app"
+favorite = true
+identities = [{ label = "Station", name = "Radio" }]
+"#,
+        );
+        let mut expected = Config::load(&path).unwrap().preferences().clone();
+        assert_eq!(expected.applications[0].key, "studio");
+        assert_eq!(expected.applications[1].key, "radio");
+        let mut worker = Worker::load(paths(dir.path()));
+        for favorite in [true, false] {
+            let before = worker.update().snapshot;
+            assert_ne!(before.apps[0].favorite, favorite);
+            worker.command(Command::Favorite(before.apps[0].id, favorite));
+            assert!(worker.update().save_error.is_none());
+            expected.applications[0].favorite = favorite;
+            assert_eq!(
+                worker.session.catalog().export_preferences().unwrap(),
+                expected
+            );
+
+            worker = Worker::load(paths(dir.path()));
+            assert_eq!(worker.config.as_ref().unwrap().preferences(), &expected);
+            assert_eq!(
+                worker.session.catalog().export_preferences().unwrap(),
+                expected
+            );
+            let frame = worker.update();
+            let group = &frame.snapshot.apps[0];
+            assert_eq!(group.label, "My studio");
+            assert!(group.open.is_none());
+            assert_eq!(Filter::Main.includes(group), favorite);
+            assert!(Filter::All.includes(group));
+            assert!(Filter::Main.includes(&frame.snapshot.apps[1]));
+            let members: Vec<_> = group
+                .members
+                .iter()
+                .map(|m| {
+                    let props = m.criteria.as_ref().unwrap().properties();
+                    (m.identity.label.as_str(), props.app_id, props.binary)
+                })
+                .collect();
+            assert_eq!(
+                members,
+                [
+                    ("Player", Some("shared"), Some("play")),
+                    ("Editor", Some("shared"), Some("edit")),
+                ]
+            );
+        }
+
+        let confirmed = worker.update().snapshot;
+        let external = fs::read_to_string(&path).unwrap() + "\n# External edit\n";
+        write(&path, &external);
+        worker.command(Command::Favorite(confirmed.apps[0].id, true));
+        let failed = worker.update();
+        assert!(matches!(
+            failed.save_error.as_deref(),
+            Some(SaveError::File(_))
+        ));
+        assert_eq!(failed.snapshot, confirmed);
+        assert_eq!(worker.config.as_ref().unwrap().preferences(), &expected);
+        assert_eq!(fs::read_to_string(&path).unwrap(), external);
     }
 
     #[test]
@@ -452,7 +606,7 @@ mod tests {
 
     #[test]
     fn profile_warnings_errors_and_recovery_are_localized_without_private_values() {
-        use crate::i18n::Lang::{En, Fr};
+        use crate::i18n::{EN as En, FR as Fr};
         use volume_scout_observer::ProfileProblem::{InvalidJson, UnsupportedType};
         let dir = tempfile::tempdir().unwrap();
         let files = paths(dir.path());
@@ -566,6 +720,8 @@ mod tests {
         let radio = &frame.snapshot.apps[0];
         assert!(radio.favorite);
         assert!(radio.open.is_none());
+        assert!(backend.publish_now());
+        assert!(backend.take().unwrap().recent.is_empty());
         backend.send(Command::Favorite(radio.id, false));
         drop(backend);
         let reloaded = Worker::load(paths(dir.path()));
