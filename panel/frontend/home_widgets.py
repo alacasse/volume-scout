@@ -64,6 +64,12 @@ def lookup(app, owner, opening):
     return button
 
 
+def accessible_int_state(button, state, value):
+    # GTK reads both EXPANDED (which can also be undefined) and PRESSED
+    # (a tristate) with g_value_get_int, even for true and false.
+    button.update_state([state], [GObject.Value(int, int(value))])
+
+
 def disclosure(title, content, icon=None):
     face = Gtk.Box(spacing=5, halign=Gtk.Align.CENTER)
     if icon:
@@ -78,7 +84,7 @@ def disclosure(title, content, icon=None):
         expanded = control.get_active()
         content.set_visible(expanded)
         arrow.set_from_icon_name("pan-up-symbolic" if expanded else "pan-down-symbolic")
-        control.update_state([Gtk.AccessibleState.EXPANDED], [GObject.Value(bool, expanded)])
+        accessible_int_state(control, Gtk.AccessibleState.EXPANDED, expanded)
 
     button.connect("toggled", toggle)
     toggle(button)

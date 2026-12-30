@@ -139,6 +139,63 @@ class HomeTests(unittest.TestCase):
     def refresh(self):
         self.home.update(self.app.frame)
 
+    def add_pair(self, identical):
+        add_opening(self.owner["open"], self.group)
+        self.owner["open"].append(dict(self.owner["open"][0], id=13))
+        row = self.group["measurements"][0]
+        row.update(complete=False, link_count=None)
+        row["cells"].extend(["Activée"] + ["?"] * 5)
+        self.group["measurements"].append(dict(row, id=13))
+        self.group.update(orders=[[[12, 13], [13, 12]]], identical=identical)
+        self.refresh()
+
+    def test_accessible_states_track_drawers_pin_and_playback_groups(self):
+        from frontend.common import GObject, Gtk
+
+        # The private display disables assistive services. Check the typed
+        # values at the GTK boundary even when GTK discards the updates.
+        updates = {}
+        update_state = Gtk.Accessible.update_state
+
+        def record(button, states, values):
+            for key, value in zip(states, values):
+                updates[button, key] = (value.g_type, value.get_value())
+            update_state(button, states, values)
+
+        def transitions(button, state=Gtk.AccessibleState.EXPANDED):
+            for index, active in enumerate((False, True, False)):
+                if index:
+                    button.emit("clicked")
+                self.assertEqual(updates.pop((button, state)), (GObject.TYPE_INT, int(active)))
+                yield active
+
+        with patch.object(Gtk.Accessible, "update_state", record):
+            self.owner["main"] = True
+            self.add_pair(identical=[[12, 13]])
+            card = self.home.cards.rows[7]
+            comparison = card.comparison
+            row = comparison.rows[12]
+            for button, drawer in (
+                (card.sources, card.identities.get_parent()),
+                (row.details, row.mirror_header.get_parent()),
+            ):
+                for expanded in transitions(button):
+                    self.assertEqual(button.get_active(), expanded)
+                    self.assertEqual(drawer.get_visible(), expanded)
+                    arrow = button.get_child().get_last_child()
+                    icon = "pan-up-symbolic" if expanded else "pan-down-symbolic"
+                    self.assertEqual(arrow.get_icon_name(), icon)
+
+            comparison.compare.set_active(True)
+            for pinned in transitions(row.matrix.pin, Gtk.AccessibleState.PRESSED):
+                self.assertEqual(comparison.pin, 12 if pinned else None)
+
+            comparison.group.set_active(True)
+            for expanded in transitions(row.matrix.pack):
+                self.assertEqual(row.matrix.group_label.get_text()[0], "▴" if expanded else "▾")
+                self.assertEqual(row.details.get_visible(), expanded)
+                self.assertEqual(comparison.rows[13].tile.get_visible(), expanded)
+
     def test_filter_preserves_drawer_selection_and_scoped_actions(self):
         self.assertEqual(self.home.cards.empty.get_text(), "Aucun favori")
         self.home.all.set_active(True)
@@ -269,14 +326,7 @@ class HomeTests(unittest.TestCase):
         self.addCleanup(style.set_color_scheme, style.get_color_scheme())
         self.home.all.set_active(True)
         self.home.search.set_text("radio")
-        add_opening(self.owner["open"], self.group)
-        self.owner["open"].append(dict(self.owner["open"][0], id=13))
-        row = self.group["measurements"][0]
-        row.update(complete=False, link_count=None)
-        row["cells"].extend(["Activée"] + ["?"] * 5)
-        self.group["measurements"].append(dict(row, id=13))
-        self.group.update(orders=[[[12, 13], [13, 12]]], identical=[[12], [13]])
-        self.refresh()
+        self.add_pair(identical=[[12], [13]])
         comparison = self.home.cards.rows[7].comparison
         comparison.compare.set_active(True)
         comparison.select(12)

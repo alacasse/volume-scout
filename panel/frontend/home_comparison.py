@@ -1,11 +1,11 @@
 """Comparison controls and layout for the same readings shown under Playbacks."""
 
 from .common import (
-    GLib, GObject, Gtk, Pango, accessible_label, natural, restore_focus, selection_bounds, text_width,
+    GLib, Gtk, Pango, accessible_label, natural, restore_focus, selection_bounds, text_width,
 )
 from .home_measurements import allocate, changes, layout
 from .home_reading import Reading, mute_state
-from .home_widgets import journal, move_to, show, wrapping
+from .home_widgets import accessible_int_state, journal, move_to, show, wrapping
 
 H, V = Gtk.Orientation.HORIZONTAL, Gtk.Orientation.VERTICAL
 NAMES = ("gain", "ceiling", "mute", "left", "right", "levels", "positions", "destination")
@@ -660,7 +660,7 @@ class Row:
             separator = "\n" if self.wide and collapsed else " · "
             count = self.tr.plural("{n} playback", "{n} playbacks", len(group))
             show(self.group_label, f"{arrow} {count}{separator}{ids}")
-            self.pack.update_state([Gtk.AccessibleState.EXPANDED], [GObject.Value(bool, expanded)])
+            accessible_int_state(self.pack, Gtk.AccessibleState.EXPANDED, expanded)
 
     def _pin(self, opening, pinned):
         tr = self.tr
@@ -669,7 +669,7 @@ class Row:
         self.pin.set_tooltip_text(tip)
         accessible_label(self.pin, tip)
         state = Gtk.AccessibleTristate.TRUE if pinned else Gtk.AccessibleTristate.FALSE
-        self.pin.update_state([Gtk.AccessibleState.PRESSED], [GObject.Value(Gtk.AccessibleTristate, state)])
+        accessible_int_state(self.pin, Gtk.AccessibleState.PRESSED, state)
         if self.wide:
             self.pin.set_icon_name("edit-clear-symbolic" if pinned else "view-pin-symbolic")
         else:
