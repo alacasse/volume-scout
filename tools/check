@@ -112,6 +112,8 @@ LIBRARIES = {
         src/home/matrix.rs
         src/home/model.rs
         src/home/reading.rs
+        src/home/sources.rs
+        src/home/sources/report.rs
         src/home/tests.rs
         src/home/widgets.rs
         src/i18n.rs
@@ -462,7 +464,7 @@ home::reading::tests::only_confirmed_stereo_changes_the_display_order
 home::reading::tests::tiny_levels_keep_nonzero_digits_in_both_languages
 home::tests::comparison_plurals
 home::tests::exact_playback_search
-home::tests::highlights_limit_openings_and_keep_independent_facts
+home::tests::highlights_follow_playback_rows_and_keep_independent_facts
 home::tests::partial_positions_and_links_compare_only_proven_facts
 home::tests::pin_and_isolation_follow_backend_order_and_matches
 home::tests::short_columns_and_surplus
@@ -635,6 +637,7 @@ profiles::tests::saved_values_keep_zero_and_missing_fields_separate
 cards::measurements::tests::protocol_preserves_order_ties_and_partial_evidence
 history::tests::metadata_preserves_zero_and_unknown_separately_and_keeps_reception_order
 profiles::tests::projection_filters_hidden_keys_and_preserves_exact_and_free_search
+profiles::tests::source_report_uses_only_visible_linked_profiles_in_file_order
 """.split(),
     "observer": """
 live::tests::reserved_player_with_early_props_never_becomes_a_catalog_member

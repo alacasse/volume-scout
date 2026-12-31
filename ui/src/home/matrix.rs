@@ -139,6 +139,7 @@ impl Matrix {
         let identity = gtk::Box::new(H, 4);
         identity.set_hexpand(true);
         let number = gtk::Label::new(Some(&format!("#{opening}")));
+        number.set_selectable(true);
         number.set_widget_name("compare-id");
         number.set_xalign(0.);
         number.add_css_class("heading");

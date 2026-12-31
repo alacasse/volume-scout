@@ -4,7 +4,7 @@ mod sizing;
 use super::{
     Columns, Matrix, journal,
     matrix::{GAP, NAMES, titles},
-    model::layout,
+    model::{layout, markers},
     move_to,
     reading::Reading,
     show, wrapping,
@@ -186,6 +186,8 @@ pub(super) struct Comparison {
     header: gtk::Box,
     contents: gtk::Box,
     differences: gtk::Label,
+    markers: gtk::Label,
+    detail_note: gtk::Label,
     legend: gtk::Box,
     modes: gtk::Box,
     normal: gtk::ToggleButton,
@@ -199,6 +201,7 @@ pub(super) struct Comparison {
     top: gtk::Button,
     wide: Cell<bool>,
     queued: Cell<bool>,
+    pending_levels: Cell<bool>,
     listeners: RefCell<Vec<(glib::WeakRef<glib::Object>, glib::SignalHandlerId)>>,
     pin: Cell<Option<OpeningId>>,
     syncing: Cell<bool>,
@@ -217,6 +220,11 @@ impl Comparison {
         differences: &gtk::Label,
     ) -> Rc<Self> {
         let tr = ui.tr;
+        let markers = wrapping("");
+        markers.set_widget_name("home-markers");
+        markers.set_selectable(true);
+        markers.set_margin_bottom(4);
+        parent.append(&markers);
         let modes = gtk::Box::new(H, 0);
         modes.set_homogeneous(true);
         modes.set_margin_bottom(5);
@@ -254,6 +262,12 @@ impl Comparison {
             .child(&list)
             .build();
         parent.append(&viewport);
+        let detail_note =
+            wrapping(tr.tr("Link states and settings do not tell us what is audible."));
+        detail_note.set_widget_name("detail-note");
+        detail_note.add_css_class("vs-muted");
+        detail_note.set_visible(false);
+        parent.append(&detail_note);
         let top = gtk::Button::with_label(tr.tr("↑  Comparison options"));
         top.add_css_class("flat");
         parent.append(&top);
@@ -264,7 +278,9 @@ impl Comparison {
             header: header.clone(),
             contents: contents.clone(),
             differences: differences.clone(),
+            markers,
             legend,
+            detail_note,
             modes,
             normal,
             compare,
@@ -277,6 +293,7 @@ impl Comparison {
             top,
             wide: Cell::default(),
             queued: Cell::default(),
+            pending_levels: Cell::default(),
             listeners: RefCell::default(),
             pin: Cell::default(),
             syncing: Cell::default(),
@@ -410,6 +427,13 @@ impl Comparison {
             }
         });
         let row = Reading::new(&self.ui, id, &self.columns, owner, matrix);
+        let weak = Rc::downgrade(self);
+        row.details.connect_toggled(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.update_note(&c.rows.borrow());
+                c.size_columns();
+            }
+        });
         self.list.append(&row.tile);
         row
     }
@@ -470,6 +494,7 @@ impl Comparison {
                 row.update(playback, m);
             }
         }
+        show(&self.markers, &markers(tr, group, rows.keys().copied()));
         drop(rows);
         self.data.replace(Some(group.clone()));
         self.syncing.set(false);
@@ -496,6 +521,8 @@ impl Comparison {
             controls.note.set_visible(!self.wide.get());
             self.differences
                 .set_visible(!comparing && !self.differences.text().is_empty());
+            self.markers
+                .set_visible(!comparing && !self.markers.text().is_empty());
             let mut last = self.legend.last_child();
             for _ in 0..4 {
                 if let Some(widget) = last {
@@ -529,6 +556,13 @@ impl Comparison {
             self.size_columns();
         }
         self.syncing.set(false);
+    }
+
+    fn update_note(&self, rows: &BTreeMap<OpeningId, Reading>) {
+        // A collapsed group or an isolated reference can hide an open drawer.
+        self.detail_note.set_visible(rows.values().any(|row| {
+            row.tile.get_visible() && row.individual.get_visible() && row.details.is_active()
+        }));
     }
 
     fn render_rows(
@@ -599,6 +633,7 @@ impl Comparison {
                 row.tile.set_visible(false);
             }
         }
+        self.update_note(rows);
         self.viewport
             .set_min_content_height(if fixed && visible.len() >= 9 {
                 height

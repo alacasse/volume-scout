@@ -4,7 +4,7 @@ use crate::{
     backend::{ConnectionStatus, Update},
     cards, history,
     i18n::{Lang, diagnostics},
-    model::{App, Filter, Member, Snapshot},
+    model::{App, Filter, Member},
     profiles,
     recent::{Entry, Marker},
 };
@@ -85,6 +85,7 @@ impl Applications {
                 None,
                 data.unattributed.as_deref().unwrap_or_default(),
                 data,
+                frame.history_failed,
             ),
         };
 
@@ -135,17 +136,24 @@ fn application(lang: Lang, frame: &Update, app: &App, id: AppId) -> wire::Applic
         label: app.label.clone(),
         favorite: app.favorite,
         main: Filter::Main.includes(app),
-        app_summary: lang.app_summary(app, data),
-        details: lang.details(app, data),
+        app_summary: lang.app_summary(app, data, frame.history_failed),
+        details: lang.details(app, data, frame.history_failed),
         origin: profiles::lookup_origin(lang, data, frame.history_failed, Some(app.id), None),
-        members: app.members.iter().map(|m| member(lang, m, data)).collect(),
+        members: app.members.iter().map(|m| member(lang, m, frame)).collect(),
         open: openings(lang, frame, Some(app.id), open),
-        group: cards::group(lang, Some(app), open.unwrap_or_default(), data),
+        group: cards::group(
+            lang,
+            Some(app),
+            open.unwrap_or_default(),
+            data,
+            frame.history_failed,
+        ),
     }
 }
 
-fn member(lang: Lang, member: &Member, data: &Snapshot) -> wire::Member {
-    let (criteria_text, last_readings, saved_text) = cards::source(lang, member, data);
+fn member(lang: Lang, member: &Member, frame: &Update) -> wire::Member {
+    let (criteria_text, last_readings, saved_text) =
+        cards::source(lang, member, &frame.snapshot, frame.history_failed);
     wire::Member {
         id: IdentityId(member.identity.id.0),
         label: member.identity.label.clone(),

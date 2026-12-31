@@ -415,17 +415,40 @@ In **Playbacks**, gain gauges share a scale from 0 to 1.5× with a mark
 at 1×. In a wide window, the cards share column widths so the marks
 line up. As the window grows, both the gauges and the destination
 descriptions gain space. The gauge cannot measure signal strength. Each opening has its
-own gain, mixing ceiling, mute state and direct destinations. Under
-**Details**, check the received channel
-levels, their positions and the individual links. When the positions
-identify a front stereo pair, the panel can show the levels by side even
-if the received order is reversed. A missing position cannot be inferred
-from a destination, saved profile or earlier measurement.
+own gain, mixing ceiling, mute state and direct destinations. Select a
+value and press **Ctrl+C** to copy it. If the row rounds a gain or ceiling,
+open **Details** for the exact value. **Compare** already shows both exact
+values in its cells.
+
+Both views use the same **Details** drawer. Each channel gauge shows its
+received index. For a confirmed front stereo pair, the left gauge shows
+the left channel even if it arrived second. Without reliable positions,
+the gauges stay in received order. The panel cannot infer a position from
+a destination, saved profile or earlier measurement. When the exact levels
+do not fit beside the gauges, select the line below them in received order.
+Mono and multichannel readings also use a single selectable line.
+
+Each drawer keeps its own direct links, ports, states and saved settings
+search. For an attributed playback, its **Journal** button opens the
+application journal filtered to that opening. A single reminder about
+audibility appears below the playbacks while any drawer is visible.
 
 **Differences** summarizes disagreements between known current readings
 on an application's card. If one value differs and at least two others
 agree, the summary can name the playback. Missing values and incomplete
-destination lists do not count as disagreements.
+destination lists do not count as disagreements. Unattributed playbacks
+keep their identity warning and are never compared as an application.
+
+In **Playbacks**, each row marks mute, zero gain and a zero mixing ceiling
+independently. **Highlights** lists those facts by playback number from
+the fourth row onward. When all gains are zero, the header already
+reports that common gain. Highlights then lists only mute and zero
+ceilings. Each distinct combination shows its first two numbers and
+a count of any others (for example, #4, #5, +95). Each row keeps its own
+indicators. The cutoff follows row order so scrolling and resizing keep
+the list stable. A short window can hide an earlier row, and a tall one can show a
+highlighted row alongside its reminder. **Compare** keeps its own summary
+relative to the reference.
 
 With several open playbacks, **Compare** uses the current snapshot.
 Measurements may have arrived at different times. Choose a **Reference**
@@ -457,19 +480,43 @@ and the arrow beside it to change the order.
 
 ### Sources and saved settings
 
-Under **Sources**, check the identity criteria to distinguish applications
-with similar names. Identity numbers are local to a row. Each identity
-has its own last gain and ceiling readings, possibly from different or
-closed playbacks. A missing current gain stays unknown.
+Open **Sources** once to see three cards per identity. Select any value
+to copy it. Identity numbers are local to the application.
+
+- **Identity** shows the recognition criteria. In a group, each identity
+  lists its confirmed open playbacks, even those without a gain reading.
+- **Last readings** gives the last gain and mixing ceiling independently.
+  A shared playback number identifies the opening. The readings may have
+  arrived at different times. An opening can still be open, already closed
+  or of unknown activity after an inventory loss. A missing current gain
+  stays unknown. Check **Details** for the mute state and channels. When
+  the current playback no longer shows the same gain sample, **Sources**
+  keeps the mute state and channel levels that came with that gain.
+- **Saved settings** shows the scan status and each visible linked key
+  with its gain, mute state and levels in file order.
+
+Choose **Copy report…** to preview the current playbacks, technical
+criteria and last readings together. Select text and press Ctrl+C, or
+choose **Copy full report**. Opening the preview leaves the clipboard
+unchanged. The preview follows updates while open. Press Escape or
+Alt+Left to return to **Sources**.
 
 **Find saved settings** uses the [available criteria](../panel/src/profiles/lookup.rs)
 from **Sources**. Starting from a playback's **Details** narrows the
 criteria to its identified member. Starting from an application with
 several identities lets you choose a criterion. An exact match requires
 the same key type and value. For example, a media name cannot match an
-application name just because both say `Zen`. Free text can find both.
-Use **All settings** to clear the search. A missing identity supplies
-no criterion, and a match cannot identify a sender or prove restoration.
+application name just because both say `Zen`. The active button shows
+the exact criterion. The search field stays empty and ready for free text.
+Typing or pasting any text, including the full key, switches to free
+search. Select a criterion to clear the field and match exactly again.
+**All settings** clears both filters and focuses the search field.
+
+Copy the full key from the result. If the result disappears, the chosen
+criterion stays active while the source still supplies it. Its key remains
+selectable below the choices. Closing a playback removes its criteria.
+A match cannot identify a sender or prove restoration. The attribution
+on each row describes what the catalog knows about that setting.
 
 **Saved settings** shows the last complete visible scan. The grid can use
 the full window width. Select a key to copy it, including when the display
@@ -524,6 +571,11 @@ An unknown gain has no measured level. When only the ceiling rises, the
 gain and mute state stay in the unchanged section. Both gain bars in a
 comparison use the same scale, up to the largest of 1.5× and the two
 measurements. This keeps a rise from 2× to 3× visible.
+
+When tracking stops or resumes for just one setting, the inspector title
+names that setting. The note and table show which values are known on each
+side of the gap. When several changes share the event, section headings
+identify the interrupted or resumed readings within the comparison.
 
 Use **Reception details** to identify the previous and event readings,
 the local event date and the audio connection. The window numbers observations
@@ -587,6 +639,10 @@ An interruption means the complete set of links is unknown. A resumption
 shows the links observed when coverage returned. They form a new baseline.
 An observed link may already have existed before the interruption.
 Only a complete view with zero links establishes that no link was visible.
+On resumption, the inspector shows the observed count for a nonempty
+view and **No visible links** for an empty view. Expand **Reception
+details** to select each pair of port numbers, including parallel links
+on the same channel.
 Where available, the disclosure includes interruption and resumption
 reception numbers for context.
 

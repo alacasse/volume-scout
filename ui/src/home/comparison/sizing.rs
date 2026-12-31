@@ -25,6 +25,20 @@ impl Comparison {
     pub(super) fn observe(self: &Rc<Self>) {
         let Some(page) = self.page() else { return };
         self.watch(&page, "page-size");
+        // GtkLabel has no selection-bounds notification. Recheck a deferred
+        // layout when the primary selection changes, without reading its data.
+        let primary = self.header.primary_clipboard();
+        let weak = Rc::downgrade(self);
+        let handle = primary.connect_changed(move |_| {
+            if let Some(c) = weak.upgrade()
+                && c.pending_levels.get()
+            {
+                c.queue_resize();
+            }
+        });
+        self.listeners
+            .borrow_mut()
+            .push((primary.upcast::<glib::Object>().downgrade(), handle));
         self.watch(&self.viewport.hadjustment(), "page-size");
         if let Some(view) = self.header.ancestor(adw::ToolbarView::static_type()) {
             self.watch(&view, "css-classes");
@@ -172,6 +186,11 @@ impl Comparison {
         } else {
             0
         };
+        let mut pending = false;
+        for row in rows.values() {
+            pending |= row.fit_channels(width - bar);
+        }
+        self.pending_levels.set(pending);
         self.headings.root.set_margin_end(bar);
         self.pinned.set_margin_end(bar);
         let space = width

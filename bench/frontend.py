@@ -17,6 +17,11 @@ history::tests::links_and_reflow
 history::tests::navigation_and_expiry
 history::tests::settings_and_reflow
 home::tests::cards_and_sources
+home::tests::independent_sources
+home::tests::linked_source_keys_and_visibility
+home::tests::playback_details
+home::tests::repeated_marker_selection
+home::tests::source_report_copy_and_return
 home::tests::studio
 profiles::tests::resize_copy_and_theme
 profiles::tests::search_and_refresh

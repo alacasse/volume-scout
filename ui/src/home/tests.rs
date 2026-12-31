@@ -138,26 +138,51 @@ fn group(ids: &[u64]) -> Group {
 }
 
 #[test]
-fn highlights_limit_openings_and_keep_independent_facts() {
+fn highlights_follow_playback_rows_and_keep_independent_facts() {
     let tr = Lang::new("fr").unwrap();
-    let mut group = group(&[]);
-    assert_eq!(digest(tr, &group), "");
+    let ids = [7, 21, 39, 40, 46, 51, 58];
+    let mut group = group(&ids);
+    let notes = |group: &Group, ids: &[u64]| markers(tr, group, ids.iter().copied().map(OpeningId));
+    assert_eq!(notes(&group, &ids), "");
     for (id, facts) in [
-        (3, vec!["en sourdine", "plafond 0×"]),
-        (4, vec!["gain nul sans sourdine"]),
-        (8, vec!["en sourdine"]),
+        (58, vec!["en sourdine", "plafond 0×"]),
+        (39, vec!["gain 0×"]),
+        (51, vec!["en sourdine"]),
+        (40, vec!["en sourdine", "plafond 0×"]),
+        (46, vec!["gain 0×"]),
     ] {
         group.highlights.push(Highlight {
             id: OpeningId(id),
             facts: facts.into_iter().map(str::to_owned).collect(),
         });
     }
-    group.differences = "autres".into();
+    group.differences = "Différences · Gain".into();
+    assert_eq!(notes(&group, &ids[..3]), "");
     assert_eq!(
-        digest(tr, &group),
-        "#3\u{a0}en sourdine, plafond 0×  ·  #4\u{a0}gain nul sans sourdine  ·  et d’autres flux   ·   autres"
+        notes(&group, &ids[..4]),
+        "Repères  ·  #40\u{a0}en sourdine, plafond 0×"
     );
-    assert_eq!(group.highlights.len(), 3);
+    assert_eq!(
+        notes(&group, &ids),
+        "Repères  ·  #40, #58\u{a0}en sourdine, plafond 0×  ·  #46\u{a0}gain 0×  ·  #51\u{a0}en sourdine"
+    );
+
+    let many: Vec<_> = (1..=100).collect();
+    group.highlights = many
+        .iter()
+        .skip(3)
+        .rev()
+        .map(|&id| Highlight {
+            id: OpeningId(id),
+            facts: vec!["gain 0×".into()],
+        })
+        .collect();
+    assert_eq!(notes(&group, &many), "Repères  ·  #4, #5, +95\u{a0}gain 0×");
+    group.highlights[0].facts.push("plafond 0×".into());
+    assert_eq!(
+        notes(&group, &many),
+        "Repères  ·  #4, #5, +94\u{a0}gain 0×  ·  #100\u{a0}gain 0×, plafond 0×"
+    );
 }
 
 #[test]
@@ -423,12 +448,13 @@ fn cards_and_sources() {
     home.update(Rc::new(data.clone()));
     let app: gtk::Box = named(&home.root, "home-card-10");
     let sources: gtk::ToggleButton = named(&app, "home-sources");
-    let expander = walk(&app)
-        .into_iter()
-        .find_map(|w| w.downcast::<gtk::Expander>().ok())
-        .unwrap();
-    expander.set_expanded(true);
-    let report: gtk::Label = named(&app, "home-report");
+    assert!(
+        !walk(&app)
+            .iter()
+            .any(|w| w.is::<gtk::Expander>() || w.widget_name() == "home-report")
+    );
+    let preview: gtk::Button = named(&app, "source-report");
+    let identity: gtk::Label = named(&app, "source-label");
     for open in [false, true, false, true] {
         sources.set_active(open);
         check_state(&sources, gtk::AccessibleState::Expanded, open);
@@ -446,19 +472,26 @@ fn cards_and_sources() {
                 "pan-down-symbolic"
             })
         );
-        assert_eq!(expander.parent().unwrap().get_visible(), open);
+        assert_eq!(preview.is_mapped(), open);
     }
-    report.select_region(14, 19);
+    assert!(identity.is_selectable());
+    assert_eq!(identity.text(), "Studio");
+    assert!(labels(&app).contains(&"Aucun critère disponible".into()));
+    assert_eq!(
+        labels(&app)
+            .iter()
+            .filter(|s| *s == "Aucune mesure")
+            .count(),
+        2
+    );
+    assert!(!labels(&app).contains(&"Dernier gain · 0×".to_owned()));
     home.search.set_text("absent");
     home.update(Rc::new(data.clone()));
     assert!(!app.get_visible());
     assert_eq!(empty.text(), "Aucun résultat");
-    data.snapshot.apps[0].details = "Nouveau · Identifiant = radio".into();
     home.search.set_text(" STUDIO ");
     home.update(Rc::new(data.clone()));
     assert!(app.get_visible() && sources.is_active());
-    assert_eq!(report.selection_bounds(), Some((24, 29)));
-    assert!(labels(&app).contains(&"Dernier gain · 0×".to_owned()));
     let star: gtk::Button = named(&app, "home-favorite");
     named::<gtk::Button>(&app, "app-journal").emit_clicked();
     named::<gtk::Button>(&app, "source-settings").emit_clicked();
@@ -598,6 +631,18 @@ fn cards_and_sources() {
         pack.emit_clicked();
         check_state(&pack, gtk::AccessibleState::Expanded, open);
     }
+    // A replacement application must not inherit focus or a primary selection.
+    assert!(sources.grab_focus());
+    let mut replacement = frame(&[15]);
+    replacement.snapshot.apps[0].id = AppId(11);
+    home.update(Rc::new(replacement));
+    settle();
+    assert!(home.all.has_focus());
+    let next: gtk::Box = named(&home.root, "home-card-11");
+    assert_eq!(
+        named::<gtk::Label>(&next, "home-status").selection_bounds(),
+        None
+    );
     window.destroy();
 }
 
@@ -687,10 +732,68 @@ fn align(card: &gtk::Box, id: u64) {
 
 #[test]
 #[ignore = "private GTK display"]
+fn repeated_marker_selection() {
+    adw::init().unwrap();
+    let update = |first: &str, last: &str| {
+        let mut data = frame(&[13, 14, 15, 25, 26]);
+        data.snapshot.apps[0].group.highlights = [(25, first), (26, last)]
+            .map(|(id, facts)| Highlight {
+                id: OpeningId(id),
+                facts: facts.split(", ").map(str::to_owned).collect(),
+            })
+            .into();
+        data
+    };
+    let ui = Ui::for_test(Lang::new("en").unwrap(), |_| true);
+    let (window, home) = display(ui, update("gain 0×", "gain 0×, ceiling 0×"));
+    let card: gtk::Box = named(&home.root, "home-card-10");
+    let markers: gtk::Label = named(&card, "home-markers");
+    assert!(markers.grab_focus());
+    settle();
+    let select = |index| {
+        let text = markers.text();
+        let prefix = text.match_indices("gain 0×").nth(index).unwrap().0;
+        let start = text[..prefix].chars().count() as i32;
+        let bounds = (start, start + 7);
+        markers.select_region(bounds.0, bounds.1);
+        settle();
+        assert_eq!(markers.selection_bounds(), Some(bounds));
+        start
+    };
+    let first = select(0);
+    home.update(Rc::new(update("gain 0×", "muted, gain 0×, ceiling 0×")));
+    settle();
+    assert!(markers.has_focus());
+    assert_eq!(markers.selection_bounds(), Some((first, first + 7)));
+    let last = select(1);
+    home.update(Rc::new(update(
+        "muted, gain 0×",
+        "muted, gain 0×, ceiling 0×",
+    )));
+    settle();
+    let shifted = last + "muted, ".len() as i32;
+    assert_eq!(markers.selection_bounds(), Some((shifted, shifted + 7)));
+    window.close();
+}
+
+#[test]
+#[ignore = "private GTK display"]
 fn studio() {
     adw::init().unwrap();
     let mut frames = studio_frames().into_iter();
-    let first = frames.next().unwrap();
+    let mut first = frames.next().unwrap();
+    let group = &mut first.snapshot.apps[0].group;
+    group.differences = "Differences · Gain · Mute".into();
+    group.highlights = vec![
+        Highlight {
+            id: OpeningId(25),
+            facts: vec!["gain 0×".into()],
+        },
+        Highlight {
+            id: OpeningId(26),
+            facts: vec!["muted".into()],
+        },
+    ];
     let ui = Ui::for_test(Lang::new("en").unwrap(), |_| true);
     let (window, home) = display(ui.clone(), first.clone());
     home.all.set_active(true);
@@ -709,14 +812,20 @@ fn studio() {
     let group: gtk::CheckButton = named(&card, "compare-group");
     let notice: gtk::Label = named(&card, "compare-closed");
     assert_eq!(order(&card), (13..=34).collect::<Vec<_>>());
+    let differences: gtk::Label = named(&card, "home-differences");
+    let markers: gtk::Label = named(&card, "home-markers");
+    assert!(differences.is_mapped() && differences.is_selectable());
+    assert_eq!(differences.text(), "Differences · Gain · Mute");
+    assert!(markers.is_mapped() && markers.is_selectable());
+    assert_eq!(
+        markers.text(),
+        "Highlights  ·  #25\u{a0}gain 0×  ·  #26\u{a0}muted"
+    );
+    assert!(named::<gtk::Label>(&row(25), "stream-gain").has_css_class("vs-amber"));
+    assert!(named::<gtk::Label>(&row(26), "stream-state").has_css_class("vs-amber"));
     let released = details(13).downgrade();
     let gauge13 = gauge(&row(13)).downgrade();
-    let exact13 = walk(&row(13))
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Label>().ok())
-        .find(|label| label.text().starts_with("Gain 1×  ·  Ceiling"))
-        .unwrap()
-        .downgrade();
+    let exact13 = named::<gtk::Label>(&row(13), "detail-gain").downgrade();
     let levels13 = named::<gtk::Label>(&row(13), "stream-id")
         .parent()
         .unwrap()
@@ -764,6 +873,7 @@ fn studio() {
     compare.set_active(true);
     settle();
     assert!(gain.is_mapped());
+    assert!(!differences.is_mapped() && !markers.is_mapped());
     let pin: gtk::Button = named(&row(13), "compare-pin");
     for selected in [1, 0, 1] {
         pin.emit_clicked();
@@ -804,14 +914,21 @@ fn studio() {
         assert_eq!(details(14).is_mapped(), expanded);
         assert_eq!(row(15).is_mapped(), expanded);
     }
+    let note: gtk::Label = named(&card, "detail-note");
     for expanded in [true, false, true] {
         details(15).set_active(expanded);
+        assert_eq!(note.is_mapped(), expanded);
         assert_eq!(
             named::<gtk::Button>(&row(15), "stream-settings").is_mapped(),
             expanded
         );
     }
+    pack.emit_clicked();
+    assert!(!note.is_mapped());
+    pack.emit_clicked();
+    assert!(note.is_mapped());
     isolate.set_active(true);
+    assert!(!note.is_mapped());
     assert_eq!(
         named::<gtk::Label>(&card, "compare-summary").text(),
         "#13  ·  12 with differences  ·  4 to check  ·  5 hidden"
@@ -834,10 +951,13 @@ fn studio() {
             .unwrap();
         let before = labels(&drawer);
         let text = before.join("\n");
-        assert!(text.contains("Channels  1 · 1"));
+        assert!(!text.contains("Channels  1 · 1"));
+        assert!(note.is_mapped());
         match id {
             22 => assert!(text.contains("USB headphones") && text.contains("Link · Active")),
-            28 => assert!(text.find("Ch. 2 · 1").unwrap() < text.find("Ch. 1 · 1").unwrap()),
+            28 => assert!(
+                text.find("Left · Ch. 2 · 1").unwrap() < text.find("Right · Ch. 1 · 1").unwrap()
+            ),
             30 => assert!(text.contains("Link · Paused")),
             33 => assert!(text.contains("Partial view") && !text.contains("Link · Active")),
             34 => {
@@ -901,6 +1021,7 @@ fn studio() {
     normal.set_active(true);
     home.scroll.vadjustment().set_value(0.);
     settle();
+    assert!(differences.is_mapped() && markers.is_mapped());
     let meter = gauge(&row(13));
     for (dark, segmented) in [(false, true), (true, true), (true, false), (false, false)] {
         common::palette(&root, dark, false);
@@ -931,6 +1052,7 @@ fn studio() {
             RootExt::focus(&window)
                 .is_some_and(|w| w == home.search || w.is_ancestor(&home.search))
         );
+        assert!(!markers.is_mapped() && !differences.is_mapped());
         assert_eq!(notice.is_mapped(), count > 0);
         assert_eq!(notice.text(), "Reference #13 · No longer available.");
         if count == 22 {
@@ -992,4 +1114,398 @@ fn check_meter(meter: &gtk::DrawingArea, segmented: bool) {
         assert_eq!(pixel(gap), track);
         assert!((1..255).contains(&(track >> 24)));
     }
+}
+
+#[test]
+#[ignore = "private GTK display"]
+fn independent_sources() {
+    adw::init().unwrap();
+    let ui = Ui::for_test(Lang::new("fr").unwrap(), |_| true);
+    let mut data = frame(&[1, 2, 3, 4]);
+    let app = &mut data.snapshot.apps[0];
+    let mut second = app.members[0].clone();
+    second.id = IdentityId(98);
+    second.label = "Studio Monitor".into();
+    second.criteria = Some(Criteria {
+        app_id: Some("org.monitor".into()),
+        name: Some("Monitor".into()),
+        binary: Some("monitor".into()),
+    });
+    let rows = app.open.as_mut().unwrap();
+    for row in &mut *rows {
+        row.identity = Some(if row.id.0 <= 2 {
+            IdentityId(1)
+        } else {
+            second.id
+        });
+    }
+    rows[2].gain = None;
+    rows[3].gain = Some(0.50001);
+    rows[3].channels = Some(vec![0.5, 0.]);
+    rows[3].mute = Some(true);
+    second.last = Some(rows[3].clone());
+    second.last_ceiling = Some((OpeningId(4), 1.00001));
+    app.members[0].last = Some(rows[1].clone());
+    app.members[0].last_ceiling = Some((OpeningId(2), 10.));
+    app.members.push(second);
+    let (window, home) = display(ui, data.clone());
+    named::<gtk::ToggleButton>(&home.root, "home-sources").set_active(true);
+    let first = named::<gtk::Box>(&home.root, "source-identity-1");
+    let other = named::<gtk::Box>(&home.root, "source-identity-2");
+    let field = |name| named::<gtk::Label>(&other, name);
+    let text = |name| {
+        let label = field(name);
+        assert!(label.is_mapped() && label.is_selectable(), "{name}");
+        label.text()
+    };
+    assert_eq!(
+        named::<gtk::Label>(&first, "source-openings").text(),
+        "nº 1 · nº 2"
+    );
+    assert_eq!(text("source-openings"), "nº 3 · nº 4");
+    assert_eq!(text("source-label"), "Studio Monitor");
+    assert_eq!(text("source-name"), "Monitor");
+    assert_eq!(text("source-identifier"), "org.monitor");
+    assert_eq!(text("source-origin"), "Flux nº 4 · ouvert");
+    assert_eq!(text("source-gain"), "0,50001×");
+    assert_eq!(text("source-ceiling"), "1,00001×");
+    assert!(!field("source-mute").is_mapped() && !field("source-channels").is_mapped());
+    assert_eq!(
+        walk(&home.root)
+            .iter()
+            .filter(|w| w.widget_name() == "source-settings")
+            .count(),
+        1
+    );
+    for change in 0..3 {
+        let mut changed = data.clone();
+        let row = &mut changed.snapshot.apps[0].open.as_mut().unwrap()[3];
+        match change {
+            0 => row.gain = None,
+            1 => row.mute = None,
+            _ => row.channels = Some(vec![0., 0.5]),
+        }
+        home.update(Rc::new(changed));
+        assert_eq!(text("source-origin"), "Flux nº 4 · ouvert");
+        assert_eq!(text("source-mute"), "Activée");
+        assert_eq!(text("source-channels"), "0,5 · 0");
+    }
+    let app = &mut data.snapshot.apps[0];
+    let mut closed = app.open.as_mut().unwrap().pop().unwrap();
+    app.group = group(&[1, 2, 3]);
+    home.update(Rc::new(data.clone()));
+    assert_eq!(text("source-openings"), "nº 3");
+    assert_eq!(text("source-origin"), "Flux nº 4 · fermé");
+    assert_eq!(text("source-channels"), "0,5 · 0");
+    assert!(!named::<gtk::Label>(&first, "source-channels").is_mapped());
+    closed.identity = None;
+    data.snapshot.unattributed = Some(vec![closed]);
+    data.snapshot.unattributed_group = group(&[4]);
+    home.update(Rc::new(data.clone()));
+    assert_eq!(text("source-origin"), "Flux nº 4 · ouvert");
+    assert_eq!(text("source-openings"), "nº 3");
+    assert_eq!(text("source-mute"), "Activée");
+    let mut data = frame(&[1]);
+    let app = &mut data.snapshot.apps[0];
+    let measured = &mut app.open.as_mut().unwrap()[0];
+    measured.gain = Some(0.75);
+    measured.ceiling = None;
+    measured.mute = None;
+    measured.channels = None;
+    app.members[0].last = Some(measured.clone());
+    app.members[0].last_ceiling = Some((OpeningId(2), 0.));
+    home.update(Rc::new(data.clone()));
+    let value = |name| named::<gtk::Label>(&first, name);
+    assert!(!value("source-origin").is_mapped());
+    assert_eq!(value("source-gain").text(), "0,75×");
+    assert_eq!(value("source-gain-origin").text(), "Flux nº 1 · ouvert");
+    assert_eq!(value("source-ceiling").text(), "0×");
+    assert_eq!(value("source-ceiling-origin").text(), "Flux nº 2 · fermé");
+    data.snapshot.apps[0].open = None;
+    data.snapshot.unattributed = None;
+    data.status = Status::Offline;
+    home.update(Rc::new(data));
+    assert_eq!(
+        value("source-gain-origin").text(),
+        "Flux nº 1 · activité inconnue"
+    );
+    assert_eq!(
+        value("source-ceiling-origin").text(),
+        "Flux nº 2 · activité inconnue"
+    );
+    assert!(labels(&first).contains(&"Inconnue".to_owned()));
+    assert!(labels(&first).contains(&"Inconnus".to_owned()));
+    window.destroy();
+}
+
+#[test]
+#[ignore = "private GTK display"]
+fn linked_source_keys_and_visibility() {
+    adw::init().unwrap();
+    let ui = Ui::for_test(Lang::new("en").unwrap(), |_| true);
+    let mut data = frame(&[5]);
+    let profile = |name: &str, identity: Option<IdentityId>| Profile {
+        key: format!("application.id:{name}"),
+        kind: ProfileKind::AppId,
+        value: name.into(),
+        scope: Some(ProfileScope::Dedicated),
+        identity,
+        gain: Some(0.99999),
+        mute: Some(false),
+        channels: Some(vec![0.5, 0.]),
+        name: name.into(),
+        why: String::new(),
+        source: String::new(),
+        shared: false,
+        linked: identity.is_some(),
+        values: ["0.99999×", "Off", "0.5 · 0"].map(String::from),
+        search: String::new(),
+    };
+    data.snapshot.profiles = vec![
+        profile("org.z", Some(IdentityId(1))),
+        profile("unlinked", None),
+        profile("org.a", Some(IdentityId(1))),
+    ];
+    let (window, home) = display(ui, data.clone());
+    named::<gtk::ToggleButton>(&home.root, "home-sources").set_active(true);
+    let card = named::<gtk::Box>(&home.root, "source-identity-1");
+    let keys = || {
+        labels(&card)
+            .into_iter()
+            .filter(|l| l.starts_with("application.id:"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(), ["application.id:org.z", "application.id:org.a"]);
+    let key = named::<gtk::Label>(&card, "source-key");
+    key.grab_focus();
+    key.select_region(0, -1);
+    data.snapshot.freshness = Freshness::Stale;
+    data.snapshot.profiles.reverse();
+    home.update(Rc::new(data.clone()));
+    assert_eq!(keys(), ["application.id:org.a", "application.id:org.z"]);
+    assert_eq!(key.selection_bounds(), Some((0, 20)));
+    assert!(key.has_focus());
+    for value in ["0.99999×", "Off", "0.5 · 0"] {
+        assert_eq!(labels(&card).iter().filter(|s| *s == value).count(), 2);
+    }
+    assert_eq!(
+        labels(&card)
+            .iter()
+            .filter(|s| s.contains("Outdated"))
+            .count(),
+        1
+    );
+    for (status, failed) in [(Freshness::Current, true), (Freshness::Unknown, false)] {
+        data.snapshot.freshness = status;
+        data.history_failed = failed;
+        home.update(Rc::new(data.clone()));
+        assert!(keys().is_empty());
+        assert!(
+            !labels(&card)
+                .iter()
+                .any(|s| s == "0.99999×" || s == "No linked saved profile")
+        );
+        assert!(labels(&card).iter().any(|s| s.contains(if failed {
+            "Settings hidden"
+        } else {
+            "No complete scan"
+        })));
+    }
+    window.destroy();
+}
+
+#[test]
+#[ignore = "private GTK display"]
+fn source_report_copy_and_return() {
+    adw::init().unwrap();
+    let ui = Ui::for_test(Lang::new("fr").unwrap(), |_| true);
+    let mut data = frame(&[5]);
+    let (window, home) = display(ui, data.clone());
+    let app: gtk::Box = named(&home.root, "home-card-10");
+    let sources: gtk::ToggleButton = named(&app, "home-sources");
+    sources.set_active(true);
+    let preview: gtk::Button = named(&app, "source-report");
+    preview.grab_focus();
+    let clipboard = preview.clipboard();
+    clipboard.set_text("untouched");
+    let copied = || {
+        glib::MainContext::default()
+            .block_on(clipboard.read_text_future())
+            .unwrap()
+            .unwrap()
+    };
+    preview.emit_clicked();
+    settle();
+    let dialog = gtk::Window::list_toplevels()
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk::Window>().ok().filter(|w| w.is_modal()))
+        .unwrap();
+    let report: gtk::TextView = named(&dialog, "home-report");
+    assert!(report.is_mapped() && !report.is_editable() && report.has_focus());
+    assert_eq!(copied(), "untouched");
+    let buffer = report.buffer();
+    buffer.select_range(&buffer.iter_at_offset(14), &buffer.iter_at_offset(19));
+    buffer.copy_clipboard(&clipboard);
+    assert_eq!(copied(), "radio");
+    data.snapshot.apps[0].details = "Nouveau · Identifiant = radio".into();
+
+    home.update(Rc::new(data.clone()));
+    assert!(app.get_visible() && sources.is_active());
+    let (a, b) = buffer.selection_bounds().unwrap();
+    assert_eq!((a.offset(), b.offset()), (24, 29));
+    named::<gtk::Button>(&dialog, "report-copy").emit_clicked();
+    assert_eq!(copied(), data.snapshot.apps[0].details);
+    // Changing the ceiling shifts both identical channel lines. Keep the
+    // selected occurrence and the direction of the keyboard selection.
+    let line = "Canaux  1 · 1";
+    let report = |ceiling: &str| {
+        format!("Plafond {ceiling}\n{line}\nDernière mesure\n{line}\nDernier plafond {ceiling}")
+    };
+    data.snapshot.apps[0].details = report("10×");
+    home.update(Rc::new(data.clone()));
+    // Let GTK process the loss of the previous primary selection before
+    // the user selects a line in this completely different report.
+    settle();
+    assert!(buffer.selection_bounds().is_none());
+    let start = buffer.iter_at_line(3).unwrap();
+    let mut end = start;
+    end.forward_to_line_end();
+    buffer.select_range(&end, &start);
+    settle();
+    let (a, b) = buffer.selection_bounds().expect("selection before refresh");
+    assert_eq!(a.line(), 3);
+    assert_eq!(buffer.text(&a, &b, true), line);
+    assert_eq!(buffer.cursor_position(), b.offset());
+    data.snapshot.apps[0].details = report("0,75×");
+    home.update(Rc::new(data));
+    settle();
+    let (a, b) = buffer.selection_bounds().expect("selection after refresh");
+    assert_eq!(a.line(), 3);
+    assert_eq!(buffer.text(&a, &b, true), line);
+    assert_eq!(buffer.cursor_position(), b.offset());
+    buffer.copy_clipboard(&clipboard);
+    assert_eq!(copied(), line);
+    named::<gtk::Button>(&dialog, "report-back").emit_clicked();
+    settle();
+    assert!(
+        !dialog.is_visible()
+            && gtk::prelude::RootExt::focus(&window) == Some(preview.clone().upcast())
+    );
+    assert!(sources.is_active());
+
+    window.destroy();
+}
+
+#[test]
+#[ignore = "private GTK display"]
+fn playback_details() {
+    adw::init().unwrap();
+    let ui = Ui::for_test(Lang::new("en").unwrap(), |_| true);
+    let mut data = frame(&[28, 34]);
+    let app = &mut data.snapshot.apps[0];
+    let rows = app.open.as_mut().unwrap();
+    rows[0].gain = Some(0.50001);
+    rows[0].ceiling = Some(0.999999);
+    rows[0].channels = Some(vec![0.5, 0.]);
+    rows[1].gain = Some(0.0000000123456789);
+    rows[1].ceiling = Some(0.);
+    let m = &mut app.group.measurements;
+    m[0].gain_text = "0.5×".into();
+    m[0].ceiling_text = "<1×".into();
+    m[0].cells[..6].clone_from_slice(
+        &["0.50001×", "0.999999×", "Off", "0", "0.5", "0.5 · 0"].map(str::to_owned),
+    );
+    m[0].channel_detail = "Positions · FR · FL".into();
+    m[1].gain_text = "1.235e-8×".into();
+    m[1].cells[0] = "0.0000000123456789×".into();
+    m[1].ceiling_text = "0×".into();
+    m[1].cells[1] = "0×".into();
+    let (window, home) = display(ui, data.clone());
+    let first: gtk::Box = named(&home.root, "playback-28");
+    let second: gtk::Box = named(&home.root, "playback-34");
+    let field = |name| named::<gtk::Label>(&first, name);
+    let details: gtk::ToggleButton = named(&first, "stream-details");
+    let other: gtk::ToggleButton = named(&second, "stream-details");
+    let note: gtk::Label = named(
+        &named::<gtk::Box>(&home.root, "home-card-10"),
+        "detail-note",
+    );
+    assert!(!note.is_mapped());
+    details.set_active(true);
+    other.set_active(true);
+    assert!(note.is_mapped());
+    assert!(field("stream-state").is_selectable());
+    for (key, text) in [
+        ("stream-gain", "0.5×"),
+        ("detail-gain", "Gain · 0.50001×"),
+        ("detail-ceiling", "Ceiling · 0.999999×"),
+        ("channel-first", "Left · Ch. 2 · 0"),
+        ("channel-second", "Right · Ch. 1 · 0.5"),
+    ] {
+        let label = field(key);
+        assert!(label.is_mapped() && label.is_selectable());
+        assert_eq!(label.text(), text);
+    }
+    assert!(!field("detail-received").is_mapped());
+    assert!(labels(&second).contains(&"Gain · 0.0000000123456789×".into()));
+    assert!(!named::<gtk::Label>(&second, "detail-ceiling").is_mapped());
+    assert!(labels(&second).contains(&"Ch. 1 · 1".into()));
+
+    named::<gtk::ToggleButton>(&home.root, "compare-now").set_active(true);
+    assert!(!field("detail-gain").is_mapped() && !field("detail-ceiling").is_mapped());
+    assert_eq!(field("compare-gain").text(), "0.50001×");
+    assert_eq!(field("compare-ceiling").text(), "0.999999×");
+    assert!(field("compare-mute").is_selectable());
+    named::<gtk::ToggleButton>(&home.root, "show-streams").set_active(true);
+    assert!(field("detail-gain").is_mapped());
+    let long = vec![0.1234567891234567, 0.00000000000012345678];
+    data.snapshot.apps[0].group.measurements[0].cells[5] =
+        "0.1234567891234567 · 0.00000000000012345678".into();
+    data.snapshot.apps[0].open.as_mut().unwrap()[0].channels = Some(long);
+    home.update(Rc::new(data.clone()));
+    window.set_default_size(420, 800);
+    let received = field("detail-received");
+    wait_for(|| received.is_mapped());
+    assert_eq!(
+        received.text(),
+        "Received levels  0.1234567891234567 · 0.00000000000012345678"
+    );
+    assert_eq!(field("channel-first").text(), "Left · Ch. 2");
+    assert_eq!(field("channel-second").text(), "Right · Ch. 1");
+    assert!(received.is_selectable());
+    received.grab_focus();
+    settle();
+    received.select_region(17, 22);
+    settle();
+    window.set_default_size(1950, 960);
+    settle();
+    assert!(received.is_mapped() && received.has_focus());
+    assert_eq!(received.selection_bounds(), Some((17, 22)));
+    received.select_region(0, 0);
+    wait_for(|| !received.is_mapped());
+    assert!(field("channel-first").has_focus());
+    assert!(field("channel-first").selection_bounds().is_none());
+    assert_eq!(
+        field("channel-second").text(),
+        "Right · Ch. 1 · 0.1234567891234567"
+    );
+    for (levels, text) in [
+        (Some(vec![0.5]), "0.5"),
+        (Some(vec![1., 0.5, 0., 0.123456]), "1 · 0.5 · 0 · 0.123456"),
+        (None, "Channels unknown"),
+    ] {
+        let app = &mut data.snapshot.apps[0];
+        app.open.as_mut().unwrap()[0].channels = levels;
+        app.group.measurements[0].known[3] = false;
+        app.group.measurements[0].cells[5] = text.into();
+        home.update(Rc::new(data.clone()));
+        assert!(received.is_mapped());
+        assert_eq!(received.text(), text);
+        assert!(!field("channel-first").is_mapped());
+    }
+    details.set_active(false);
+    assert!(note.is_mapped());
+    other.set_active(false);
+    assert!(!note.is_mapped());
+    window.destroy();
 }

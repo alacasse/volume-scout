@@ -136,6 +136,8 @@ fn widths(window: &Window) -> Vec<i32> {
 }
 
 fn grow(window: &Window) {
+    assert!(super::optional::<Label>(window, "home-markers").is_none());
+    assert!(super::optional::<Label>(window, "home-differences").is_none());
     headings(window, "id", " ↑");
     let before = widths(window);
     let width = window.width();
@@ -160,7 +162,32 @@ fn grow(window: &Window) {
     });
 }
 
-fn drawer(row: &gtk::Box, compact: bool, gain: &str, ceiling: &str, mute: &str) -> [String; 2] {
+// The private graph groups both openings on the same application card.
+fn check_note(window: &Window, open: bool) {
+    const NOTE: &str = "Link states and settings do not tell us what is audible.";
+    let notes: Vec<_> = mapped::<Label>(window)
+        .into_iter()
+        .filter(|w| w.widget_name() == "detail-note" || w.text() == NOTE)
+        .collect();
+    assert_eq!(notes.len(), usize::from(open));
+    if open {
+        assert_eq!(notes[0].widget_name(), "detail-note");
+        assert_eq!(notes[0].text(), NOTE);
+    }
+}
+
+fn close_drawers(window: &Window) {
+    let rows = rows(window);
+    for (index, row) in rows.iter().enumerate() {
+        let button = named::<ToggleButton>(row, "stream-details");
+        assert!(button.is_active());
+        button.emit_clicked();
+        assert!(!button.is_active());
+        check_note(window, index + 1 < rows.len());
+    }
+}
+
+fn drawer(window: &Window, row: &gtk::Box, compact: bool) -> [String; 2] {
     let button = named::<ToggleButton>(row, "stream-details");
     assert!(button.is_sensitive() && !button.is_active());
     let captions: Vec<_> = mapped::<Label>(&button).iter().map(Label::text).collect();
@@ -173,33 +200,50 @@ fn drawer(row: &gtk::Box, compact: bool, gain: &str, ceiling: &str, mute: &str) 
     assert_eq!(arrow.icon_name().as_deref(), Some("pan-down-symbolic"));
     button.emit_clicked();
     assert_eq!(arrow.icon_name().as_deref(), Some("pan-up-symbolic"));
-    let values: Vec<_> = mapped::<Label>(row)
+    check_note(window, true);
+    let drawer = named::<gtk::Box>(row, "stream-drawer");
+    let labels = mapped::<Label>(&drawer);
+    assert!(labels.iter().any(|w| w.text() == "Channels by side"));
+    assert!(
+        labels
+            .iter()
+            .any(|w| w.text() == "Positions · 3 · 4" && w.is_selectable())
+    );
+    // All graph values fit the main row and both gauges exactly.
+    for label in &labels {
+        let text = label.text();
+        assert!(
+            label.widget_name() != "detail-received"
+                && !text.starts_with("Gain ")
+                && !text.starts_with("Ceiling ")
+                && !text.starts_with("Channels  ")
+                && !text.starts_with("Received levels  ")
+                && (!text.starts_with("Left ") || text.starts_with("Left · Ch. "))
+                && !matches!(text.as_str(), "Muted" | "Unmuted"),
+            "repeated detail: {text}"
+        );
+    }
+    let mut levels = labels
         .iter()
-        .map(|w| w.text().to_string())
-        .collect();
-    let mut levels = values.iter().filter(|v| v.starts_with("Ch. "));
+        .filter(|w| w.widget_name().starts_with("channel-"));
     let sides = [1, 2].map(|n| {
-        levels
-            .next()
-            .unwrap()
-            .strip_prefix(&format!("Ch. {n} · "))
+        let level = levels.next().unwrap();
+        let side = if n == 1 { "Left" } else { "Right" };
+        assert!(level.is_selectable());
+        level
+            .text()
+            .strip_prefix(&format!("{side} · Ch. {n} · "))
             .unwrap()
             .to_owned()
     });
     assert!(levels.next().is_none());
-    assert!(values.contains(&format!(
-        "Left {} · Right {}\nPositions · 3 · 4",
-        sides[0], sides[1]
-    )));
-    assert!(values.contains(&format!("Gain {gain}  ·  Ceiling {ceiling}  ·  {mute}")));
-    button.emit_clicked();
-    assert!(!button.is_active());
     sides
 }
 
 fn compare(window: &Window) {
     assert!(named::<ToggleButton>(window, "compare-now").is_active());
     headings(window, "id", " ↑");
+    check_note(window, false);
     let mut previous = None;
     for row in rows(window) {
         let id = number(&row, true);
@@ -218,12 +262,8 @@ fn compare(window: &Window) {
             }
         }
         let cells: Vec<String> = labels.iter().map(|w| w.text().into()).collect();
-        let mute = match cells[3].as_str() {
-            "On" => "Muted",
-            "Off" => "Unmuted",
-            value => panic!("unexpected comparison mute: {value}"),
-        };
-        assert_eq!(drawer(&row, true, &cells[1], &cells[2], mute), cells[4..6]);
+        assert!(labels[1..=3].iter().all(Label::is_selectable));
+        assert_eq!(drawer(window, &row, true), cells[4..6]);
         let journal = named::<Button>(&row, "compare-journal");
         assert_eq!(
             journal.tooltip_text().unwrap(),
@@ -231,12 +271,18 @@ fn compare(window: &Window) {
         );
         println!("P1\tcomparison\t{}", cells.join("\t"));
     }
+    close_drawers(window);
     named::<ToggleButton>(window, "show-streams").emit_clicked();
     println!("P1\tswitched");
 }
 
 fn controls(window: &Window) {
     assert!(named::<ToggleButton>(window, "show-streams").is_active());
+    check_note(window, false);
+    assert!(super::optional::<Label>(window, "home-markers").is_none());
+    let differences = named::<Label>(window, "home-differences");
+    assert!(differences.is_selectable() && differences.text().starts_with("Differences · "));
+    assert!(!differences.text().contains('×'));
     let legend = mapped::<Label>(window)
         .iter()
         .find(|w| w.text() == "Playback")
@@ -273,33 +319,70 @@ fn controls(window: &Window) {
             ]
         );
         let mute = state(&row);
-        let [a, b] = drawer(
-            &row,
-            false,
-            &label(&row, "stream-gain"),
-            &label(&row, "stream-ceiling"),
-            &mute,
+        let gain = named::<Label>(&row, "stream-gain");
+        let ceiling = named::<Label>(&row, "stream-ceiling");
+        assert!(gain.is_selectable() && ceiling.is_selectable());
+        assert!(named::<Label>(&row, "stream-state").is_selectable());
+        let [a, b] = drawer(window, &row, false);
+        println!(
+            "P1\tcontrol\t{id}\t{}\t{}\t{mute}\t{a}\t{b}",
+            gain.text(),
+            ceiling.text()
         );
-        println!("P1\tcontrol\t{id}\t{mute}\t{a}\t{b}");
     }
+    close_drawers(window);
     println!("P1\tcontrols");
 }
 
 fn sources(window: &Window) {
-    let button = mapped::<ToggleButton>(window)
-        .into_iter()
-        .find(|b| mapped::<Label>(b).iter().any(|w| w.text() == "Sources"))
-        .unwrap();
+    let button = named::<ToggleButton>(window, "home-sources");
     button.emit_clicked();
-    let expander = mapped::<gtk::Expander>(window)
+    let card = named::<gtk::Box>(window, "source-identity-1");
+    assert!(mapped::<gtk::Expander>(&card).is_empty());
+    let identifier = named::<Label>(&card, "source-identifier");
+    assert!(identifier.is_selectable());
+    let clipboard = identifier.clipboard();
+    let copied = || {
+        glib::MainContext::default()
+            .block_on(clipboard.read_text_future())
+            .unwrap()
+            .unwrap()
+    };
+    identifier.select_region(0, -1);
+    identifier.emit_copy_clipboard();
+    assert_eq!(copied(), identifier.text());
+    let values: Vec<_> = mapped::<Label>(&card)
         .into_iter()
-        .find(|w| w.label().as_deref() == Some("Identities and sources"))
+        .filter(|l| l.widget_name().starts_with("source-"))
+        .map(|l| {
+            assert!(l.is_selectable());
+            (l.widget_name().to_string(), l.text().to_string())
+        })
+        .collect();
+    let preview = named::<Button>(window, "source-report");
+    preview.emit_clicked();
+    let dialog = Window::list_toplevels()
+        .into_iter()
+        .find_map(|w| w.downcast::<Window>().ok().filter(|w| w.is_modal()))
         .unwrap();
-    expander.set_expanded(true);
-    let report = expander.child().unwrap().downcast::<Label>().unwrap();
-    assert!(report.is_mapped() && report.is_selectable());
-    println!("P1\tsources\t{}", report.text().replace('\n', "|"));
-    expander.set_expanded(false);
+    let report = named::<gtk::TextView>(&dialog, "home-report");
+    assert!(!report.is_editable());
+    let buffer = report.buffer();
+    let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+    assert_eq!(copied(), identifier.text());
+    buffer.select_range(&buffer.start_iter(), &buffer.iter_at_offset(8));
+    buffer.copy_clipboard(&clipboard);
+    assert_eq!(copied(), "Playback");
+    named::<Button>(&dialog, "report-copy").emit_clicked();
+    let full = copied();
+    assert_eq!(full, text);
+    named::<Button>(&dialog, "report-back").emit_clicked();
+    assert!(RootExt::focus(window) == Some(preview.upcast()) && button.is_active());
+    println!(
+        "P1\tsources\t{}\t{}",
+        serde_json::to_string(&values).unwrap(),
+        full.replace('\n', "|")
+    );
     button.emit_clicked();
 }
 

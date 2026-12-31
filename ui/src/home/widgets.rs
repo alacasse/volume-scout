@@ -19,27 +19,58 @@ pub(super) fn wrapping(text: &str) -> gtk::Label {
     label
 }
 
-/// Keep a copied identifier selected as a report changes around it. GTK
+/// Keep selected text anchored as readings change around it. GTK
 /// selection offsets count Unicode characters, not bytes.
 pub(super) fn show(label: &gtk::Label, text: &str) {
     let text = text.replace('\0', "�");
     let old = label.text();
     if old.as_str() != text {
-        let selected = selection_bounds(label).map(|(a, b)| {
-            old.chars()
+        let selected = selection_bounds(label).and_then(|(a, b)| {
+            // Two highlights can repeat the same fact. Match the unchanged
+            // prefix or suffix before looking for a unique occurrence.
+            let end = b as usize;
+            if old.chars().take(end).eq(text.chars().take(end)) {
+                return Some((a, b));
+            }
+            let tail = old.chars().count() - a as usize;
+            if old
+                .chars()
+                .rev()
+                .take(tail)
+                .eq(text.chars().rev().take(tail))
+            {
+                let start = (text.chars().count() - tail) as i32;
+                return Some((start, start + b - a));
+            }
+            let part: String = old
+                .chars()
                 .skip(a as usize)
                 .take((b - a) as usize)
-                .collect::<String>()
+                .collect();
+            if part.is_empty()
+                || old.matches(&part).count() != 1
+                || text.matches(&part).count() != 1
+            {
+                return None;
+            }
+            let start = text.split_once(&part)?.0.chars().count() as i32;
+            Some((start, start + b - a))
         });
         label.set_text(&text);
-        if let Some(s) = selected
-            && !s.is_empty()
-            && old.matches(&s).count() == 1
-            && text.matches(&s).count() == 1
-            && let Some((prefix, _)) = text.split_once(&s)
-        {
-            let start = prefix.chars().count() as i32;
-            label.select_region(start, start + s.chars().count() as i32);
+        if let Some((a, b)) = selected {
+            // Let GTK release the previous primary selection first. Otherwise
+            // the delayed ownership change can clear its replacement on X11.
+            let target = label.downgrade();
+            let expected = label.text();
+            glib::idle_add_local_once(move || {
+                if let Some(label) = target.upgrade()
+                    && label.has_focus()
+                    && label.text() == expected
+                    && label.selection_bounds().is_none()
+                {
+                    label.select_region(a, b);
+                }
+            });
         }
     }
     label.set_visible(!text.is_empty());
@@ -195,7 +226,6 @@ pub(super) struct Columns {
     pub state: gtk::SizeGroup,
     pub destination: gtk::SizeGroup,
     pub details: gtk::SizeGroup,
-    pub channel: gtk::SizeGroup,
 }
 impl Default for Columns {
     fn default() -> Self {
@@ -209,7 +239,6 @@ impl Default for Columns {
             state: group(),
             destination: group(),
             details: group(),
-            channel: group(),
         }
     }
 }

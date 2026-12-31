@@ -8,7 +8,8 @@ use crate::{
     model::{App, Snapshot},
 };
 use glib::Unichar;
-use lookup::{Origin, typed_key, visible};
+use lookup::Origin;
+pub(crate) use lookup::{typed_key, visible};
 #[cfg(test)]
 use serde_json::{Value, json};
 use volume_scout_core::{

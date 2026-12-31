@@ -30,6 +30,9 @@ impl LinkView {
         let (title, note) = heading(tr, links);
         terms.push(title.clone());
         terms.extend(note.iter().cloned());
+        // Keep the old count searchable. The inspector already states that
+        // no links were visible when coverage returned.
+        let note = note.filter(|_| links.kind != LinkKind::Resumed || links.after_count != Some(0));
         let event = links.event;
         terms.push(tr.fmt(
             "Reception {number} · {date} · {time}",

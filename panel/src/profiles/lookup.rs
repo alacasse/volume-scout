@@ -7,7 +7,7 @@ use volume_scout_core::{
 
 type Visible = (SavedProfile, Option<IdentityId>);
 
-pub(super) fn visible(snapshot: &Snapshot, history_failed: bool) -> &[Visible] {
+pub(crate) fn visible(snapshot: &Snapshot, history_failed: bool) -> &[Visible] {
     if history_failed || snapshot.freshness == ProfileStatus::Unknown {
         &[]
     } else {
@@ -132,7 +132,7 @@ impl Origin {
     }
 }
 
-pub(super) fn typed_key(key: &ProfileKey) -> String {
+pub(crate) fn typed_key(key: &ProfileKey) -> String {
     match key {
         ProfileKey::AppId(value) => format!("application.id:{value}"),
         ProfileKey::AppName(value) => format!("application.name:{value}"),

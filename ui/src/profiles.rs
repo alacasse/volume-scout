@@ -1,6 +1,7 @@
 //! Saved settings. The backend supplies complete visible profiles and source
-//! criteria. Only the query, scroll position and layout belong to this page.
+//! criteria. The page owns the active criterion, free query, focus and layout.
 mod lookup;
+pub(crate) use lookup::visible;
 mod row;
 #[cfg(test)]
 mod tests;
@@ -103,7 +104,6 @@ impl Header {
             .build();
         search.set_widget_name("profiles-search");
         accessible_label(&search, tr.tr("Search saved settings"));
-        search.connect_stop_search(|entry| entry.set_text(""));
         find.append(&search);
         grid.attach(&find, 0, 1, 3, 1);
 
@@ -191,13 +191,15 @@ struct Context {
     title: gtk::Label,
     all: gtk::Button,
     reason: gtk::Label,
+    missing_key: gtk::Label,
+    active: RefCell<Option<String>>,
     choices: gtk::FlowBox,
     buttons: RefCell<Vec<(String, gtk::ToggleButton)>>,
     origin: RefCell<Option<Origin>>,
 }
 
 impl Context {
-    fn new(tr: Lang, search: &gtk::SearchEntry) -> Self {
+    fn new(tr: Lang) -> Self {
         let card = gtk::Box::new(Vertical, 0);
         card.set_css_classes(&["card", "vs-origin"]);
         card.set_visible(false);
@@ -223,11 +225,6 @@ impl Context {
             .unwrap()
             .set_wrap(true);
         all.set_css_classes(&["flat", "vs-accent", "vs-all"]);
-        let entry = search.clone();
-        all.connect_clicked(move |_| {
-            entry.set_text("");
-            entry.grab_focus();
-        });
         line.append(&all);
         body.append(&line);
         let reason = secondary("");
@@ -245,21 +242,46 @@ impl Context {
         choices.set_widget_name("profiles-choices");
         choices.add_css_class("vs-criteria");
         body.append(&choices);
+        let missing_key = text("", &["vs-profile-key"]);
+        missing_key.set_widget_name("profiles-criterion-key");
+        missing_key.set_selectable(true);
+        missing_key.set_visible(false);
+        body.append(&missing_key);
         card.append(&body);
         Self {
             card,
             title,
             all,
             reason,
+            missing_key,
+            active: RefCell::default(),
             choices,
             buttons: RefCell::default(),
             origin: RefCell::default(),
         }
     }
 
-    fn set(&self, origin: Option<Origin>, search: &gtk::SearchEntry, tr: Lang) {
-        let old = self.origin.replace(origin);
-        let query = search.text();
+    fn set(&self, origin: Option<Origin>, page: &Rc<Page>) {
+        let tr = page.ui.tr;
+        let search = &page.header.search;
+        let scoped = origin
+            .as_ref()
+            .is_some_and(|source| !source.keys.is_empty());
+        let hint = tr.tr("Name, ID, role or key");
+        let prompt = if scoped { tr.tr("Free search") } else { hint };
+        if search.placeholder_text().as_deref() != Some(prompt) {
+            search.set_placeholder_text(Some(prompt));
+            search.set_tooltip_text(scoped.then_some(hint));
+            accessible_label(
+                search,
+                if scoped {
+                    tr.tr("Free search. Typing clears the selected criterion.")
+                } else {
+                    tr.tr("Search saved settings")
+                },
+            );
+        }
+        self.origin.replace(origin);
         let origin = self.origin.borrow();
         let origin = origin.as_ref();
         self.card.set_visible(origin.is_some());
@@ -287,38 +309,55 @@ impl Context {
                     .tooltip_text(&caption)
                     .build();
                 accessible_label(&button, &caption);
-                let entry = search.clone();
+                let weak = Rc::downgrade(page);
                 let selected = key.clone();
-                button.connect_clicked(move |button| {
-                    entry.set_text(&selected);
-                    button.set_active(true);
+                button.connect_clicked(move |_| {
+                    if let Some(page) = weak.upgrade() {
+                        page.choose(Some(selected.clone()));
+                    }
                 });
                 self.choices.append(&button);
                 button.parent().unwrap().set_focusable(false);
                 self.buttons.borrow_mut().push((key.clone(), button));
             }
         }
-        // Losing a profile alone is still an exact search with zero results.
-        if lookup::exact(old.as_ref(), &query).is_some() && lookup::exact(origin, &query).is_none()
+        // The source owns the criteria. A missing result alone never
+        // invalidates the choice or selects another matching profile.
+        if self
+            .active
+            .borrow()
+            .as_ref()
+            .is_some_and(|key| !keys.contains(key))
         {
-            search.set_text("");
+            self.active.take();
         }
     }
 
-    fn filter(&self, available: bool, exact: Option<&str>) {
+    fn filter(&self, available: bool, exact: Option<&str>, count: usize) {
         if let Some(origin) = self.origin.borrow().as_ref() {
-            let selectable = available && !origin.keys.is_empty();
+            let selectable = !origin.keys.is_empty();
             self.choices.set_visible(selectable);
             self.all.set_visible(selectable);
             let reason = exact
                 .and_then(|key| origin.exact_reasons.get(key))
                 .unwrap_or(&origin.reason);
+            self.reason.set_visible(available);
             self.reason.set_text(reason);
             for (key, button) in self.buttons.borrow().iter() {
                 button.set_active(Some(key.as_str()) == exact);
             }
         }
+        let missing = exact.filter(|_| count == 0).unwrap_or_default();
+        if self.missing_key.text() != missing {
+            self.missing_key.set_text(missing);
+        }
+        self.missing_key.set_visible(!missing.is_empty());
     }
+}
+
+enum SavedFocus {
+    Search(i32, i32),
+    Key(String, Option<(i32, i32)>),
 }
 
 pub(crate) struct Profiles(Rc<Page>);
@@ -333,9 +372,11 @@ struct Page {
     columns: gtk::Grid,
     list: gtk::Box,
     note: gtk::Box,
+    hint: gtk::Label,
     rows: RefCell<Vec<Row>>,
     request: RefCell<Option<Lookup>>,
     global_query: RefCell<String>,
+    global_focus: RefCell<Option<SavedFocus>>,
     global_position: gtk::Adjustment,
     layout: Cell<Layout>,
     queued: Cell<bool>,
@@ -347,7 +388,7 @@ impl Profiles {
         root.add_css_class("vs-profiles");
         let page = gtk::Box::new(Vertical, 0);
         let header = Header::new(&ui);
-        let context = Context::new(ui.tr, &header.search);
+        let context = Context::new(ui.tr);
         header.grid.attach(&context.card, 0, 4, 3, 1);
         let columns = row::columns(ui.tr);
         let list = gtk::Box::new(Vertical, 0);
@@ -364,7 +405,8 @@ impl Profiles {
             .build();
         icon.add_css_class("vs-muted");
         note.append(&icon);
-        let hint = secondary(ui.tr.tr("A matching name or ID does not prove the setting was applied. Levels follow file order. Channel positions are unknown."));
+        let hint = secondary("");
+        hint.set_widget_name("profiles-hint");
         limit(&hint);
         note.append(&hint);
         page.append(&note);
@@ -394,7 +436,9 @@ impl Profiles {
             columns,
             list,
             note,
+            hint,
             global_position,
+            global_focus: RefCell::default(),
             rows: RefCell::default(),
             request: RefCell::default(),
             global_query: RefCell::default(),
@@ -421,15 +465,61 @@ impl Profiles {
             page.scroll
                 .set_vadjustment(Some(&gtk::Adjustment::default()));
             let origin = lookup::resolve(&frame, &request, page.ui.tr);
-            let initial = origin.initial_query.clone();
-            page.context.set(Some(origin), entry, page.ui.tr);
-            entry.set_text(&initial);
+            let initial = lookup::exact(Some(&origin), &origin.initial_query).map(str::to_owned);
+            page.context.set(Some(origin), page);
+            page.choose(initial);
+            return;
         } else if previous.is_some() {
-            page.context.set(None, entry, page.ui.tr);
+            page.context.set(None, page);
             entry.set_text(&page.global_query.borrow());
             page.scroll.set_vadjustment(Some(&page.global_position));
         }
         page.filter();
+    }
+
+    // Save the selection before leaving the global page. Opening a lookup
+    // can change the same entry and transfer the primary selection.
+    pub fn remember_focus(&self) {
+        let page = &self.0;
+        if page.request.borrow().is_some() {
+            return;
+        }
+        let entry = &page.header.search;
+        let focus = if entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
+            let cursor = entry.position();
+            let (a, b) = entry.selection_bounds().unwrap_or((cursor, cursor));
+            let bound = if cursor == a { b } else { a };
+            Some(SavedFocus::Search(bound, cursor))
+        } else {
+            page.focused_key()
+        };
+        page.global_focus.replace(focus);
+    }
+
+    pub fn restore_focus(&self) {
+        let page = &self.0;
+        let entry = &page.header.search;
+        match page.global_focus.take() {
+            Some(SavedFocus::Search(bound, cursor)) if entry.is_mapped() => {
+                if let Some(text) = entry.delegate().and_downcast::<gtk::Text>() {
+                    crate::common::restore_focus(&text, None);
+                } else {
+                    entry.grab_focus();
+                }
+                let weak = entry.downgrade();
+                let expected = entry.text();
+                glib::idle_add_local_once(move || {
+                    if let Some(entry) = weak.upgrade()
+                        && entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
+                        && entry.text() == expected
+                    {
+                        entry.select_region(bound, cursor);
+                    }
+                });
+            }
+            Some(SavedFocus::Key(key, range)) => page.restore_key(&key, range),
+            _ => {}
+        }
     }
 
     pub fn update(&self, frame: Rc<Update>) {
@@ -442,19 +532,89 @@ impl Profiles {
             .map(|r| lookup::resolve(&frame, r, page.ui.tr));
         let changed = *page.context.origin.borrow() != origin;
         if changed {
-            page.context.set(origin, &page.header.search, page.ui.tr);
+            page.context.set(origin, page);
         }
+        let focused = page.focused_key();
         if page.reconcile(lookup::visible(&frame)) || changed {
             page.filter();
+            if let Some(SavedFocus::Key(key, range)) = focused {
+                page.restore_key(&key, range);
+            }
         }
     }
 }
 
 impl Page {
+    fn focused_key(&self) -> Option<SavedFocus> {
+        let rows = self.rows.borrow();
+        let key = rows
+            .iter()
+            .map(|row| &row.values[2])
+            .chain([&self.context.missing_key])
+            .find(|key| key.has_focus())?;
+        Some(SavedFocus::Key(key.text().into(), key.selection_bounds()))
+    }
+
+    fn restore_key(&self, key: &str, range: Option<(i32, i32)>) {
+        let rows = self.rows.borrow();
+        let Some(label) = rows
+            .iter()
+            .map(|row| &row.values[2])
+            .chain([&self.context.missing_key])
+            .find(|label| label.is_mapped() && label.text() == key)
+        else {
+            return;
+        };
+        // A direct return can keep the same label focused in both views,
+        // with different parts of the key selected.
+        if label.has_focus() && label.selection_bounds() == range {
+            return;
+        }
+        crate::common::restore_focus(label, None);
+        label.select_region(0, 0);
+        if let Some((a, b)) = range {
+            // X11 can deliver the old primary selection's loss after the
+            // replacement row has acquired focus.
+            let weak = label.downgrade();
+            let expected = label.text();
+            glib::idle_add_local_once(move || {
+                if let Some(label) = weak.upgrade()
+                    && label.has_focus()
+                    && label.text() == expected
+                    && label.selection_bounds().is_none()
+                {
+                    label.select_region(a, b);
+                }
+            });
+        }
+    }
+
+    fn choose(self: &Rc<Self>, key: Option<String>) {
+        // Clearing the entry can emit changed synchronously, or not at all
+        // between two exact choices. Apply the requested criterion last.
+        self.header.search.set_text("");
+        self.context.active.replace(key);
+        self.filter();
+    }
+
     fn connect(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.context.all.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.choose(None);
+                page.header.search.grab_focus();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.header.search.connect_stop_search(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.choose(None);
+            }
+        });
         let weak = Rc::downgrade(self);
         self.header.search.connect_changed(move |entry| {
             if let Some(page) = weak.upgrade() {
+                page.context.active.take();
                 page.filter();
                 if entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
                     reveal_focus(entry);
@@ -535,7 +695,8 @@ impl Page {
 
     fn filter(self: &Rc<Self>) {
         let query = self.header.search.text();
-        let exact = lookup::exact(self.context.origin.borrow().as_ref(), &query);
+        let active = self.context.active.borrow();
+        let exact = active.as_deref();
         let text = lookup::normalized(&query);
         let rows = self.rows.borrow();
         let mut count = 0;
@@ -545,21 +706,29 @@ impl Page {
             count += usize::from(show);
         }
         let available = !rows.is_empty();
-        self.header.find.set_visible(available);
-        self.header.search.set_visible(available);
-        self.header.count.set_visible(available);
+        let searchable = available || !self.context.buttons.borrow().is_empty();
+        self.header.find.set_visible(searchable);
+        self.header.search.set_visible(searchable);
+        self.header
+            .count
+            .set_visible(available && (count > 0 || exact.is_none()));
         self.columns
             .set_visible(count > 0 && self.layout.get() == Layout::Wide);
         self.list.set_visible(count > 0);
         self.note.set_visible(count > 0);
         let tr = self.ui.tr;
+        self.hint.set_text(if exact.is_some() {
+            tr.tr("Levels follow file order. Channel positions are unknown.")
+        } else {
+            tr.tr("A matching name or ID does not prove the setting was applied. Levels follow file order. Channel positions are unknown.")
+        });
         let summary = if count == 0 {
             tr.tr("No visible settings match this search.").into()
         } else {
             tr.plural("{n} visible setting", "{n} visible settings", count)
         };
         self.header.count.set_text(&summary);
-        self.context.filter(available, exact);
+        self.context.filter(available, exact, count);
         self.queue();
     }
 

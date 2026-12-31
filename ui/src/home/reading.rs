@@ -4,7 +4,10 @@ use super::{
 };
 use crate::{
     Ui,
-    common::{MAX_GAIN, accessible_label, draw_color, draw_gain, mute_icon_name},
+    common::{
+        MAX_GAIN, accessible_label, draw_color, draw_gain, mute_icon_name, restore_focus,
+        text_width,
+    },
     i18n::Lang,
     wire::{Application, Measurement, OpeningId, Playback},
 };
@@ -17,20 +20,6 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-
-fn compact_level(lang: Lang, value: f64) -> String {
-    let text = if value == 0.0 {
-        "0".into()
-    } else if (0.001..10000.0).contains(&value) {
-        format!("{value:.4}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
-    } else {
-        format!("{value:.3e}")
-    };
-    lang.decimal(&text)
-}
 
 fn exact_level(lang: Lang, value: f64) -> String {
     lang.decimal(&value.to_string())
@@ -126,7 +115,9 @@ struct Channel {
     root: gtk::Box,
     text: gtk::Label,
     bar: gtk::DrawingArea,
-    level: Rc<Cell<Option<(usize, f64)>>>,
+    level: Rc<Cell<Option<f64>>>,
+    rank: RefCell<String>,
+    full: RefCell<String>,
 }
 
 impl Channel {
@@ -134,6 +125,11 @@ impl Channel {
         let root = gtk::Box::new(Horizontal, 6);
         let text = selectable(&root, &["caption-heading"]);
         text.set_xalign(0.5);
+        text.set_widget_name(if reverse {
+            "channel-first"
+        } else {
+            "channel-second"
+        });
         group.add_widget(&text);
         let bar = gtk::DrawingArea::builder()
             .hexpand(true)
@@ -142,10 +138,10 @@ impl Channel {
             .build();
         bar.add_css_class("vs-accent");
         bar.add_css_class("vs-meter");
-        let level = Rc::new(Cell::new(None::<(usize, f64)>));
+        let level = Rc::new(Cell::new(None::<f64>));
         let current = level.clone();
         bar.set_draw_func(move |area, cr, width, height| {
-            let Some((_, value)) = current.get() else {
+            let Some(value) = current.get() else {
                 return;
             };
             if reverse {
@@ -175,35 +171,49 @@ impl Channel {
             text,
             bar,
             level,
+            rank: RefCell::default(),
+            full: RefCell::default(),
         }
     }
 
-    fn update(&self, lang: Lang, index: usize, value: f64) {
-        let next = Some((index, value));
-        if self.level.replace(next) == next {
+    fn update(&self, lang: Lang, index: usize, value: f64, side: Option<&str>) {
+        let value_text = exact_level(lang, value);
+        let prefix = |label: String| match side {
+            Some(side) => format!("{side} · {label}"),
+            None => label,
+        };
+        let full = prefix(lang.fmt(
+            "Ch. {index} · {value}",
+            &[("index", &index), ("value", &value_text)],
+        ));
+        if *self.full.borrow() == full {
             return;
         }
         describe(
             &self.text,
-            &lang.fmt(
+            &prefix(lang.fmt(
                 "Channel {index} · {value}",
-                &[("index", &index), ("value", &exact_level(lang, value))],
-            ),
+                &[("index", &index), ("value", &value_text)],
+            )),
         );
-        show(
-            &self.text,
-            &lang.fmt(
-                "Ch. {index} · {value}",
-                &[("index", &index), ("value", &compact_level(lang, value))],
-            ),
-        );
+        self.rank
+            .replace(prefix(lang.fmt("Ch. {index}", &[("index", &index)])));
+        self.full.replace(full);
+        self.level.set(Some(value));
         self.bar.queue_draw();
+    }
+
+    fn display(&self, inline: bool) {
+        let label = if inline { &self.full } else { &self.rank };
+        show(&self.text, &label.borrow());
     }
 }
 
 struct Drawer {
     header: gtk::Box,
-    exact: gtk::Label,
+    gain: gtk::Label,
+    ceiling: gtk::Label,
+    center: gtk::Label,
     panels: gtk::Box,
     caption: gtk::Label,
     pair: gtk::Box,
@@ -216,51 +226,46 @@ struct Drawer {
 }
 
 impl Drawer {
-    fn new(
-        ui: &Ui,
-        root: &gtk::Box,
-        columns: &Columns,
-        owner: Option<&Application>,
-        opening: OpeningId,
-    ) -> Self {
+    fn new(ui: &Ui, root: &gtk::Box, owner: Option<&Application>, opening: OpeningId) -> Self {
         let header = gtk::Box::new(Vertical, 6);
         root.append(&header);
-        let exact = selectable(&header, &["heading"]);
-        exact.set_hexpand(true);
-        if let Some(owner) = owner {
-            let log = journal(ui, owner, opening, false);
-            log.add_css_class("vs-accent");
-            header.append(&log);
-        }
+        let gain = selectable(&header, &["heading"]);
+        gain.set_widget_name("detail-gain");
+        let ceiling = selectable(&header, &["heading"]);
+        ceiling.set_widget_name("detail-ceiling");
 
         let panels = gtk::Box::new(Vertical, 8);
         root.append(&panels);
         let (channels, caption) = section("", "audio-volume-high-symbolic");
         panels.append(&channels);
         let pair = gtk::Box::new(Horizontal, 9);
-        let first = Channel::new(true, &columns.channel);
-        let second = Channel::new(false, &columns.channel);
+        // Align this pair without making a long value widen other drawers.
+        let widths = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        let first = Channel::new(true, &widths);
+        let second = Channel::new(false, &widths);
+        let center = gtk::Label::new(Some(&format!("#{opening}")));
         pair.append(&first.root);
-        pair.append(&gtk::Label::new(Some(&format!("#{opening}"))));
+        pair.append(&center);
         pair.append(&second.root);
         channels.append(&pair);
         let received = selectable(&channels, &["vs-muted"]);
+        received.set_widget_name("detail-received");
         let positions = selectable(&channels, &[]);
         let links = Links::new(ui.tr);
         panels.append(&links.root);
         let footer = gtk::Box::new(Vertical, 8);
-        let note = wrapping(
-            ui.tr
-                .tr("Link states and settings do not tell us what is audible."),
-        );
-        note.add_css_class("vs-muted");
-        note.set_hexpand(true);
-        footer.append(&note);
+        if let Some(owner) = owner {
+            let log = journal(ui, owner, opening, false);
+            log.add_css_class("vs-accent");
+            footer.append(&log);
+        }
         footer.append(&lookup(ui, owner, Some(opening)));
         root.append(&footer);
         Self {
             header,
-            exact,
+            gain,
+            ceiling,
+            center,
             panels,
             caption,
             pair,
@@ -273,7 +278,8 @@ impl Drawer {
         }
     }
 
-    fn arrange(&self, wide: bool) {
+    fn arrange(&self, wide: bool, comparing: bool) {
+        self.show_factors(comparing);
         for line in [
             &self.header,
             &self.panels,
@@ -289,20 +295,74 @@ impl Drawer {
             .reorder_child_after(&self.second.text, wide.then_some(&self.second.bar));
     }
 
-    fn update(&self, lang: Lang, playback: &Playback, m: &Measurement, mute: &str) {
+    fn show_factors(&self, comparing: bool) {
+        // Compare already shows the exact, selectable values in both layouts.
+        self.header
+            .set_visible(!comparing && (self.gain.get_visible() || self.ceiling.get_visible()));
+    }
+
+    fn fit_channels(&self, width: i32) -> bool {
+        if !self.pair.get_visible() {
+            return false;
+        }
+        let wide = self.panels.orientation() == Horizontal;
+        let label = [&self.first, &self.second]
+            .into_iter()
+            .map(|ch| text_width(&ch.text, &ch.full.borrow()))
+            .max()
+            .unwrap();
+        let bar = self.first.bar.content_width();
+        let side = if wide {
+            label + self.first.root.spacing() + bar
+        } else {
+            label.max(bar)
+        };
+        let needed = 2 * (side + self.pair.spacing()) + self.center.measure(Horizontal, -1).1;
+        // Allow for the drawer and section padding and the adjacent links panel.
+        let inside = width - 20;
+        let space = if wide {
+            (inside - self.panels.spacing()) / 2
+        } else {
+            inside
+        };
+        let fits = needed <= space - 18;
+        // Keep selected text on its current widget. Both representations wrap.
+        let inline = if self.received.selection_bounds().is_some() {
+            false
+        } else if self.first.text.selection_bounds().is_some()
+            || self.second.text.selection_bounds().is_some()
+        {
+            !self.received.get_visible()
+        } else {
+            fits
+        };
+        self.first.display(inline);
+        self.second.display(inline);
+        if inline && self.received.has_focus() {
+            restore_focus(&self.first.text, None);
+        }
+        self.received.set_visible(!inline);
+        inline != fits
+    }
+
+    fn update(&self, lang: Lang, playback: &Playback, m: &Measurement, comparing: bool) {
         self.links.update(m);
         show(&self.positions, &m.channel_detail);
-        show(
-            &self.exact,
-            &lang.fmt(
-                "Gain {gain}  ·  Ceiling {ceiling}  ·  {mute}",
-                &[
-                    ("gain", &m.cells[0]),
-                    ("ceiling", &m.cells[1]),
-                    ("mute", &mute),
-                ],
-            ),
+        let factor = |label: &gtk::Label, title: &str, compact: &str, exact: &str| {
+            if compact == exact {
+                label.set_visible(false);
+            } else {
+                show(label, &format!("{title} · {exact}"));
+            }
+        };
+        factor(&self.gain, lang.tr("Gain"), &m.gain_text, &m.cells[0]);
+        factor(
+            &self.ceiling,
+            lang.tr("Ceiling"),
+            &m.ceiling_text,
+            &m.cells[1],
         );
+        self.show_factors(comparing);
         let stereo = m.known[3];
         show(
             &self.caption,
@@ -312,7 +372,7 @@ impl Drawer {
                 lang.tr("Channels · received order")
             },
         );
-        let Some(channels) = playback.channels.as_deref() else {
+        let Some(channels) = playback.channels.as_deref().filter(|v| !v.is_empty()) else {
             self.pair.set_visible(false);
             show(&self.received, lang.tr("Channels unknown"));
             return;
@@ -321,18 +381,23 @@ impl Drawer {
         if channels.len() == 2 {
             style(&self.first.bar, "vs-left", stereo);
             let [a, b] = pair_order(stereo, playback.positions.as_deref());
-            self.first.update(lang, a + 1, channels[a]);
-            self.second.update(lang, b + 1, channels[b]);
+            self.first
+                .update(lang, a + 1, channels[a], stereo.then(|| lang.tr("Left")));
+            self.second
+                .update(lang, b + 1, channels[b], stereo.then(|| lang.tr("Right")));
         }
-        let values = channels
-            .iter()
-            .map(|v| exact_level(lang, *v))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        show(
-            &self.received,
-            &lang.fmt("Channels  {values}", &[("values", &values)]),
-        );
+        // The comparison field preserves the original order and precision.
+        let text = if stereo {
+            lang.fmt("Received levels  {values}", &[("values", &m.cells[5])])
+        } else {
+            m.cells[5].clone()
+        };
+        if channels.len() != 2 || self.received.get_visible() {
+            show(&self.received, &text);
+        } else if self.received.text().as_str() != text {
+            // Do not map a hidden fallback on each refresh.
+            self.received.set_text(&text);
+        }
     }
 }
 
@@ -418,8 +483,16 @@ impl Meter {
         if self.gain.replace(p.gain) != p.gain || self.value.text().is_empty() {
             show(&self.value, &m.gain_text);
             style(&self.value, "vs-muted", p.gain.is_none());
-            style(&self.value, "vs-accent", p.gain.is_some_and(|v| v <= 1.0));
-            style(&self.value, "vs-amber", p.gain.is_some_and(|v| v > 1.0));
+            style(
+                &self.value,
+                "vs-accent",
+                p.gain.is_some_and(|v| v > 0.0 && v <= 1.0),
+            );
+            style(
+                &self.value,
+                "vs-amber",
+                p.gain.is_some_and(|v| v == 0.0 || v > 1.0),
+            );
             let tooltip = if p.gain.is_some_and(|v| v > MAX_GAIN) {
                 lang.fmt("{gain} · Above the 1.5× scale", &[("gain", &m.cells[0])])
             } else {
@@ -499,16 +572,19 @@ impl Reading {
         share_column(&columns.mute, &mute, None);
         levels.append(&mute);
         let destination = wrapping("");
+        destination.set_selectable(true);
         destination.set_widget_name("stream-destination");
         normal.append(&destination);
         bottom.append(&matrix.count);
         let state = wrapping("");
+        state.set_selectable(true);
         state.set_widget_name("stream-state");
         state.set_wrap_mode(pango::WrapMode::Word);
         state.add_css_class("vs-mark");
         bottom.append(&state);
 
         let mirror = gtk::Box::new(Vertical, 8);
+        mirror.set_widget_name("stream-drawer");
         mirror.set_margin_bottom(10);
         mirror.add_css_class("vs-wash");
         mirror.add_css_class("vs-drawer");
@@ -525,7 +601,7 @@ impl Reading {
         share_column(&columns.destination, &destination, Some(&levels));
         share_column(&columns.details, &details, Some(&levels));
         bottom.append(&details);
-        let drawer = Drawer::new(ui, &mirror, columns, owner, opening);
+        let drawer = Drawer::new(ui, &mirror, owner, opening);
         Self {
             ui: ui.clone(),
             title,
@@ -553,7 +629,7 @@ impl Reading {
         let table = wide && comparing;
         self.normal.set_visible(!comparing);
         self.tile.set_spacing(if table { 0 } else { 2 });
-        self.drawer.arrange(wide);
+        self.drawer.arrange(wide, comparing);
         self.matrix.root.set_visible(comparing);
         self.bottom.set_visible(!wide);
         self.destination.set_visible(!comparing);
@@ -591,6 +667,14 @@ impl Reading {
         }
     }
 
+    /// Return whether a selection still prevents the preferred layout.
+    pub(super) fn fit_channels(&self, width: i32) -> bool {
+        self.details.is_active()
+            && self.individual.get_visible()
+            && self.tile.get_visible()
+            && self.drawer.fit_channels(width)
+    }
+
     pub(super) fn update(&self, playback: &Playback, measurement: &Measurement) {
         let summary = &measurement.connection_summary;
         if self.destination.text().as_str() != summary {
@@ -611,7 +695,12 @@ impl Reading {
             style(&self.state, "vs-amber", playback.mute == Some(true));
             style(&self.mute, "vs-amber", playback.mute == Some(true));
         }
-        self.drawer.update(self.ui.tr, playback, measurement, title);
+        self.drawer.update(
+            self.ui.tr,
+            playback,
+            measurement,
+            self.matrix.root.get_visible(),
+        );
     }
 }
 
@@ -621,16 +710,13 @@ mod tests {
 
     #[test]
     fn tiny_levels_keep_nonzero_digits_in_both_languages() {
-        for (id, compact, exact) in [("fr", "5,000e-5", "0,00005"), ("en", "5.000e-5", "0.00005")] {
+        for (id, exact) in [("fr", "0,00005"), ("en", "0.00005")] {
             let lang = Lang::new(id).unwrap();
-            assert_eq!(compact_level(lang, 0.00005), compact);
             assert_eq!(exact_level(lang, 0.00005), exact);
-            assert_eq!(compact_level(lang, 0.0), "0");
+            assert_eq!(exact_level(lang, 0.0), "0");
             assert_eq!(exact_level(lang, 1.0), "1");
         }
         let en = Lang::new("en").unwrap();
-        assert_eq!(compact_level(en, 0.001), "0.001");
-        assert_eq!(compact_level(en, 10000.0), "1.000e4");
         assert_eq!(exact_level(en, 0.123456789), "0.123456789");
     }
 

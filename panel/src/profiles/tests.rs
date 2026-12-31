@@ -364,3 +364,39 @@ fn projection_filters_hidden_keys_and_preserves_exact_and_free_search() {
         "Aucun réglage visible à comparer."
     );
 }
+
+#[test]
+fn source_report_uses_only_visible_linked_profiles_in_file_order() {
+    let mut data = grouped();
+    let mut profile = saved(ProfileKey::AppId("precise".into()));
+    profile.gain = Some(0.99999);
+    profile.channels = Some(vec![1.00001, 0.]);
+    profile.mute = Some(false);
+    let owner = Some(IdentityId(2));
+    data.profiles = vec![
+        (profile, owner),
+        (saved(ProfileKey::AppName("Second".into())), owner),
+        (saved(ProfileKey::MediaName("Unrelated".into())), None),
+    ];
+    data.freshness = ProfileStatus::Stale;
+    let app = &data.apps[0];
+    let report = FR.details(app, &data, false);
+    let second = report.rsplit_once("Identité #2").unwrap().1;
+    assert!(second.contains("application.id:precise\nGain mémorisé 0,99999   ·   Sourdine désactivée\nCanaux  1,00001 · 0\napplication.name:Second"));
+    assert_eq!(second.matches("Données périmées").count(), 1);
+    assert!(!report.contains("Unrelated"));
+    for (status, failed) in [
+        (ProfileStatus::Current, true),
+        (ProfileStatus::Unknown, false),
+    ] {
+        data.freshness = status;
+        let hidden = EN.details(app, &data, failed);
+        assert!(!hidden.contains("precise") && !hidden.contains("0.99999"));
+        assert!(!hidden.contains("application.name:Second"));
+        assert!(hidden.contains(if failed {
+            "Settings hidden"
+        } else {
+            "No complete scan"
+        }));
+    }
+}

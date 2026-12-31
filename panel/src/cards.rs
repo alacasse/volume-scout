@@ -17,6 +17,7 @@ pub(crate) fn group(
     app: Option<&App>,
     open: &[Playback],
     data: &Snapshot,
+    history_failed: bool,
 ) -> wire::Group {
     let rows = measurements::readings(lang, open, data);
     let readings: Vec<_> = rows
@@ -36,7 +37,7 @@ pub(crate) fn group(
                 gain_text: factor_text(lang, p.gain),
                 ceiling_text: factor_text(lang, p.ceiling),
                 mute_text: mute_state(lang, p.mute).into(),
-                channel_detail: measurements::channel_detail(lang, p, map),
+                channel_detail: measurements::channel_detail(lang, map),
                 link_count: row.link_count,
                 connection_summary: connection_summary(lang, view),
                 links: lang.connection_details(p.id.0, view),
@@ -80,18 +81,15 @@ pub(crate) fn group(
     })
     .collect();
     let summary = match app {
-        Some(app) if open.is_empty() => lang.app_summary(app, data),
+        Some(app) if open.is_empty() => lang.app_summary(app, data, history_failed),
         _ => summary(lang, open),
     };
     let opening_terms: Vec<_> = open.iter().map(|p| format!("#{}", p.id.0)).collect();
-    let (differences, highlights) = if app.is_some() {
-        (differences(lang, open, data), highlights(lang, open))
+    let differences = if app.is_some() {
+        differences(lang, open, data)
     } else {
-        (
-            lang.tr("No confirmed identity. Each playback is listed separately.")
-                .to_owned(),
-            Vec::new(),
-        )
+        lang.tr("No confirmed identity. Each playback is listed separately.")
+            .to_owned()
     };
     let empty_text = app.is_none().then(|| {
         let known = data.unattributed.is_some();
@@ -105,7 +103,7 @@ pub(crate) fn group(
         opening_terms,
         summary,
         differences,
-        highlights,
+        highlights: highlights(lang, open),
         search: search(lang, app),
         orders,
         identical,
@@ -135,7 +133,12 @@ fn search(lang: Lang, app: Option<&App>) -> String {
     terms.join("\n").to_lowercase()
 }
 
-pub(crate) fn source(lang: Lang, member: &Member, data: &Snapshot) -> (String, String, String) {
+pub(crate) fn source(
+    lang: Lang,
+    member: &Member,
+    data: &Snapshot,
+    history_failed: bool,
+) -> (String, String, String) {
     let mut fields = Vec::new();
     if let Some(criteria) = &member.criteria {
         let props = criteria.properties();
@@ -152,8 +155,7 @@ pub(crate) fn source(lang: Lang, member: &Member, data: &Snapshot) -> (String, S
     if fields.is_empty() {
         fields.push(lang.tr("No criteria available").into());
     }
-    let mut saved = data
-        .profiles
+    let mut saved = crate::profiles::visible(data, history_failed)
         .iter()
         .filter(|(_, owner)| *owner == Some(member.identity.id))
         .map(|(profile, _)| saved_reading(lang, profile.gain, profile.mute))
@@ -221,16 +223,18 @@ fn link_descriptions(
     (coverage, rows)
 }
 
+fn common_gain(open: &[Playback]) -> Option<f64> {
+    let gain = open.first()?.gain?;
+    (open.len() > 1 && open.iter().all(|p| p.gain == Some(gain))).then_some(gain)
+}
+
 fn summary(lang: Lang, open: &[Playback]) -> String {
     let count = open.len();
     let text = lang.format(
         lang.ctx_plural("open", "{count} playback", "{count} playbacks", count),
         &[("count", count.to_string())],
     );
-    if count > 1
-        && let Some(gain) = open[0].gain
-        && open.iter().all(|p| p.gain == Some(gain))
-    {
+    if let Some(gain) = common_gain(open) {
         lang.format(
             lang.tr("{playbacks} · All at {gain}"),
             &[("playbacks", text), ("gain", lang.exact_factor(Some(gain)))],
@@ -364,26 +368,20 @@ fn differences(lang: Lang, open: &[Playback], data: &Snapshot) -> String {
 // audibility. Group by opening so mute and a zero ceiling stay distinct.
 fn highlights(lang: Lang, open: &[Playback]) -> Vec<wire::Highlight> {
     let mut items = Vec::new();
+    let zero_in_summary = common_gain(open) == Some(0.);
     for p in open {
-        if p.gain != Some(0.) && p.ceiling != Some(0.) && p.mute != Some(true) {
-            continue;
-        }
         let mut facts: Vec<String> = Vec::new();
         if p.mute == Some(true) {
             facts.push(lang.tr("muted").into());
         }
-        if let Some(gain) = p.gain {
-            facts.push(if gain == 0. && p.mute == Some(false) {
-                lang.tr("zero gain without mute").into()
-            } else {
-                lang.format(
-                    lang.tr("gain {gain}"),
-                    &[("gain", factor_text(lang, Some(gain)))],
-                )
-            });
+        if !zero_in_summary && p.gain == Some(0.) {
+            facts.push(lang.tr("gain 0×").into());
         }
         if p.ceiling == Some(0.) {
             facts.push(lang.tr("ceiling 0×").into());
+        }
+        if facts.is_empty() {
+            continue;
         }
         items.push(wire::Highlight {
             id: OpeningId(p.id.0),
@@ -401,6 +399,21 @@ fn empty_text(lang: Lang, filter: Filter, query: &str, known: bool) -> &'static 
         _ if !known => lang.tr("Playback activity is unknown."),
         Filter::Main => lang.tr("No favorites or open playbacks."),
         Filter::All => lang.empty(),
+    }
+}
+
+pub(crate) fn opening_state(lang: Lang, data: &Snapshot, opening: PlaybackId) -> &'static str {
+    match &data.unattributed {
+        None => lang.tr("activity unknown"),
+        Some(unassigned)
+            if unassigned
+                .iter()
+                .chain(data.apps.iter().flat_map(|a| a.open.iter().flatten()))
+                .any(|now| now.id == opening) =>
+        {
+            lang.tr("open playback")
+        }
+        Some(_) => lang.tr("closed playback"),
     }
 }
 
@@ -423,18 +436,7 @@ pub(crate) fn last_readings(lang: Lang, member: &Member, data: &Snapshot) -> Str
             lines.push(missing.to_owned());
             continue;
         };
-        let origin = match &data.unattributed {
-            None => lang.tr("activity unknown"),
-            Some(unassigned)
-                if unassigned
-                    .iter()
-                    .chain(data.apps.iter().flat_map(|a| a.open.iter().flatten()))
-                    .any(|now| now.id == opening) =>
-            {
-                lang.tr("open playback")
-            }
-            Some(_) => lang.tr("closed playback"),
-        };
+        let origin = opening_state(lang, data, opening);
         lines.push(lang.format(
             template,
             &[
@@ -563,7 +565,7 @@ mod tests {
         assert!(differences(EN, &open[..1], &data).is_empty());
         assert_eq!(
             json!(highlights(FR, &open)[0]),
-            json!({"id":3,"facts":["gain nul sans sourdine"]})
+            json!({"id":3,"facts":["gain 0×"]})
         );
         open[0].mute = None;
         open[0].ceiling = Some(0.);
@@ -586,12 +588,38 @@ mod tests {
             p.gain = Some(0.);
             p.mute = Some(false);
         }
+        assert_eq!(summary(EN, &open), "4 playbacks · All at 0×");
+        assert!(highlights(EN, &open).is_empty());
+        open[3].mute = Some(true);
+        open[3].ceiling = Some(0.);
+        assert_eq!(
+            json!(highlights(FR, &open)),
+            json!([{"id":3,"facts":["en sourdine","plafond 0×"]}])
+        );
+        open[3].gain = None;
+        open[3].mute = None;
+        open[3].ceiling = None;
+        assert_eq!(summary(EN, &open), "4 playbacks");
         let facts = highlights(EN, &open);
-        assert_eq!(facts.len(), 4);
-        for (row, p) in facts.iter().zip(open) {
+        assert_eq!(facts.len(), 3);
+        for (row, p) in facts.iter().zip(&open) {
             assert_eq!(row.id, OpeningId(p.id.0));
-            assert_eq!(row.facts, ["zero gain without mute"]);
+            assert_eq!(row.facts, ["gain 0×"]);
         }
+        open[0].gain = Some(0.5);
+        open[0].mute = Some(true);
+        open[1].gain = Some(0.00001);
+        open[1].ceiling = Some(0.);
+        open[2].mute = Some(true);
+        open[2].ceiling = Some(0.);
+        assert_eq!(
+            json!(highlights(EN, &open)),
+            json!([
+                {"id":5,"facts":["muted"]},
+                {"id":2,"facts":["ceiling 0×"]},
+                {"id":4,"facts":["muted","gain 0×","ceiling 0×"]}
+            ])
+        );
     }
 
     #[test]
@@ -682,7 +710,8 @@ mod tests {
             FR,
             None,
             &open,
-            &Snapshot::from(&Catalog::new([]).unwrap())
+            &Snapshot::from(&Catalog::new([]).unwrap()),
+            false
         ));
         assert_eq!(result["opening_terms"], json!(["#11", "#21"]));
         assert!(

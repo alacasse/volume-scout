@@ -7,7 +7,7 @@ use crate::{
 };
 use glib::Unichar;
 
-pub(super) fn visible(frame: &Update) -> &[Profile] {
+pub(crate) fn visible(frame: &Update) -> &[Profile] {
     if frame.history_failed || frame.snapshot.freshness == Freshness::Unknown {
         &[]
     } else {

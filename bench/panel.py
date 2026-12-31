@@ -130,7 +130,9 @@ def link_table(before, after, nodes, stacked):
             groups.setdefault(key[0], []).append((role, key, new.get(key) or old[key]))
 
     if resumed:
-        visible = ["Link tracking resumed", f"Observed at resumption · {len(new)}"]
+        visible = ["Link tracking resumed"]
+        if new:
+            visible.append(f"Observed at resumption · {len(new)}")
     else:
         if len(old) == 1 and not new:
             title = "Last visible link removed"
@@ -330,6 +332,7 @@ class Client:
         self.controls = {}
         self.comparisons = set()
         self.props = {}
+        self.last_settings = {}
         self.b_changes = False
         self.allow_partial = False
         self.relay = Relay()
@@ -395,6 +398,7 @@ class Client:
             name = self.names[pid]
             require(self.graph.nodes[name].serial == int(serial), "wrong measurement source")
             self.props[name] = self.received
+            self.last_settings[name] = (self.graph.levels[name], self.graph.ceilings[name])
         if change.startswith("node:"):
             self.last_node = int(change.split(":")[1])
         if change.startswith("removed:"):
@@ -470,7 +474,25 @@ class Client:
                         "unexpected poll gate transition")
                 self.held = event == "held"
             elif event == "sources":
-                report, = fields
+                values, report = fields
+                # The last Props reception need not belong to the survivor.
+                name = max(self.props, key=self.props.get)
+                pid, = (pid for pid, player in self.names.items() if player == name)
+                (gain, mute, (left, right)), ceiling = self.last_settings[name]
+                state = "open" if name in self.active else "closed"
+                expected_values = {
+                    "source-identifier": "org.example.ScoutGame",
+                    "source-origin": f"Playback #{pid} · {state}",
+                    "source-gain": f"{gain:g}×",
+                    "source-ceiling": f"{ceiling:g}×",
+                }
+                if state == "closed":
+                    expected_values.update({"source-mute": "On" if mute else "Off",
+                                            "source-channels": f"{left:g} · {right:g}"})
+                displayed = json.loads(values)
+                actual = {k: v for k, v in displayed if k not in
+                          ("source-label", "source-scan", "source-empty")}
+                require(actual == expected_values, f"wrong source cards: {displayed}")
                 # A last reading can still refer to a closed opening. Only
                 # the current playback blocks must follow the active set.
                 blocks = [s for s in report.split("||") if s.startswith("Playback #")]
@@ -502,9 +524,10 @@ class Client:
                 self.comparisons.add(name)
             elif event == "control":
                 name = self.names[fields[0][1:]]
-                _, mute, channels = self.graph.levels[name]
+                gain, mute, channels = self.graph.levels[name]
                 require(name not in self.controls and fields[1:] ==
-                        ["Muted" if mute else "Unmuted", *(f"{v:g}" for v in channels)],
+                        [f"{gain:g}×", f"{self.graph.ceilings[name]:g}×",
+                         "Muted" if mute else "Unmuted", *(f"{v:g}" for v in channels)],
                         f"wrong mapped controls: {fields}")
                 self.controls[name] = fields[1:]
             elif event == "controls":
@@ -740,6 +763,17 @@ def check_control_row(row, pid, field, previous, current, before, after, dates):
     require(table == "|".join(expected), f"wrong visible settings: {row}")
 
 
+def check_combined_controls(combined, displayed, pid):
+    # The mapped grid can already have shared headings in one traversal
+    # and still have per-value headings in the other. Validate each whole
+    # table independently against the same readings, in newest-first order.
+    require(len(combined) == len(displayed), "wrong combined control count")
+    for row, (filtered, field, step) in zip(combined, reversed(displayed), strict=True):
+        require(row[:4] == filtered[:4] and row[5:] == filtered[5:],
+                f"wrong combined control event: {row}, expected {filtered}")
+        check_control_row(row, pid, field, *step)
+
+
 def control_cases(client, app):
     """Compare one real widget update and one inspector row per stimulus."""
     pid, = [k for k, name in client.names.items() if name == "A"]
@@ -776,11 +810,31 @@ def control_cases(client, app):
         require(len(filtered) == len(steps), f"incorrect number of {field} changes")
         for row, step in zip(reversed(filtered), steps):
             check_control_row(row, pid, field, *step)
-            displayed.append(row)
+            displayed.append((row, field, step))
     # Empty categories are disabled. Check their displayed counts, then
     # verify the full list contains exactly the expected changes.
     client.command("empty-filters", "empty")
-    require(client.history("all") == displayed[::-1], "unexpected combined control history")
+    combined = client.history("all")
+    check_combined_controls(combined, displayed, pid)
+    for fault in ("missing", "order", "value", "inversion", "side"):
+        altered = deepcopy(combined)
+        if fault == "missing":
+            altered.pop()
+        elif fault == "order":
+            altered[0], altered[1] = altered[1], altered[0]
+        else:
+            replacements = {
+                "value": {"0.625×": "0.25×"},
+                "inversion": {"Before": "After", "After": "Before"},
+                "side": {"Left": "Right", "Right": "Left"},
+            }[fault]
+            altered[0][4] = "|".join(replacements.get(s, s) for s in altered[0][4].split("|"))
+        try:
+            check_combined_controls(altered, displayed, pid)
+        except ValueError:
+            continue
+        raise RuntimeError(f"accepted incorrect combined control history: {fault}")
+    print("Matched combined controls and rejected five faulty histories.", flush=True)
     client.rows = []
     client.command("home", "home")
 

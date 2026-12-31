@@ -347,6 +347,30 @@ filter and selected reception. A competing edit in another window must
 survive a failed save. Check for an explanatory message, no restart
 prompt, rollback to the last confirmed choices and continued observation.
 
+### Check the playback summary
+
+In the isolated demo, Chromium shows a common gain of 0.5× above playbacks
+#4 and #5. Expect **Differences · Mute · Channels** and a mute icon and
+text on #5. Select and copy the summary and the differences separately.
+Try a single muted playback with zero gain and zero ceiling, then two
+identical playbacks. Check the readings on the rows and expect no banner.
+With one known outlier among three, check its number. Missing readings
+alone must never produce a difference. Keep the identity explanation on
+the unattributed card.
+
+In a long list, check **Highlights** for mute, zero gain and zero ceiling
+from row four onward, including a row below the viewport. With 100 zero
+gains, expect the common gain in the header and an indicator on every
+row. Only mute and zero ceilings can appear in **Highlights** here.
+Set the first three gains to 1× and expect #4, #5 and 95 more. Set the
+last ceiling to zero and check that #100 gets its own entry while the
+first count drops to 94.
+Scroll down and back, then resize in both directions. The numbers and
+facts should stay the same. Close an earlier playback and check that
+a row moving into third place loses its reminder. Switch to **Compare**,
+pin a reference and apply a live update. Check its summary and return to
+**Playbacks** to verify the current highlights.
+
 ### Resize the same card
 
 1. In French with a dark theme, choose **Comparer** on Chromium. Leave
@@ -482,6 +506,52 @@ the menu and check that the same 22 playbacks appear.
 4. Disconnect with **Ctrl+O**, then reconnect. Check that the old
    reference does not silently move to a new opening.
 
+### Inspect playback details
+
+Open **Details** for Chromium #4 and #5 together, then open **Sources**.
+In both **Playbacks** and **Compare**, check the individual destinations,
+ports and link states. Follow each playback's **Journal** and **Find saved
+settings** buttons and return with **Alt+Left**. The audibility reminder
+should appear once, remain after folding #4 and disappear after folding #5.
+Try hiding the only expanded playback with Studio's grouping and isolation
+controls, then reveal it again.
+
+In the [isolated GTK tests](#integrated-gtk-panel), check a gain of
+0.50001× displayed as 0.5×. Select the exact value in **Details**, resize
+in both directions and copy it. In **Compare**, copy the same value from
+the cell. Zero, an unknown reading and a small nonzero gain such as
+0.0000000123456789× must remain distinguishable. For positions FR · FL
+and levels 0.5 · 0, expect left at channel 2 with level 0 and right at
+channel 1 with level 0.5. Verify the raw positions and a long pair in
+received order at a narrow width. Check missing positions, mono, multiple
+channels and missing levels separately.
+
+### Inspect and copy sources
+
+Open **Sources** on the YouTube Music card. Check all three cards before
+opening **Copy report…**. Verify that only one **Find saved settings**
+button appears inside the drawer. Narrow the window, then widen it again
+with the identifier `com.github.th_ch.youtube_music` selected. Repeat
+with enlarged text. The selected value must remain intact. Open **Details**
+to check the mute state and channels.
+
+Set the isolated clipboard to a known string. Open the preview using
+the keyboard and check that the string is unchanged. Select just the
+identifier in the report and press Ctrl+C. Then use **Copy full report** and
+compare both clipboard values with the displayed text, including line
+breaks and exact numbers. Press Escape and verify focus on **Copy report…**.
+Return from the application's **Journal** and from **Find saved settings**
+with Alt+Left. Check the search, open drawer and comparison reference.
+
+The isolated widget tests also cover grouped identities, a retained
+reading after closure, an opening that becomes unattributed and a last
+ceiling of 0× from a different opening. Check that inventory loss changes
+both origins to unknown activity. A hidden scan must supply no profile
+values to the cards or report. With **Sources** focused, replace that
+application in a synthetic update. Focus should move to the active Home
+filter without selecting text on the new card. Closing one playback of
+an application that remains in the list should leave **Sources** focused.
+
 ### Look up saved settings
 
 From Zen's **Sources**, choose **Find saved settings**. Compare the name
@@ -489,12 +559,29 @@ criterion with the application ID. The name matches a gain of 0.25× and
 the ID matches 0.5×. Refresh and check for 0.75× and zero respectively.
 The live playbacks must keep their own readings.
 
-Choose **All settings**, then type `Zen`. Free search also finds a media
-name with unknown gain and known channel values. Clear the search and
-check the shared notification setting and attribution labels. Return to **Home** and
-repeat the lookup from a playback's **Details**. Confirm that the source
-includes the playback number. Open **Saved settings** with Ctrl+3 and
-verify that the global search is independent of the card lookup.
+With an exact criterion selected, check that the search field is empty.
+Copy the full key from the row. Expect one explanation of the match,
+the attribution for that row and the note about channel order and unknown
+positions. Type `Zen` directly. Free search also finds a media name with
+unknown gain and known channel values. Paste `application.name:Zen` and
+verify that no criterion is selected. A synthetic `Zen Labs` name should
+also match. Select the name criterion again to get only Zen.
+
+Remove that profile while keeping the source. The name stays selected
+and its full key remains selectable and copyable below the choices. Expect
+one message about the missing exact match. Check a free search with no
+matches separately. Try an outdated scan, an unavailable scan, a complete
+empty scan and settings hidden by a history error. Never show unavailable
+profile values. Choose **All settings** and check the search focus, shared
+notification setting and attribution labels.
+
+Return to **Home** and repeat from a playback's **Details**. Confirm that
+the source includes the playback number. Check that an application with
+several identities offers a choice, while a playback uses its own member.
+Use Ctrl+3 for a global search. Select part of the query or a result key,
+scroll, visit a card lookup, then return with Ctrl+3. Verify the global
+query, selection, keyboard focus and scroll position. Alt+Left from the
+lookup should instead return to the button on the open card.
 
 ### Check direct link comparisons
 
@@ -549,8 +636,11 @@ fixture numbers. Repeat in **History → Window** and in the application's
    interruption leaves the inventory unknown and the resumption lists
    observed links without inferring additions or removals across the gap.
    Check both marker references on the next change. Compare with a
-   complete empty view on resumption, which should explicitly show no
-   visible links.
+   complete empty view on resumption. Expect **Link tracking resumed**
+   and **No visible links** without a second zero count. Search for
+   `Observed at resumption · 0` to find that same event. With two links
+   present, check for **Observed at resumption · 2** and copy each port
+   pair separately, including its state when both paths use the same channel.
 
 ### Check the other demo controls
 
@@ -577,7 +667,11 @@ fixture numbers. Repeat in **History → Window** and in the application's
 - On **Home**, open **Details** on each Chromium playback. Check its
   gain, mute and channel readings. Use **Ctrl+G** repeatedly to see
   the first gain change, reach zero and become unknown. The second playback
-  should stay muted at its own gain.
+  should stay muted at its own gain. In both **Journal** and **History**,
+  check that **Tracking interrupted · Gain** appears once in the inspector,
+  with the last value, the unknown reading and the note about the gap.
+  Compare with Zen at steps 44 and 45, where the ceiling also changes.
+  Keep the separate tracking headings and both reading numbers there.
 - Press **Ctrl+P** twice. The first Chromium playback's mixing ceiling
   changes from 10 to 0.5 and back. Its gain, mute and channel settings
   stay unchanged. Use **Journal** to verify both ceiling changes in the
@@ -827,6 +921,9 @@ The [driver](../bench/panel.py) compares the private graph with worker
 receptions, snapshots taken from the worker, frames applied by GTK and
 the displayed cards and history.
 Two playbacks of the same application must keep distinct IDs.
+The driver checks the mapped **Sources** fields against the most recent
+settings reception before and after closing A. The probe separately
+checks selection, partial copy and full copy in the report preview.
 
 First the driver changes one setting on A at a time, restoring it before
 moving to the next. Gain goes from 0.5 to 0.125 and back, the ceiling
@@ -842,12 +939,18 @@ heading buttons at both widths. At each step, switch the application card betwee
 `pw-dump`, including the left and right levels, received order, direct
 destination and link count. Check the wide headings, full tooltips and
 column order. Expand each playback with the chevron in **Compare** and
-**Details** in **Playbacks**. Verify the channel values, raw positions,
-mute icon and text.
+**Details** in **Playbacks**. Check the selectable mute state and exact
+channel values, received indices, raw positions and mute icon. The drawers
+should omit the full gain, ceiling and mute summary and any duplicate list
+of levels that already fit beside the gauges.
 Each changed setting must yield two rows for A. **Positions**, **Settings
 tracking** and **Links** must show zero and be disabled. **All** must show
 exactly the eight changes. Check each comparison and channel trend under
 the shared table header or repeated **Before** and **After** labels.
+The probe may see either complete layout while GTK allocates a new row.
+Match each **All** row to the filtered event in reverse stimulus order.
+Check its time, playback, title, summary and disclosure exactly, then
+validate the full comparison against the same readings in both views.
 Match the previous and event reading numbers in
 **Reception details** to the worker trace. Check every visible label in
 the expanded disclosure, including unnamed labels. Compare the table,

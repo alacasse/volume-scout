@@ -393,8 +393,12 @@ fn comparison(ui: &Ui, body: &gtk::Box, row: &Row, item: &wire::Evidence) {
         item,
         row.record.order_by_rank.unwrap_or(false),
     );
+    // A lone tracking change already names the transition and setting in
+    // the main title. Other changes can retain evidence after a filter expires.
+    let tracking_only = row.record.filters == [false, false, false, false, false, false, true]
+        && item.tracking.len() == 1;
     for entry in &item.tracking {
-        tracking(tr, &mut grid, entry);
+        tracking(tr, &mut grid, entry, tracking_only);
     }
     let unchanged = tr.plural(
         "Unchanged setting",
@@ -426,24 +430,25 @@ fn comparison(ui: &Ui, body: &gtk::Box, row: &Row, item: &wire::Evidence) {
     grid.finish(body);
 }
 
-fn tracking(tr: Lang, grid: &mut Matrix, event: &wire::Tracking) {
+fn tracking(tr: Lang, grid: &mut Matrix, event: &wire::Tracking, tracking_only: bool) {
     let n = event.affected.len();
-    let title = if n == 1 {
-        event.title.clone()
+    if n == 1 {
+        if !tracking_only {
+            grid.append(&section(&event.title));
+        }
     } else if event.resumed {
-        tr.plural(
+        grid.append(&section(&tr.plural(
             "Tracking resumed for {n} setting",
             "Tracking resumed for {n} settings",
             n,
-        )
+        )));
     } else {
-        tr.plural(
+        grid.append(&section(&tr.plural(
             "Tracking interrupted for {n} setting",
             "Tracking interrupted for {n} settings",
             n,
-        )
-    };
-    grid.append(&section(&title));
+        )));
+    }
     grid.append(&text(&event.note, &["vs-muted", "vs-h-note"]));
     for field in &event.fields {
         let state = |missing: bool| -> gtk::Widget {

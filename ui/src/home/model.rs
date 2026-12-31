@@ -16,21 +16,40 @@ pub(super) fn matches(group: &Group, query: &str) -> bool {
     group.search.contains(query)
 }
 
-pub(super) fn digest(tr: Lang, group: &Group) -> String {
-    let mut notes: Vec<_> = group
+// Use the same stable order as Playbacks, independent of scrolling, window
+// size and the order in which the live readings arrived.
+pub(super) fn markers(tr: Lang, group: &Group, rows: impl Iterator<Item = OpeningId>) -> String {
+    if group.highlights.is_empty() {
+        return String::new();
+    }
+    let facts: BTreeMap<_, _> = group
         .highlights
         .iter()
-        .take(2)
-        .map(|row| format!("#{}\u{a0}{}", row.id, row.facts.join(", ")))
+        .map(|row| (row.id, row.facts.as_slice()))
         .collect();
-    if group.highlights.len() > 2 {
-        notes.push(tr.tr("and others").to_owned());
+    let mut sets: Vec<(&[String], Vec<OpeningId>)> = Vec::new();
+    for id in rows.skip(3) {
+        let Some(&values) = facts.get(&id) else {
+            continue;
+        };
+        if let Some((_, numbers)) = sets.iter_mut().find(|(set, _)| *set == values) {
+            numbers.push(id);
+        } else {
+            sets.push((values, vec![id]));
+        }
     }
-    [notes.join("  ·  ").as_str(), &group.differences]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("   ·   ")
+    if sets.is_empty() {
+        return String::new();
+    }
+    let mut notes = vec![tr.tr("Highlights").to_owned()];
+    for (values, ids) in sets {
+        let mut numbers: Vec<_> = ids.iter().take(2).map(|id| format!("#{id}")).collect();
+        if ids.len() > 2 {
+            numbers.push(format!("+{}", ids.len() - 2));
+        }
+        notes.push(format!("{}\u{a0}{}", numbers.join(", "), values.join(", ")));
+    }
+    notes.join("  ·  ")
 }
 
 pub(super) fn changes(row: &Measurement, pin: Option<&Measurement>) -> [bool; FIELDS] {

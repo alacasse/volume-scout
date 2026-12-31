@@ -1,5 +1,9 @@
 use super::Lang;
-use crate::model::{App, Snapshot};
+use crate::{
+    cards::opening_state,
+    model::{App, Snapshot},
+    profiles::{typed_key, visible},
+};
 use volume_scout_core::{Playback, ProfileStatus, SavedProfile};
 use volume_scout_observer::{Connections, Coverage, Destination, LinkState, NodeKind};
 
@@ -202,19 +206,23 @@ impl Lang {
         self.format(
             self.tr("Saved gain {gain}   ·   {mute}"),
             &[
-                ("gain", self.level(p.gain)),
+                (
+                    "gain",
+                    p.gain
+                        .map_or_else(|| self.level(None), |value| self.exact_level(value)),
+                ),
                 ("mute", self.mute(p.mute).into()),
             ],
         )
     }
 
-    pub fn app_summary(self, app: &App, snapshot: &Snapshot) -> String {
+    pub fn app_summary(self, app: &App, snapshot: &Snapshot, history_failed: bool) -> String {
         let mut summary = match app.open.as_deref() {
             None => return self.tr("Activity unknown").into(),
             Some([]) => self.tr("Inactive").to_owned(),
             Some(open) => return self.count(open.len()),
         };
-        for (profile, owner) in &snapshot.profiles {
+        for (profile, owner) in visible(snapshot, history_failed) {
             if let Some(id) = owner
                 && let Some(index) = app.members.iter().position(|m| m.identity.id == *id)
             {
@@ -232,7 +240,7 @@ impl Lang {
         summary
     }
 
-    pub fn details(self, app: &App, snapshot: &Snapshot) -> String {
+    pub fn details(self, app: &App, snapshot: &Snapshot, history_failed: bool) -> String {
         let mut blocks = Vec::new();
         if let Some(open) = &app.open
             && !open.is_empty()
@@ -261,33 +269,48 @@ impl Lang {
                 lines.push(fields.join("   ·   "));
             }
             if let Some(p) = &member.last {
-                lines.push(self.format(
+                let reading = self.format(
                     self.tr("Last live reading   ·   {reading}"),
                     &[("reading", self.reading(p))],
+                );
+                lines.push(format!(
+                    "{reading}   ·   {}",
+                    opening_state(self, snapshot, p.id)
                 ));
                 lines.push(self.channels(p.channels.as_deref()));
             } else {
                 lines.push(self.tr("No gain reading yet").into());
             }
             lines.push(match member.last_ceiling {
-                Some((opening, value)) => self.format(
-                    self.tr("Last mixing ceiling   ·   Playback #{number}   ·   {ceiling}"),
-                    &[
-                        ("number", opening.0.to_string()),
-                        ("ceiling", self.exact_factor(Some(value))),
-                    ],
+                Some((opening, value)) => format!(
+                    "{}   ·   {}",
+                    self.format(
+                        self.tr("Last mixing ceiling   ·   Playback #{number}   ·   {ceiling}"),
+                        &[
+                            ("number", opening.0.to_string()),
+                            ("ceiling", self.exact_factor(Some(value))),
+                        ],
+                    ),
+                    opening_state(self, snapshot, opening)
                 ),
                 None => self.tr("No ceiling reading yet").into(),
             });
-            for (profile, owner) in &snapshot.profiles {
-                if *owner == Some(id) {
-                    lines.push(format!(
-                        "{}   ·   {}",
-                        self.freshness(snapshot.freshness),
-                        self.saved_levels(profile)
-                    ));
-                    lines.push(self.channels(profile.channels.as_deref()));
+            let mut linked = visible(snapshot, history_failed)
+                .iter()
+                .filter(|(_, owner)| *owner == Some(id))
+                .peekable();
+            if history_failed {
+                lines.push(self.tr("Settings hidden. Restart after fixing the history file so hidden keys can be checked.").into());
+            } else {
+                lines.push(self.freshness(snapshot.freshness).into());
+                if snapshot.freshness != ProfileStatus::Unknown && linked.peek().is_none() {
+                    lines.push(self.tr("No linked saved profile").into());
                 }
+            }
+            for (profile, _) in linked {
+                lines.push(typed_key(&profile.key));
+                lines.push(self.saved_levels(profile));
+                lines.push(self.channels(profile.channels.as_deref()));
             }
             blocks.push(lines.join("\n"));
         }

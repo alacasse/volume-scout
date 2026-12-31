@@ -52,24 +52,13 @@ fn positions(lang: Lang, map: Option<&[String]>) -> String {
     }
 }
 
-pub(super) fn channel_detail(lang: Lang, p: &Playback, map: Option<&[String]>) -> String {
-    let line = lang.format(
+// The drawer labels each meter with its side and original index.
+// Keep the raw position codes even when the comparison uses side names.
+pub(super) fn channel_detail(lang: Lang, map: Option<&[String]>) -> String {
+    lang.format(
         lang.tr("Positions · {positions}"),
         &[("positions", positions(lang, map))],
-    );
-    match stereo(p.channels.as_deref(), map) {
-        Some(([l, r], _)) => {
-            lang.format(
-                lang.tr("Left {left} · Right {right}"),
-                &[
-                    ("left", lang.exact_level(l)),
-                    ("right", lang.exact_level(r)),
-                ],
-            ) + "\n"
-                + &line
-        }
-        None => line,
-    }
+    )
 }
 
 // Compare the input incarnation, channel mapping, multiplicity and actual
@@ -473,7 +462,7 @@ mod tests {
         open[2].gain = Some(0.99999);
         data.positions
             .insert(open[3].id, vec!["UNK".into(), "4".into()]);
-        let result = json!(super::super::group(FR, None, &open, &data));
+        let result = json!(super::super::group(FR, None, &open, &data, false));
         let rows = &result["measurements"];
         assert!(rows[0].get("values").is_none());
         assert_eq!(
@@ -625,10 +614,10 @@ mod tests {
             assert!(!rows[3].identical(&rows[5]));
             assert!(rows[3].changes(Some(&rows[2]))[6]);
         }
-        assert!(!channel_detail(FR, &open[2], None).contains("Gauche"));
-        assert!(
-            channel_detail(FR, &open[2], Some(&data.positions[&open[2].id]))
-                .contains("Gauche 0 · Droite 0,5")
+        assert_eq!(channel_detail(FR, None), "Positions · Inconnues");
+        assert_eq!(
+            channel_detail(FR, Some(&data.positions[&open[2].id])),
+            "Positions · FR · FL"
         );
     }
 

@@ -387,9 +387,6 @@ msgstr "Application, identité ou flux #11"
 msgid "Only known readings are compared. These settings do not establish audibility."
 msgstr "Seules les mesures connues sont comparées. Ces réglages ne permettent pas de savoir ce qu’on entend."
 
-msgid "Identity criteria"
-msgstr "Critères d’identité"
-
 msgid "Last readings"
 msgstr "Dernières mesures"
 
@@ -404,9 +401,6 @@ msgstr "Retirer des favoris"
 
 msgid "Add to favorites"
 msgstr "Ajouter aux favoris"
-
-msgid "Identities and sources"
-msgstr "Identités et sources"
 
 msgid "Left"
 msgstr "Gauche"
@@ -491,8 +485,8 @@ msgstr "Écart"
 msgid "Check"
 msgstr "À vérifier"
 
-msgid "and others"
-msgstr "et d’autres flux"
+msgid "Highlights"
+msgstr "Repères"
 
 msgid "Unmuted"
 msgstr "Sourdine désactivée"
@@ -541,10 +535,6 @@ msgid "Change journal · {name}"
 msgstr "Journal de {name}"
 
 #, python-brace-format
-msgid "Identity #{number}  ·  {label}"
-msgstr "Identité #{number}  ·  {label}"
-
-#, python-brace-format
 msgid "Journal for playback #{opening}"
 msgstr "Journal du flux #{opening}"
 
@@ -577,12 +567,12 @@ msgid "{playback} · Mixing ceiling {ceiling}"
 msgstr "{playback} · Plafond de mixage {ceiling}"
 
 #, python-brace-format
-msgid "Gain {gain}  ·  Ceiling {ceiling}  ·  {mute}"
-msgstr "Gain {gain}  ·  Plafond {ceiling}  ·  {mute}"
+msgid "Ch. {index}"
+msgstr "Can. {index}"
 
 #, python-brace-format
-msgid "Channels  {values}"
-msgstr "Canaux  {values}"
+msgid "Received levels  {values}"
+msgstr "Niveaux reçus  {values}"
 
 #, python-brace-format
 msgid "Reference #{opening} · No longer available."
@@ -667,6 +657,12 @@ msgstr "Actualiser"
 
 msgid "Your audio system can reuse saved settings when playback starts. Several applications can share a setting."
 msgstr "Votre système audio peut réutiliser un réglage au début d’une lecture. Plusieurs applications peuvent partager le même réglage."
+
+msgid "Free search"
+msgstr "Recherche libre"
+
+msgid "Free search. Typing clears the selected criterion."
+msgstr "Recherche libre. Saisir du texte désactive le critère sélectionné."
 
 msgid "Search saved settings"
 msgstr "Rechercher les réglages mémorisés"
@@ -870,3 +866,76 @@ msgstr "{channel} · Le niveau baisse"
 
 msgid "An index identifies the position in the list, not a speaker."
 msgstr "Le rang indique seulement la position dans la liste."
+
+msgid "Copy report…"
+msgstr "Copier le rapport…"
+
+msgid "Sources report"
+msgstr "Rapport des sources"
+
+msgid "Back to Sources"
+msgstr "Retour à Sources"
+
+msgid "Copy full report"
+msgstr "Copier le rapport complet"
+
+msgid "Identity label"
+msgstr "Libellé de l’identité"
+
+msgid "Name"
+msgstr "Nom"
+
+msgid "Binary"
+msgstr "Binaire"
+
+msgid "Identifier"
+msgstr "Identifiant"
+
+msgid "Open playbacks"
+msgstr "Flux ouverts"
+
+#, python-brace-format
+msgid "Identity #{number}"
+msgstr "Identité nº {number}"
+
+#, python-brace-format
+msgid "#{number}"
+msgstr "nº {number}"
+
+msgid "No linked saved profile"
+msgstr "Aucun profil lié"
+
+msgid "Last complete scan"
+msgstr "Dernier relevé complet"
+
+msgid "No complete scan"
+msgstr "Aucun relevé complet"
+
+msgid "Outdated · Last complete scan"
+msgstr "Données périmées · Dernier relevé complet"
+
+msgid "Settings hidden because history could not be read."
+msgstr "Réglages masqués, car la lecture de l’historique a échoué."
+
+msgid "No reading"
+msgstr "Aucune mesure"
+
+msgctxt "mute"
+msgid "On"
+msgstr "Activée"
+
+msgid "activity unknown"
+msgstr "activité inconnue"
+
+msgid "open"
+msgstr "ouvert"
+
+msgid "closed"
+msgstr "fermé"
+
+#, python-brace-format
+msgid "Playback #{number} · {state}"
+msgstr "Flux nº {number} · {state}"
+
+msgid "No criteria available"
+msgstr "Aucun critère disponible"

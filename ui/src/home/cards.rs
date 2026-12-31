@@ -1,6 +1,6 @@
 //! App IDs own disclosure state and actions, even while a filter hides a card.
-use super::{Columns, Comparison, digest, disclosure, lookup, matches, section, show, wrapping};
-use crate::{Intent, Journal, Ui, common::accessible_label, i18n::Lang, wire};
+use super::{Columns, Comparison, disclosure, matches, show, sources::Sources, wrapping};
+use crate::{Intent, Journal, Ui, common::accessible_label, wire};
 use gtk::{
     Orientation::{Horizontal, Vertical},
     prelude::*,
@@ -44,7 +44,13 @@ impl Cards {
         }
     }
 
-    pub(super) fn update(&mut self, frame: &Rc<wire::Update>, show_all: bool, query: &str) {
+    pub(super) fn update(
+        &mut self,
+        frame: &Rc<wire::Update>,
+        show_all: bool,
+        query: &str,
+        filter: &gtk::ToggleButton,
+    ) {
         let data = &frame.snapshot;
         let query = if show_all {
             query.trim().to_lowercase()
@@ -55,12 +61,17 @@ impl Cards {
         let unknown = data.unattributed.as_deref().unwrap_or_default();
         let mut visible = !unknown.is_empty() && matches(group, &query);
         self.unattributed.root.set_visible(visible);
-        self.unattributed.readings(self.ui.tr, None, unknown, group);
+        self.unattributed.readings(None, unknown, group);
 
         let present: HashSet<_> = data.apps.iter().map(|app| app.id).collect();
         self.rows.retain(|id, card| {
             let keep = present.contains(id);
             if !keep {
+                // Move focus before GTK tries to select the next card's
+                // summary while the previous focus widget is being removed.
+                if card.root.is_mapped() && card.root.focus_child().is_some() {
+                    filter.grab_focus();
+                }
                 self.root.remove(&card.root);
             }
             keep
@@ -80,7 +91,7 @@ impl Cards {
             });
             // A reference can disappear and be replaced while its card is hidden.
             card.root.set_visible(include);
-            card.update(&self.ui, app, frame.editable);
+            card.update(&self.ui, app, frame);
         }
         let text: &str = match &group.empty_text {
             Some(empty) if !visible && !query.is_empty() => &empty.search,
@@ -128,6 +139,7 @@ impl Card {
         info.append(&title);
         let status = wrapping("");
         status.set_widget_name("home-status");
+        status.set_selectable(true);
         status.set_halign(gtk::Align::Start);
         status.add_css_class("vs-muted");
         info.append(&status);
@@ -147,6 +159,8 @@ impl Card {
         });
         banner.append(&gtk::Image::from_icon_name("dialog-information-symbolic"));
         let differences = wrapping("");
+        differences.set_widget_name("home-differences");
+        differences.set_selectable(true);
         differences.set_hexpand(true);
         banner.append(&differences);
         differences
@@ -171,9 +185,9 @@ impl Card {
         }
     }
 
-    fn update(&mut self, ui: &Ui, app: &wire::Application, editable: bool) {
+    fn update(&mut self, ui: &Ui, app: &wire::Application, frame: &wire::Update) {
         if let Some(controls) = &mut self.controls {
-            controls.update(ui, app, editable);
+            controls.update(ui, app, frame);
         }
         for style in ["vs-amber", "vs-pill"] {
             if app.open.is_none() {
@@ -183,7 +197,6 @@ impl Card {
             }
         }
         self.readings(
-            ui.tr,
             Some(app),
             app.open.as_deref().unwrap_or_default(),
             &app.group,
@@ -192,13 +205,12 @@ impl Card {
 
     fn readings(
         &self,
-        tr: Lang,
         owner: Option<&wire::Application>,
         playbacks: &[wire::Playback],
         group: &wire::Group,
     ) {
         show(&self.status, &group.summary);
-        show(&self.differences, &digest(tr, group));
+        show(&self.differences, &group.differences);
         self.comparison.update(owner, playbacks, group);
         self.live.set_visible(!playbacks.is_empty());
     }
@@ -235,9 +247,7 @@ fn app_icon(root: &gtk::Box, owner: Option<&wire::Application>, name: &str) -> g
 struct AppControls {
     star: gtk::Button,
     favorite: Rc<Cell<bool>>,
-    identities: gtk::Box,
-    sections: Vec<Source>,
-    report: gtk::Label,
+    sources: Sources,
 }
 
 impl AppControls {
@@ -302,29 +312,16 @@ impl AppControls {
         sources.add_css_class("vs-accent");
         controls.append(&sources);
         footer.append(&drawer);
-        let identities = gtk::Box::new(Vertical, 10);
-        drawer.append(&identities);
-        let report = wrapping("");
-        report.set_widget_name("home-report");
-        report.set_selectable(true);
-        report.add_css_class("caption");
-        report.set_margin_top(8);
-        let expander = gtk::Expander::new(Some(ui.tr.tr("Identities and sources")));
-        expander.set_child(Some(&report));
-        drawer.append(&expander);
-        drawer.append(&lookup(ui, Some(app), None));
         Self {
             star,
             favorite,
-            identities,
-            sections: Vec::new(),
-            report,
+            sources: Sources::new(ui, app, &drawer),
         }
     }
 
-    fn update(&mut self, ui: &Ui, app: &wire::Application, editable: bool) {
+    fn update(&mut self, ui: &Ui, app: &wire::Application, frame: &wire::Update) {
         self.favorite.set(app.favorite);
-        self.star.set_sensitive(editable && !ui.saving());
+        self.star.set_sensitive(frame.editable && !ui.saving());
         let icon = if app.favorite {
             "starred-symbolic"
         } else {
@@ -343,82 +340,6 @@ impl AppControls {
             accessible_label(&self.star, tip);
         }
 
-        for section in self
-            .sections
-            .drain(app.members.len().min(self.sections.len())..)
-        {
-            self.identities.remove(&section.root);
-        }
-        for (index, member) in app.members.iter().enumerate() {
-            if index == self.sections.len() {
-                let section = Source::new(ui.tr);
-                self.identities.append(&section.root);
-                self.sections.push(section);
-            }
-            self.sections[index].update(ui.tr, index + 1, member);
-        }
-        show(&self.report, &app.details);
-    }
-}
-
-struct Source {
-    root: gtk::Box,
-    identity: gtk::Label,
-    criteria: gtk::Label,
-    readings: gtk::Label,
-    saved: gtk::Label,
-}
-
-impl Source {
-    fn new(tr: Lang) -> Self {
-        let root = gtk::Box::new(Vertical, 6);
-        let identity = wrapping("");
-        identity.set_selectable(true);
-        identity.add_css_class("heading");
-        root.append(&identity);
-        let grid = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .min_children_per_line(1)
-            .max_children_per_line(3)
-            .column_spacing(4)
-            .row_spacing(4)
-            .build();
-        root.append(&grid);
-        let field = |title: &str, icon: &str| {
-            let (panel, _) = section(title, icon);
-            panel.set_size_request(220, -1);
-            let text = wrapping("");
-            text.set_max_width_chars(27);
-            text.set_selectable(true);
-            panel.append(&text);
-            let child = gtk::FlowBoxChild::new();
-            child.set_child(Some(&panel));
-            child.set_focusable(false);
-            grid.insert(&child, -1);
-            text
-        };
-        let criteria = field(tr.tr("Identity criteria"), "system-search-symbolic");
-        let readings = field(tr.tr("Last readings"), "document-open-recent-symbolic");
-        let saved = field(tr.tr("Saved settings"), "document-save-symbolic");
-        Self {
-            root,
-            identity,
-            criteria,
-            readings,
-            saved,
-        }
-    }
-
-    fn update(&self, tr: Lang, number: usize, member: &wire::Member) {
-        show(
-            &self.identity,
-            &tr.fmt(
-                "Identity #{number}  ·  {label}",
-                &[("number", &number), ("label", &member.label)],
-            ),
-        );
-        show(&self.criteria, &member.criteria_text);
-        show(&self.readings, &member.last_readings);
-        show(&self.saved, &member.saved_text);
+        self.sources.update(ui.tr, app, frame);
     }
 }

@@ -311,10 +311,6 @@ msgstr "Dernières valeurs avant l’interruption"
 msgid "Left"
 msgstr "Gauche"
 
-#, python-brace-format
-msgid "Left {left} · Right {right}"
-msgstr "Gauche {left} · Droite {right}"
-
 msgid "Left · Right"
 msgstr "Gauche · Droite"
 
@@ -773,9 +769,8 @@ msgstr "plafond de {value}"
 msgid "closed playback"
 msgstr "lecture fermée"
 
-#, python-brace-format
-msgid "gain {gain}"
-msgstr "gain {gain}"
+msgid "gain 0×"
+msgstr "gain 0×"
 
 #, python-brace-format
 msgid "gain {value}"
@@ -799,9 +794,6 @@ msgstr "lecture ouverte"
 
 msgid "unknown"
 msgstr "inconnu"
-
-msgid "zero gain without mute"
-msgstr "gain nul sans sourdine"
 
 #, python-brace-format
 msgid "{count} destination"

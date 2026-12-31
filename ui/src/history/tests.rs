@@ -638,9 +638,21 @@ fn check_parallel(h: &View) {
         };
         sample.record.links = Some(links.clone());
         show(h, &[sample.clone(), interruption()]);
+        if resumed {
+            assert_eq!(
+                named(&h.detail.inspector.body, "history-link-context"),
+                ["Observed at resumption · 2"]
+            );
+        }
         assert_eq!(
             named(&h.detail.inspector.technical, "history-link-ports"),
             expected
+        );
+        assert!(
+            labels(&h.detail.inspector.technical)
+                .iter()
+                .filter(|l| l.widget_name() == "history-link-ports")
+                .all(|l| l.is_selectable())
         );
         assert_eq!(find(&h.shown.borrow(), expected.last().unwrap()), 1);
         assert_eq!(find(&h.shown.borrow(), "FL [1] → FL [2] · Paused"), 0);
@@ -806,8 +818,15 @@ fn links_and_reflow() {
     assert!(exp.has_focus());
     assert_eq!(
         named(&inspector.body, "history-link-context"),
-        ["Observed at resumption · 0", "No visible links"]
+        ["No visible links"]
     );
+    assert_eq!(
+        named(&inspector.body, "history-link-title"),
+        ["Link tracking resumed"]
+    );
+    for query in ["Observed at resumption · 0", "No visible links"] {
+        assert_eq!(find(&h.shown.borrow(), query), 1);
+    }
     h.controls.search.set_text("");
     check_parallel(h);
     show(h, &[interruption()]);
@@ -906,6 +925,53 @@ fn check_settings(h: &View) {
             .collect::<Vec<_>>();
         assert!(icons.iter().any(|s| s == "audio-volume-muted-symbolic"));
         assert!(icons.iter().any(|s| s == "dialog-question-symbolic"));
+        let plural = if resumed {
+            "Tracking resumed for 2 settings"
+        } else {
+            "Tracking interrupted for 2 settings"
+        };
+        assert!(texts(body).contains(&plural.into()));
+    }
+    let mut transitions = vec![];
+    for (resumed, title) in [(false, "Tracking interrupted"), (true, "Tracking resumed")] {
+        item.tracking = vec![Tracking {
+            resumed,
+            title: title.into(),
+            note: "Observation gap".into(),
+            fields: vec![field(Field::Gain, "Gain", "0×", None)],
+            values: vec![],
+            affected: vec!["Gain".into()],
+        }];
+        transitions.push(item.tracking[0].clone());
+        item.title = format!("{title} · Gain");
+        item.main = vec![item.title.clone()];
+        item.notes.clear();
+        sample.record.comparison = Some(item.clone());
+        show(h, &[sample.clone()]);
+        assert_eq!(named(body, "history-setting-title"), [item.title.as_str()]);
+        assert!(!texts(body).contains(&title.into()));
+        assert!(texts(body).contains(&"Observation gap".into()));
+        assert!(texts(body).contains(&"0×".into()));
+        assert_eq!(find(&h.shown.borrow(), &item.title), 1);
+
+        let mut mixed = sample.clone();
+        mixed.record.filters[1] = true;
+        let change = mixed.record.comparison.as_mut().unwrap();
+        change.title = "Ceiling fell".into();
+        change
+            .pairs
+            .push(pair("Ceiling", "10×", "1×", Setting::Ceiling(())));
+        show(h, &[mixed]);
+        assert!(texts(body).contains(&title.into()));
+    }
+    transitions[1].fields = vec![field(Field::Mute, "Mute", "Off", Some(false))];
+    transitions[1].affected = vec!["Mute".into()];
+    item.title = "Some readings stopped, others resumed".into();
+    item.tracking = transitions;
+    sample.record.comparison = Some(item.clone());
+    show(h, &[sample.clone()]);
+    for heading in ["Tracking interrupted", "Tracking resumed"] {
+        assert!(texts(body).contains(&heading.into()));
     }
     item.tracking.clear();
     item.missing_fields = vec![field(Field::Mute, "Unknown control", "Unknown", None)];

@@ -288,6 +288,9 @@ impl Panel {
     }
 
     fn switch(&self, intent: Intent, frame: &Rc<wire::Update>) -> Option<gtk::Widget> {
+        if self.page.get() == Page::Profiles {
+            self.profiles.remember_focus();
+        }
         let context = matches!(intent, Intent::Journal(_) | Intent::Lookup(_));
         let mut restore = None;
         if context {
@@ -328,6 +331,8 @@ impl Panel {
         self.nav.back.set_visible(context);
         if context {
             self.nav.back.grab_focus();
+        } else if next == Page::Profiles {
+            self.profiles.restore_focus();
         }
         restore
     }

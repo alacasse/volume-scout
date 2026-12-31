@@ -5,6 +5,7 @@ mod comparison;
 mod matrix;
 mod model;
 mod reading;
+mod sources;
 #[cfg(test)]
 mod tests;
 mod widgets;
@@ -19,13 +20,14 @@ use cards::Cards;
 use comparison::Comparison;
 use gtk::Orientation::{Horizontal as H, Vertical as V};
 use matrix::Matrix;
-use model::{digest, matches};
+use model::matches;
 use std::{cell::RefCell, rc::Rc};
 use widgets::*;
 
 pub(crate) struct Home {
     ui: Ui,
     root: adw::BreakpointBin,
+    main: gtk::ToggleButton,
     all: gtk::ToggleButton,
     search: gtk::SearchEntry,
     inventory: Notice,
@@ -156,6 +158,7 @@ impl Home {
         Self {
             ui,
             root,
+            main,
             all,
             search,
             inventory,
@@ -191,8 +194,9 @@ impl Home {
             self.scroll.set_vadjustment(Some(position));
             self.search.set_visible(all);
         }
+        let filter = if all { &self.all } else { &self.main };
         self.cards
             .borrow_mut()
-            .update(&frame, all, &self.search.text());
+            .update(&frame, all, &self.search.text(), filter);
     }
 }

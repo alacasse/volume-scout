@@ -75,7 +75,15 @@ fn empty_scans(ui: &Ui) {
             let empty = Rc::new(frame);
             view.navigate(request.clone(), empty.clone());
             view.update(empty);
-            assert!(!page.header.find.get_visible() && !page.header.search.get_visible());
+            assert_eq!(page.header.find.get_visible(), request.is_some());
+            assert_eq!(page.header.search.get_visible(), request.is_some());
+            assert_eq!(
+                page.context.missing_key.get_visible(),
+                request == Some(opening())
+            );
+            if request.is_some() {
+                assert!(!page.context.reason.get_visible());
+            }
             assert!(!page.header.count.get_visible() && !page.columns.get_visible());
             assert!(!page.list.get_visible() && !page.note.get_visible());
             assert_eq!(page.context.card.get_visible(), request.is_some());
@@ -93,7 +101,7 @@ fn empty_scans(ui: &Ui) {
                     && page.note.get_visible()
             );
             if request == Some(opening()) {
-                assert_eq!(page.header.search.text(), NAME);
+                assert!(page.header.search.text().is_empty());
                 assert_eq!(shown(page), [NAME]);
             } else {
                 assert_eq!(page.header.search.text(), "");
@@ -225,16 +233,45 @@ fn zen(view: &Profiles) {
         for (index, expected, amount) in [(0, ZEN, name), (1, APP, id)] {
             page.context.buttons.borrow()[index].1.emit_clicked();
             assert_eq!(shown(page), [expected]);
+            assert!(page.header.search.text().is_empty());
+            assert_eq!(page.context.active.borrow().as_deref(), Some(expected));
             assert_eq!(
                 page.rows.borrow()[index].values[3].text(),
                 format!("{amount}×")
             );
         }
     }
-    page.context.all.emit_clicked();
-    page.header.search.set_text(" ZÉN ");
+    let entry = &page.header.search;
+    entry.set_text(" ZÉN ");
+    assert!(page.context.active.borrow().is_none());
+    assert!(
+        page.context
+            .buttons
+            .borrow()
+            .iter()
+            .all(|(_, button)| !button.is_active())
+    );
+    assert!(page.hint.text().contains("does not prove"));
     assert_eq!(shown(page), [ZEN, APP, "media.name:Zen"]);
     assert_eq!(page.rows.borrow()[2].values[5].text(), "0 · 1");
+    frame
+        .snapshot
+        .profiles
+        .push(setting("application.name:Zen Labs"));
+    view.update(Rc::new(frame));
+    entry.set_text(ZEN);
+    assert_eq!(shown(page), [ZEN, "application.name:Zen Labs"]);
+    assert!(page.context.active.borrow().is_none());
+    page.context.buttons.borrow()[0].1.emit_clicked();
+    assert_eq!(shown(page), [ZEN]);
+    assert!(entry.text().is_empty());
+    assert_eq!(
+        page.hint.text(),
+        "Levels follow file order. Channel positions are unknown."
+    );
+    entry.emit_by_name::<()>("stop-search", &[]);
+    assert_eq!(shown(page).len(), 4);
+    assert!(page.context.active.borrow().is_none());
 }
 
 #[test]
@@ -262,7 +299,11 @@ fn search_and_refresh() {
         assert_eq!(shown(page).len(), 3);
         let position = page.scroll.vadjustment();
         wait_for(|| position.upper() - position.page_size() > 50.0);
+        entry.grab_focus();
+        entry.select_region(1, 3);
+        settle();
         position.set_value(45.);
+        view.remember_focus();
         view.navigate(Some(opening()), Rc::new(frame.clone()));
         assert_ne!(page.scroll.vadjustment(), position);
         assert_eq!(shown(page), [NAME]);
@@ -276,11 +317,31 @@ fn search_and_refresh() {
         assert_eq!(page.context.reason.text(), "Free search");
         wait_for(|| page.context.card.is_mapped() && page.context.card.width() > 0);
         view.navigate(None, Rc::new(frame.clone()));
+        view.restore_focus();
         wait_for(|| !page.context.card.is_mapped() && page.scroll.vadjustment() == position);
         settle();
         assert_eq!(position.value(), 45.);
         assert_eq!(entry.text(), "tele");
+        assert_eq!(entry.selection_bounds(), Some((1, 3)));
+        assert!(entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN));
         assert_eq!(shown(page).len(), 3);
+        // The same row can stay focused across a direct return while
+        // the user selects a different substring in the lookup.
+        let key = page.rows.borrow()[0].values[2].clone();
+        assert!(key.grab_focus());
+        settle();
+        key.select_region(0, 5);
+        settle();
+        view.remember_focus();
+        view.navigate(Some(opening()), Rc::new(frame.clone()));
+        key.select_region(6, 9);
+        settle();
+        assert_eq!(key.selection_bounds(), Some((6, 9)));
+        view.navigate(None, Rc::new(frame.clone()));
+        view.restore_focus();
+        settle();
+        assert!(key.has_focus());
+        assert_eq!(key.selection_bounds(), Some((0, 5)));
         view.navigate(Some(opening()), Rc::new(frame.clone()));
         frame.snapshot.profiles.remove(0);
         let app = &mut frame.snapshot.apps[0];
@@ -290,13 +351,28 @@ fn search_and_refresh() {
             .exact_reasons
             .insert(NAME.into(), "No exact match".into());
         view.update(Rc::new(frame.clone()));
-        assert_eq!(entry.text(), NAME);
+        assert!(entry.text().is_empty());
+        assert!(page.context.buttons.borrow()[0].1.is_active());
         assert_eq!(page.context.reason.text(), "No exact match");
         assert!(shown(page).is_empty());
+        assert!(!page.header.count.get_visible());
+        let missing = &page.context.missing_key;
+        assert!(missing.is_mapped() && missing.is_selectable());
+        assert_eq!(missing.text(), NAME);
+        assert!(missing.grab_focus());
+        settle();
+        missing.select_region(0, -1);
+        settle();
+        assert_copy(&window, missing, NAME);
+        entry.grab_focus();
+        entry.set_text("unmatched");
+        assert!(page.header.count.is_mapped());
         assert_eq!(
             page.header.count.text(),
             "No visible settings match this search."
         );
+        assert!(!missing.is_mapped());
+        page.context.buttons.borrow()[0].1.emit_clicked();
         frame.snapshot.apps[0].open = Some(vec![]);
         view.update(Rc::new(frame.clone()));
         assert_eq!(entry.text(), "");
@@ -389,7 +465,7 @@ fn palette_and_search(
                 );
                 assert_eq!(key.selection_bounds(), Some((2, 11)));
                 assert_eq!(position.value(), offset);
-                assert_eq!(page.header.search.text(), NAME);
+                assert!(page.header.search.text().is_empty());
                 assert_eq!(shown(page), [NAME]);
                 assert!(page.context.buttons.borrow()[0].1.is_active());
                 assert_eq!(page.header.count.text(), "1 réglage visible");
@@ -399,7 +475,11 @@ fn palette_and_search(
                     .unwrap()
                     .downcast::<gtk::Label>()
                     .unwrap();
-                assert!(hint.text().contains("ne suffit pas"));
+                assert!(!hint.text().contains("ne suffit pas"));
+                assert!(
+                    hint.text()
+                        .contains("Les niveaux suivent l’ordre du fichier.")
+                );
             }
         }
     }

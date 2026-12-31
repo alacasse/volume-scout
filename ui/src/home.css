@@ -24,6 +24,7 @@
 .vs-cards #compare-gain { font-weight: 650; }
 .vs-cards #compare-headings button { font-size: 0.86em; }
 .vs-cards .vs-cell.vs-amber { font-weight: 700; }
+.vs-high-contrast .vs-cards .vs-mark.vs-amber,
 .vs-high-contrast .vs-cards .vs-cell.vs-amber { text-decoration-line: underline; }
 
 .vs-panel.vs-light:not(.vs-high-contrast) .vs-cards .card {
@@ -108,3 +109,9 @@
 
 .vs-panel.vs-high-contrast .vs-cards .vs-meter-track { color: alpha(currentColor, 0.22); }
 .vs-panel.vs-high-contrast .vs-cards .vs-meter-track .vs-meter { color: @window_fg_color; }
+.vs-cards .vs-source-factor { font-size: 1.17em; font-weight: 650; }
+.vs-cards .vs-source-group + .vs-source-group {
+    border-top: 1px solid alpha(currentColor, .25);
+    padding-top: 12px;
+}
+.vs-high-contrast .vs-cards .vs-source-group + .vs-source-group { border-top-color: currentColor; }
