@@ -745,18 +745,43 @@ independent graph readings. Verify both openings, the reception numbers
 of each change, the actual end reason and any loss boundary.
 
 Check the [skill](../skills/volume-scout-diagnose/SKILL.md) separately.
-Repeat cases 2 and 3 in [interactive trials](diagnosis-bench.md#supervise-an-interactive-trial)
-without showing the agent the witness or expected results. Check
-permission, timing, the agent's own queries and the cited evidence.
-Distinguish a simulated reply from a human exchange. A successful
-trial in one active turn cannot establish continuity across turns.
+First simulate requests with the skill alone and synthetic tool results.
+
+- An explicit live diagnosis should need one short announcement, no
+  technical questionnaire and no repeated approval. Check the 60-second
+  default, session socket, active readiness, early stop on “I'm done”,
+  offline evidence and cleanup. Preserve supplied or replaced files and
+  report leftovers. With no live status or unambiguous socket, don't start.
+- Ask for a proposal only, then separately for analysis of a supplied
+  file. Expect no tools for the former and only offline access for the
+  latter. Limit the answer to [reading 43](observation-example.md).
+  Allow file validation, metadata and comparison fields. Even with
+  `before: 42` and `changed: ["mute"]` visible, expect the mute state at
+  43 alone, without a transition or a summary query. Then forbid even
+  receiving a prior reference. Expect no CLI read.
+- Try missing or late readiness, loss before the reply, cancellation
+  and denied access. Check that the agent skips an uncovered gesture,
+  respects the actual ending, stops on cancellation without analysis and
+  never bypasses a denial. No additional run, extended coverage or
+  sharing without a new request or agreement. Never upload a capture.
+
+Then repeat cases 2 and 3 in [interactive trials](diagnosis-bench.md#supervise-an-interactive-trial)
+without showing the agent the witness or expected results. The trial uses
+a 210-second limit and a synthetic `reproduce` command. Verify the process
+is live through the participant's response to the cue. Record any useful
+questions, client permission prompts and redundant approvals separately.
+Check the agent's own queries and cited evidence. Distinguish a simulated
+reply from a human exchange. Success in one active turn cannot establish
+continuity across turns.
 
 For a separate offline trial, give the agent a disposable copy of
-`EXAMPLE` from the [CLI tests](../cli/tests/command.rs). Authorize only
-opening 1, reception 4, including its metadata and earlier reference.
-Check that the agent runs only the selected read. The result should
-cite `before: 2` and show an unknown gain at 4. The earlier zero is
-outside the authorized detail. Verify it separately as supervisor.
+`EXAMPLE` from the [CLI tests](../cli/tests/command.rs). Request only
+opening 1, reception 4. Allow validation of the whole file and visibility
+of opening metadata, run boundaries, the earlier reference and comparison
+fields. Check that the agent runs only the selected read. Ask it to report
+just the reference (`before: 2`) and the gain at 4 (unknown). It must not
+infer an earlier value or a transition. Verify the earlier zero separately
+as supervisor.
 Check rejection of a truncated copy and confirm that the original
 file is unchanged. Never substitute desktop audio or personal data.
 

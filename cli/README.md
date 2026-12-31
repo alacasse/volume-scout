@@ -22,15 +22,22 @@ cli/target/debug/volume-scout-diagnose --help
 
 ## Capture with permission
 
-Get consent for observation **and** retention first. A capture covers all
-visible playback openings and their reported settings during the interval.
-It can reveal activity even without application names. It contains local
+An explicit request to diagnose a live symptom covers one short read-only
+observation, temporary storage and ordinary analysis in the same conversation.
+The [skill](../skills/volume-scout-diagnose/SKILL.md) announces the check,
+selects the session socket and defaults to 60 seconds and 4 MiB. Respect
+client permissions and any narrower request. Advice alone needs no command.
+A request about an existing file stays offline.
+
+A capture covers all visible playback openings and their reported settings
+during the interval. It can reveal unrelated activity. It contains local
 opening and reception numbers, elapsed milliseconds, inventory readiness,
 closures, readings and the reason observation ended. No audio samples, raw
 events, stream addresses, device names or sender identities are saved.
-The CLI does not upload data. An agent may send arguments, paths, errors
-and results to a hosted model. Obtain separate permission before exposing
-any of them, including the readiness and end signals.
+The CLI does not upload data. Explain that arguments, paths, errors and
+results can reach a hosted model, including readiness and end signals.
+Don't upload the file. Get agreement before extending the task or
+sharing with anyone else.
 
 Use a trusted private directory outside the repository. Supply a specific
 absolute Unix socket path. There is no automatic socket lookup or retry.
@@ -78,16 +85,22 @@ example, a successful discovery and a subsequent manual stop could emit
   withdrawals. It is flushed and synced before `end`. An error can leave
   no file or an incomplete file. On stdout failure a valid file can still
   exist. Diagnostics on stderr are separate from the JSON protocol.
-- The CLI never deletes the file or marker. On cancellation, stop without
-  analyzing. After exit, follow the [agreed retention plan](../docs/diagnosis.md#remove-the-local-files)
-  even if capture failed. Leave supplied files alone.
+- The CLI never deletes the file or marker. On refusal or cancellation,
+  stop without analyzing. Otherwise, on completion stop promptly and read
+  the finished file. After verified exit and use, the agent defaults to
+  [removing its own temporary files](../docs/diagnosis.md#remove-the-local-files)
+  even after failure. Respect requests to keep the file and always
+  preserve supplied files.
 
 ## Read offline
 
-Use the agreed form directly. For permission limited to one interval,
-use only the last form below with references from the same capture.
-The range limits readings. Opening metadata and run boundaries remain
-visible, and `before` can point outside the range.
+For an unrestricted diagnosis, use the summary and verify claims with
+detail. For a request limited to one opening or interval, go directly
+to the corresponding filtered form with references from that file.
+The CLI validates the whole file. Filtering limits returned readings.
+Opening metadata, run boundaries, an earlier `before` reference and
+comparisons with it may still be visible. If that exceeds the allowed
+access or output, skip the call. Never base claims on excluded readings.
 
 ```text
 volume-scout-diagnose read --input FILE

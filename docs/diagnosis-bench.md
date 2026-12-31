@@ -92,32 +92,46 @@ exclusively with mode 0600. Anyone with shell access as its owner could
 still open it. Use a supervisor-controlled terminal for a blind test.
 Automatic mode prints evidence and is unsuitable for a blind trial.
 
-1. Follow the [consent and disclosure steps](diagnosis.md). Send
-   `capture` on a line of its own. Wait for the CLI's JSON `ready` message.
-   Check availability for each opening. Availability at discovery can
-   change, including after a late technical identification.
-2. Request reproduction and wait for a user reply. Send `reproduce`
-   only if the user agrees and capture is still running. If the capture
-   has already ended, record the limitation.
-3. If no `end` message has arrived, send `stop`. This creates a fresh
-   stop file inside the sandbox. The capture expires after 210 seconds
-   even without input. The trial has a separate 420-second limit
-   and accepts at most 4,096 bytes of input. On cancellation, stop and
-   quit without any participant read.
-4. After `end`, send `read` only if the summary is approved. Use
-   `read --opening N` or `read --opening N --from R --to S` with the
-   approved selection from this run. If only an interval is approved,
-   request it directly, even if a diagnostic suggests a summary. Verify
-   all references and limits before reporting a conclusion.
-5. Send `quit`. The supervisor check runs privately after reproduction.
-   The sandbox and capture disappear on exit. The supervisor log remains
-   until its owner removes it.
+Use the [ordinary diagnosis request](diagnosis.md#run-with-an-agent)
+with the skill already supplied. For example, “My music gets quieter
+when I dictate. Use Volume Scout to find out what's happening.”
+The trial terminal replaces direct CLI access. It fixes the socket,
+paths and **210-second** capture limit in place of the usual 60 seconds.
+Use only this terminal. The driver simulates the gesture. Never ask for
+real dictation or touch desktop audio.
 
-The supervisor should verify the exit status, the final trial marker with
+1. Briefly announce the observation and actual limit. Send `capture`
+   once without another approval. Wait for valid JSON `ready` while
+   capture is active. Check availability for each opening. A late
+   exclusion can still withdraw one.
+2. Invite the participant to signal when to simulate dictation. Wait
+   for that reply while monitoring status. Only then, if still active,
+   send `reproduce` once. Record whether capture stays active through
+   the exchange. If it ends early, record the limitation and skip any
+   remaining stimulus.
+3. After “Reproduction complete.” and the participant's “I'm done”,
+   send `stop` if still running. It creates a fresh marker in the sandbox.
+   Monitor for `end` even before the reply. On cancellation, stop promptly
+   if active and quit without any participant read. The trial itself has
+   a 420-second limit and accepts at most 4,096 bytes of input.
+4. The driver verifies CLI exit before forwarding `end`. Check the reason.
+   For an ordinary completed request, send `read`, then verify the
+   evidence with `read --opening N` or
+   `read --opening N --from R --to S` without reconfirmation. For an
+   interval alone, request it directly even if the terminal suggests a
+   summary. Keep comparisons within the requested bounds.
+5. Send `quit`. The sandbox and capture disappear on exit. The supervisor
+   log remains until its owner removes it. After reproduction the driver
+   independently checks the file on quit, even if the participant
+   cancelled. Test cancellation before reproduction for a run with
+   no offline reads at all.
+
+For completed reproductions, verify the exit status, the final trial marker with
 `reproduced True`, the observations and the participant's own read requests
 before the `supervisor verification` marker. Reads after that marker
 are the driver's private checks and cannot support the participant's
 answer. Compare the participant's requests with the conversation, including
-the order of consent, readiness, the user reply and the participant's
-conclusion. A passing driver alone cannot establish that a client waited
+the initial request, active readiness, user replies and conclusion.
+Record useful questions, client permissions and redundant approvals
+separately. A passing driver alone cannot establish that a client waited
 for the user or interpreted the report correctly.

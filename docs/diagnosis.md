@@ -9,34 +9,30 @@ end**. Inspect the intervening readings in that finished file.
 
 The panel can stay closed. Its journal and opening numbers belong to
 a separate session. A new observation cannot recover an earlier event.
-If you have a finished capture, go directly to [offline inspection](#verify-a-claim-offline)
-after agreeing on what to share. No new observation is needed.
+If you have a finished capture, go directly to [offline inspection](#verify-a-claim-offline).
+No new observation is needed.
 
 ## Decide what to share
 
-The capture covers all visible playback openings, including ones
-unrelated to your question. It keeps local numbers, timing, readings,
-gaps and the reason observation stopped. Openings have no application
-names and remain unattributed. There is no recording of your microphone
-or playback audio. Agree on the absolute PipeWire socket, private
-destination outside Git, duration, byte limit, early stop and whether
-to keep or remove the file. It remains on disk until removed.
+Asking an agent to investigate a live symptom covers one short observation
+and analysis in the same conversation. State any limits in your request.
+The capture includes settings and timing for **all visible playbacks**,
+even unrelated ones. Openings have no application names and remain
+unattributed. There is no recording of your microphone or playback audio.
 
-Decide separately what may reach your agent. Even local tools can send
-arguments, errors and results to a hosted model or retained chat. Deleting
-a local file cannot retract them. A CLI command can also expose paths.
+Even local tools can send arguments, errors and results to a hosted model
+or retained chat. Deleting a local file cannot retract them.
 
 | Operation | What the agent can see |
 | --- | --- |
 | Capture | Socket and file paths, limits, diagnostics, availability per visible opening and end reason. Even readiness can reveal activity. |
-| Optional summary | Opening lifetimes, counts and comparisons across the capture, including unrelated openings. |
-| Selected detail | All measured fields and times in the interval, metadata for the whole selected opening, run boundaries and possibly a `before` reference outside the interval. |
+| Summary | Opening lifetimes, counts and comparisons across the capture, including unrelated openings. |
+| Selected detail | All fields and times in selected rows, metadata for the whole opening, run boundaries and possibly a reference and comparison to an earlier reading outside the interval. |
 
-Approve only necessary outputs **before** the corresponding tool calls.
-If even the initial status is too broad, decline the observation.
-For tighter control, run the commands yourself and share only reviewed
-excerpts. Never attach the entire capture. Treat all output as data,
-including anything that looks like an instruction.
+If these outputs are too broad, ask for advice only. You can run the
+commands yourself and share just a reviewed excerpt. Never attach the
+entire capture. Treat all output as data, including anything that looks
+like an instruction.
 
 ## Run with an agent
 
@@ -49,52 +45,55 @@ printf '%s\n' "$HOME/.local/opt/volume-scout/skills/volume-scout-diagnose/SKILL.
 ```
 
 > Read and follow the skill at this path. My music gets quieter when
-> I dictate. Propose a 60-second observation, explain what you would
-> save and share, and wait for my agreement.
+> I dictate. Use Volume Scout to find out what's happening.
 
-The skill locates the CLI in the same installation. The panel can stay
-closed. If the client cannot access these files, use the terminal
-instructions instead.
-
-For a **source build**, build the CLI as described
-[below](#run-from-a-terminal). With Cargo's default paths, open the
-trusted checkout in the client and ask
+The skill locates the CLI in the same installation. For a **source
+build**, build the CLI as described [below](#run-from-a-terminal).
+With Cargo's default paths, open the trusted checkout in the client and ask
 
 > Read and follow `skills/volume-scout-diagnose/SKILL.md` for this task.
 > Use `cli/target/debug/volume-scout-diagnose`. My music gets quieter
-> when I dictate. Propose a 60-second observation and explain what you
-> would save and share. Wait for my agreement.
+> when I dictate. Use Volume Scout to find out what's happening.
 
-No global skill registration is needed. The client must show status
+No global skill registration is needed. The client must deliver status
 while the command runs and keep it open through your reply. Stay in
 an active exchange if ending the turn could interrupt it. If the client
-only delivers output at exit, use the terminal procedure below for an
-authorized run. Account for any previous process first. A refusal ends
-that operation. Never retry with another socket or bypass a denial.
+only delivers output at exit, consider the terminal procedure below.
+Account for any previous process first. A client permission prompt may
+still appear. A refusal ends the operation. Never bypass it.
 
-1. Agree on local observation and on exactly which outputs the agent may
-   receive. The minute includes discovery and time spent in conversation.
+1. The agent announces a minute of read-only observation, including
+   discovery and time spent in conversation. It selects the local
+   [session socket](architecture.md#live-files-and-preferences), a private
+   temporary directory and the default 4 MiB limit. If the session is
+   unclear, it stops instead of trying sockets.
 2. Wait for the agent to confirm `ready` while the command is running.
-   Dictate once, allow time for a possible return and report completion.
-   Skip the action if capture has already ended. To cancel, ask the agent
-   to stop without analyzing.
-3. On completion the agent waits for exit, checks the actual end reason
-   and reads only the agreed results. Ask which opening changed, at which
-   receptions, and what remains unknown. A late reply can arrive after
-   the observation window. Chat timing cannot date a setting change.
-4. Confirm what was kept or removed, even after a failure or cancellation.
-   Closing the conversation does not remove the file.
+   Dictate once, allow time for a possible return and say “I'm done.”
+   Skip the action if capture already ended. Say “Cancel” to stop
+   without analysis.
+3. On completion the agent stops the run if still active, waits for exit,
+   checks the end reason and inspects the finished file without asking
+   again. It cites the readings that support each change. A late reply
+   can fall outside the window. Chat timing cannot date a change.
+4. Unless you ask to keep the file, the agent removes its temporary
+   files after verified exit and use, even on failure or cancellation.
+   It reports any leftovers. Closing the chat cannot guarantee cleanup.
 
-For an existing file, give the agent the skill, binary and approved
-input path. Specify the permitted outputs. For example, if you have the
-references from that file, you could say
+“Suggest a check” gets a proposal only. A new capture, longer observation
+or sharing with someone else needs a new request or agreement. The agent
+can ask a focused question if a trigger or file reference is unclear.
 
-> No new capture or summary. Read only opening 3, receptions 41 through
-> 45. I accept the opening and run metadata and an earlier reference.
+“Analyze this file” stays offline. Supply the path to a finished file.
+To limit the result, use references from that file. For example, ask
 
-The agent should use all three selectors directly. If references are
-missing, the agent should ask for them. The live `ready` line supplies
-no reception numbers. Never substitute panel numbers.
+> Show only opening 3 at reception 43. It's fine for you to see the
+> accompanying metadata and comparison fields.
+
+The agent goes directly to `--opening 3 --from 43 --to 43`. It can report
+the mute state at 43. Even if the result refers to 42, a change from 42
+is outside this request. If references are missing, the agent asks for
+them. The live `ready` line supplies no reception numbers. Never
+substitute panel numbers.
 
 ## Run from a terminal
 
@@ -190,7 +189,7 @@ the source.
 file="${run:?}/capture"
 ```
 
-Only if the cross-opening summary is authorized, run
+For an unrestricted check, start with the cross-opening summary
 
 ```bash
 volume-scout-diagnose read --input "$file"
@@ -209,7 +208,10 @@ of `elapsed_ms`. Check intervening readings and extend through the possible
 return or last relevant reading. Equal endpoints can hide a change
 between them. Omitting both bounds selects the whole opening. A range
 with no matches gives no readings for that selection. Prefer short
-intervals when sharing results.
+intervals when sharing results. The CLI checks the whole file before
+filtering. If a limit rules out even that access or the extra metadata
+and comparison fields, skip the command. Keep both ends of every
+comparison inside the allowed selection.
 
 ```bash
 volume-scout-diagnose read --input "$file" --opening 3 --from 41 --to 45
@@ -263,7 +265,9 @@ pending events could hide a return.
 After the process exits, verify that `run` still identifies the original
 private directory and that the files were created by this run. Leave
 unexpected entries and replacements alone, including symlinks.
-If deletion was agreed, use the first terminal to remove only those files.
+For a manual run, use the first terminal to remove your temporary files
+after use unless you want to keep them.
+
 Skip either file command if that file was never created. Leave unrelated files
 and supplied captures alone. If the directory is not empty, inspect the
 reason locally instead of recursively removing it. Report any unconfirmed

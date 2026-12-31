@@ -200,24 +200,32 @@ To remove those two files and keep the build and preferences, run
 
 ## Investigate with your agent
 
-“My music gets quieter when I dictate. Which setting changes, and does
-it come back?” Give your assistant the path printed at installation.
-To display it again, run:
+Give your assistant the skill path printed at installation.
+To display it again, run
 
 ```sh
 printf '%s\n' "$HOME/.local/opt/volume-scout/skills/volume-scout-diagnose/SKILL.md"
 ```
 
-Ask it to read that skill and propose a check. It needs local file
-and command access. The [diagnosis guide](docs/diagnosis.md) also covers
-source builds and the CLI. Agree on a minute
-of observation and which results your agent may see. The capture can
-include unrelated playback settings and timing, but no audio samples.
+> Read and follow the skill at that path. My music gets quieter when
+> I dictate. Use Volume Scout to find out what's happening.
 
-Wait for the agent to confirm readiness while the command is running.
-Dictate once and allow time for a possible return. The agent can check
-the readings in the finished file, including changes between identical
-starting and ending values. The file stays on disk until removed.
+That request covers one observation and analysis in this conversation.
+The assistant needs local file and command access and live status through
+your reply. It explains the check and handles setup. Your client may
+still ask for access. The [diagnosis guide](docs/diagnosis.md) explains
+what the assistant can see, how to limit a request and how to use a
+source build.
+
+Wait for the assistant's cue. Dictate once, allow time for a possible
+return and say “I'm done.” The one-minute limit includes discovery
+and your reply. Timing and settings for all visible playbacks can reach
+the model, including unrelated activity. No audio samples are recorded.
+
+The assistant stops the observation, checks the finished file and reports
+what changed and what remains unknown. Say “Cancel” to stop without
+analysis. By default the assistant cleans up its temporary files after
+exit and reports any leftovers. Local cleanup cannot erase chat logs.
 
 You can also [run the CLI yourself](docs/diagnosis.md#run-from-a-terminal)
 or [inspect an existing capture offline](docs/diagnosis.md#verify-a-claim-offline)

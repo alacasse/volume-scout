@@ -381,8 +381,10 @@ Connection loss ends the capture rather than silently starting a new
 epoch. The offline reader uses local opening and reception numbers.
 Check the end reason and coverage **before** interpreting missing evidence.
 A last measurement of 0.25 does not establish that the gain stayed low
-after observation ended. The [agent instructions](../skills/volume-scout-diagnose/SKILL.md)
-separate permission to capture from permission to disclose excerpts.
+after observation ended. Under the [agent instructions](../skills/volume-scout-diagnose/SKILL.md),
+a request to diagnose a live symptom covers one short observation and
+analysis in the same conversation. The agent explains what its tools
+can reveal and respects narrower limits through the final comparison.
 
 The foreground CLI keeps the readings in memory during observation.
 It writes the private file at the end and reports the stop reason on

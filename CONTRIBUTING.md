@@ -33,7 +33,7 @@ skill together. A source install does not establish binary package support.
 | Quality | Check stop requests during discovery and validate offline capture boundaries against the [CLI contract](cli/README.md). Include every package and the frontend in CI. |
 | First use | Give actionable guidance when offline or idle. Make the installed skill discoverable from the panel, including after first use. |
 | Distribution | Build and test Fedora RPM and Ubuntu DEB packages in GitHub Actions. Exercise the same DEB on Debian and Linux Mint before claiming support. Verify source instructions on Arch Linux. |
-| Guided diagnosis | Explain what comparisons reveal about earlier readings. Verify readiness, consent and early stop in an [interactive trial](docs/testing.md#check-a-diagnosis-end-to-end). |
+| Guided diagnosis | Review the skill’s permission prompts. In an [interactive trial](docs/testing.md#check-a-diagnosis-end-to-end), verify that an explicit diagnosis request covers routine observation and analysis without repeated approval. Check readiness, cancellation and requests to expand the scope. |
 | Documentation | Show a volume change, a quick demo and both investigation paths. Check the instructions from a clean system. |
 | Release | [Verify the candidate](docs/testing.md#verify-a-commit), test upgrades and removal, and identify the exact artifacts and versions tested in the release notes. |
 
