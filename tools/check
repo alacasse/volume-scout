@@ -179,6 +179,7 @@ LIBRARIES = {
 DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
 BINARIES = {"panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
 LIST_ONLY = {
+    ".github/workflows/ci.yml",
     "install.py", "bench/installation.py",
     "bench/diagnosis.py", "bench/gtk.py", "bench/links.py", "bench/panel.py", "bench/relay.py",
     "bench/run.py", "bench/scenario.py", "bench/trace.py",
@@ -936,13 +937,52 @@ def check(package):
     print("OK", package, flush=True)
 
 
+def check_ci():
+    # Inspect the entire export before any package check copies selected inputs.
+    manifests = {str(path) for path in Path(".").rglob("Cargo.toml")}
+    expected = {f"{package}/Cargo.toml" for package in LIBRARIES}
+    if manifests != expected:
+        raise ValueError(f"unregistered manifests: {sorted(manifests - expected)}, "
+                         f"missing manifests: {sorted(expected - manifests)}")
+    for package, sources in LIBRARIES.items():
+        if sources.count("Cargo.toml") != 1:
+            raise ValueError(f"expected {package}/Cargo.toml exactly once in LIBRARIES")
+        regular(Path("."), f"{package}/Cargo.toml")
+
+    conflicts = LIBRARIES.keys() & {"list", "ui", "all", "ci"}
+    if conflicts:
+        raise ValueError(f"package names conflict with check modes: {sorted(conflicts)}")
+    individual = [package for package in LIBRARIES if package not in DEFAULT_PACKAGES]
+    planned = [*DEFAULT_PACKAGES, *individual]
+    if sorted(planned) != sorted(LIBRARIES):
+        raise ValueError(f"expected each package exactly once, got {planned}")
+
+    commands = [
+        ["tools/check", "all"],
+        *(["tools/check", package] for package in individual),
+        ["tools/check", "ui"],
+        ["/usr/bin/python3", "-I", "-B", "bench/installation.py", "-v"],
+    ]
+    print("CI plan (all covers " + ", ".join(DEFAULT_PACKAGES) + "):")
+    for command in commands:
+        print(" ", *command)
+    for command in commands:
+        print("+", *command, flush=True)
+        subprocess.run(command, check=True)
+    print("OK ci")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", "ui", *LIBRARIES, "all"),
+    parser.add_argument("mode", choices=("list", "ui", *LIBRARIES, "all", "ci"),
                         help="all checks audio-engine, core, config and observer. "
+                             "ci checks every package, the headless UI and simulated installation "
+                             "from a clean export. "
                              "audio-pipewire, native, cli and panel need the PipeWire SDK. "
                              "Panel needs GLib. The Python ui check needs no display or GTK. Both need GNU msgfmt.")
     mode = parser.parse_args().mode
+    if mode == "ci":
+        return check_ci()
     paths = inventory(mode)
     if mode == "list":
         print(*paths, sep="\n")

@@ -1034,28 +1034,47 @@ the gain of the first audio frames or tests a desktop session.
 
 ## Verify a commit
 
-Use Bash, Git, tar and diff to compare the public inventory with a clean
-export. Run the checks inside the export so untracked files and local
-build artifacts cannot supply missing inputs.
+[CI](../.github/workflows/ci.yml) checks the merge commit GitHub prepares
+when a pull request opens, reopens or receives new commits. On a push to
+`main`, it checks the pushed tip. The log shows the event and verifies
+that the checked-out commit matches `GITHUB_SHA`.
+
+To reproduce the checks on Ubuntu 24.04 x64, use the
+[prerequisites](#prerequisites) for all packages, including the native
+SDKs, and Rust 1.101.0 with rustfmt and Clippy. Run the following in
+Bash from the repository root with a temporary directory outside the
+checkout. This tests `HEAD`. For a pull request, use the merge SHA from
+the run to reproduce that exact revision.
 
 ```bash
 set -euo pipefail
+export LC_ALL=C
 out=$(mktemp -d)
 mkdir "$out/src"
 git archive HEAD | tar -x -C "$out/src"
-git ls-tree -r --name-only HEAD | LC_ALL=C sort > "$out/tracked"
+git ls-tree -r --name-only HEAD | sort > "$out/tracked"
 cd "$out/src"
-tools/check list > "$out/inputs"
-diff -u "$out/tracked" "$out/inputs"
-tools/check all
+find . ! -type d -printf '%P\n' | sort > "$out/extracted"
+diff -u "$out/tracked" "$out/extracted"
+tools/check list | sort > "$out/inputs"
+diff -u "$out/extracted" "$out/inputs"
+tools/check ci
 ```
 
-For backend changes, also run `tools/check audio-pipewire`,
-`tools/check native` and `tools/check cli` inside that export.
-For desktop changes, also run `tools/check panel-contract`, `tools/check panel`,
-`tools/check ui` and the [installation checks](#installation-checks).
-The export must include `panel/desktop.py` and the SVG under `panel/frontend/icons`.
-Report the isolated bench separately from package checks.
+The two diffs compare the tracked paths, extracted files and public
+inventory, including `panel/desktop.py` and the SVG under `panel/frontend/icons`.
+Uncommitted changes and local build artifacts cannot supply
+missing inputs. Use the [targeted checks](../CONTRIBUTING.md#check-a-change)
+in your working tree to test edits before committing.
 
-Report failures and missing prerequisites separately from passing checks.
-A focused test run covers only the selected suite.
+`tools/check ci` checks the exported Cargo manifests against the package
+registry and prints its plan before running `all`, each remaining package,
+`ui` and the [simulated installation tests](#installation-checks). Run it
+in the clean export because it scans the whole tree for manifests. It
+stops at the first failure. Report missing prerequisites and `cargo fetch`
+download failures separately from test failures. Include the failing
+command, package and original diagnostic.
+
+Report skipped graphical tests separately. The isolated GTK and audio
+benches, interactive diagnosis, real installations and distribution
+packages require separate verification.

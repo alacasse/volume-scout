@@ -62,6 +62,11 @@ Keep `tools/check all` independent of PipeWire headers and services.
 Run `tools/check audio-pipewire` and `tools/check native` for backend changes,
 `tools/check cli` for diagnosis and `tools/check panel-contract`,
 `tools/check panel` and `tools/check ui` for the desktop client.
+These targeted checks include local edits. To reproduce [CI](.github/workflows/ci.yml),
+[verify a clean export of the commit](docs/testing.md#verify-a-commit) and run
+`tools/check ci` there. It checks every Rust package, the headless frontend
+and simulated installation.
+
 Check both clients against the [same synthetic readings](docs/observation-example.md)
 when changing [comparison rules](observer/src/comparison.rs). A successful
 offline query does not prove a client saw readiness in time to guide
