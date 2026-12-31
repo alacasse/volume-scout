@@ -74,6 +74,7 @@ impl Recorder {
         has_measurement: impl FnOnce(PlaybackId) -> bool,
         elapsed: Duration,
         duration: Duration,
+        stopped: bool,
     ) -> Option<Reason> {
         let id = t.opening.map(|o| o.number());
         if !visible && let Some(id) = id {
@@ -90,6 +91,9 @@ impl Recorder {
             } else {
                 Reason::Gap
             });
+        }
+        if stopped {
+            return Some(Reason::Stop);
         }
         if t.received >= MAX_TRANSITIONS || id.is_some_and(|n| n > MAX_OPENINGS) {
             return Some(Reason::Limit);
@@ -280,41 +284,84 @@ fn expired(elapsed: Duration, duration: Duration, ready: bool) -> Option<Reason>
     }
 }
 
+trait CaptureSource {
+    fn poll_visible(&mut self) -> bool;
+    fn transition(&self) -> Option<&Transition>;
+    fn has_measurement(&self, id: PlaybackId) -> bool;
+}
+
+impl CaptureSource for Session {
+    fn poll_visible(&mut self) -> bool {
+        self.poll().is_some()
+    }
+
+    fn transition(&self) -> Option<&Transition> {
+        Session::transition(self)
+    }
+
+    fn has_measurement(&self, id: PlaybackId) -> bool {
+        self.measurement(id).is_some()
+    }
+}
+
 pub fn run(options: Capture, output: File, discovered: mpsc::Sender<()>) -> Result<()> {
     let start = Instant::now();
+    capture(
+        options,
+        output,
+        discovered,
+        || start.elapsed(),
+        |path| {
+            let socket = connect(path).map_err(|_| "socket connection failed")?;
+            Session::connect(Catalog::new([]).unwrap(), socket).map_err(|_| "session setup failed")
+        },
+    )
+}
+
+fn capture<S: CaptureSource>(
+    options: Capture,
+    output: File,
+    discovered: mpsc::Sender<()>,
+    elapsed: impl Fn() -> Duration,
+    open: impl FnOnce(&Path) -> Result<S>,
+) -> Result<()> {
     let destination = new_path(&options.output)?;
     let stop_file = options.stop_file.as_deref().map(new_path).transpose()?;
     if stop_file.as_ref() == Some(&destination) {
         return Err("output and stop file must be distinct");
     }
-    let socket = connect(&options.socket).map_err(|_| "socket connection failed")?;
-    let mut session =
-        Session::connect(Catalog::new([]).unwrap(), socket).map_err(|_| "session setup failed")?;
+    let stop_requested = || match &stop_file {
+        Some(path) => present(path),
+        None => Ok(false),
+    };
+    let mut session = open(&options.socket)?;
     let mut recorder = Recorder::new(options.max_bytes);
     let reason = loop {
-        if let Some(reason) = expired(start.elapsed(), options.duration, recorder.ready) {
+        if let Some(reason) = expired(elapsed(), options.duration, recorder.ready) {
             break reason;
         }
-        if let Some(path) = &stop_file
-            && present(path)?
-        {
+        if stop_requested()? {
             break Reason::Stop;
         }
         if reader_lost(&output) {
             break Reason::ReaderLost;
         }
-        let change = session.poll();
+        let visible = session.poll_visible();
         let Some(t) = session.transition() else {
             continue;
         };
+        // A marker can appear during poll. Include its lookup in the
+        // deadline check and still process exclusions and observed breaks.
+        let stopped = stop_requested()?;
+        let now = elapsed();
         let was_ready = recorder.ready;
-        let now = start.elapsed();
         if let Some(reason) = recorder.accept(
             t,
-            change.is_some(),
-            |id| session.measurement(id).is_some(),
+            visible,
+            |id| session.has_measurement(id),
             now,
             options.duration,
+            stopped,
         ) {
             break reason;
         }
@@ -326,7 +373,7 @@ pub fn run(options: Capture, output: File, discovered: mpsc::Sender<()>) -> Resu
             }
         }
     };
-    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let elapsed_ms = elapsed().as_millis() as u64;
     recorder
         .finish(&destination, reason, elapsed_ms)
         .map_err(|_| "cannot finalize capture")?;

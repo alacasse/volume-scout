@@ -2,7 +2,7 @@ use super::*;
 use crate::{Selection, read};
 use audio_engine::{Epoch, Levels, Serial, StreamId};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{cell::Cell, fs, os::unix::fs::PermissionsExt};
 use volume_scout_observer::{Event as Input, Identity, LivePlaybacks};
 
 fn stream(id: u64) -> StreamId {
@@ -31,7 +31,7 @@ impl Source {
         }
     }
 
-    fn push(&mut self, input: Input) -> Option<Reason> {
+    fn apply(&mut self, input: Input) -> (Transition, bool) {
         let t = self
             .live
             .apply(&mut self.catalog, Epoch(1), &input)
@@ -42,12 +42,18 @@ impl Source {
             Input::Props(s, _) | Input::Identified(s, _) => self.live.playback_id(s).is_some(),
             _ => true,
         };
+        (t, visible)
+    }
+
+    fn push(&mut self, input: Input) -> Option<Reason> {
+        let (t, visible) = self.apply(input);
         self.recorder.accept(
             &t,
             visible,
             |id| self.live.measurement(id).is_some(),
             Duration::from_millis(self.received),
             Duration::from_secs(300),
+            false,
         )
     }
 
@@ -461,7 +467,8 @@ fn poll_at_deadline_can_withdraw_but_cannot_extend_evidence() {
                 true,
                 |_| true,
                 Duration::from_millis(elapsed),
-                Duration::from_secs(duration)
+                Duration::from_secs(duration),
+                false,
             ),
             Some(expected)
         );
@@ -482,9 +489,237 @@ fn poll_at_deadline_can_withdraw_but_cannot_extend_evidence() {
             false,
             |_| false,
             Duration::from_secs(1),
-            Duration::from_secs(1)
+            Duration::from_secs(1),
+            false,
         ),
         Some(Reason::Duration)
     );
     assert!(source.recorder.records.is_empty());
+}
+
+struct Script<'a> {
+    source: Source,
+    transition: Option<Transition>,
+    inputs: std::vec::IntoIter<Input>,
+    marker: Option<PathBuf>,
+    clock: &'a Cell<Duration>,
+    last_poll: Duration,
+}
+
+impl CaptureSource for Script<'_> {
+    fn poll_visible(&mut self) -> bool {
+        let input = self.inputs.next().expect("unexpected extra poll");
+        if self.inputs.len() == 0 {
+            if let Some(path) = &self.marker {
+                File::create_new(path).unwrap();
+            }
+            self.clock.set(self.last_poll);
+        }
+        let (transition, visible) = self.source.apply(input);
+        self.transition = Some(transition);
+        visible
+    }
+
+    fn transition(&self) -> Option<&Transition> {
+        self.transition.as_ref()
+    }
+
+    fn has_measurement(&self, id: PlaybackId) -> bool {
+        self.source.live.measurement(id).is_some()
+    }
+}
+
+fn gain(id: u64, value: f64) -> Input {
+    Input::Props(
+        stream(id),
+        Levels {
+            gain: Some(value),
+            ..Levels::default()
+        },
+    )
+}
+
+// Each run starts with one measured playback. Only the last poll can
+// create a marker or reach a deadline.
+fn scripted_capture(
+    events: Vec<Input>,
+    stop_at: Option<u64>,
+    reason: Reason,
+    ready: bool,
+    gains: &[(usize, f64)],
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capture");
+    let marker = dir.path().join("stop");
+    let stdout = dir.path().join("stdout");
+    let options = Capture {
+        output: path.clone(),
+        socket: dir.path().join("unused"),
+        duration: Duration::from_secs(60),
+        max_bytes: 1024,
+        stop_file: stop_at.map(|_| marker.clone()),
+    };
+    let clock = Cell::new(Duration::ZERO);
+    let (send, watch) = mpsc::channel();
+    let mut inputs = vec![Input::Added(stream(1)), gain(1, 1.)];
+    inputs.extend(events);
+    let last_received = inputs.len() as u64;
+    let script = Script {
+        source: Source::new(options.max_bytes),
+        transition: None,
+        inputs: inputs.into_iter(),
+        marker: options.stop_file.clone(),
+        clock: &clock,
+        last_poll: Duration::from_secs(stop_at.unwrap_or(1)),
+    };
+    capture(
+        options,
+        File::create_new(&stdout).unwrap(),
+        send,
+        || clock.get(),
+        |_| Ok(script),
+    )
+    .unwrap();
+    assert_eq!(marker.is_file(), stop_at.is_some());
+    let lines = |file| {
+        fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let signals = lines(&stdout);
+    let mut raw = lines(&path);
+    let footer = raw.pop().unwrap();
+    let summary = inspect(&path, None, None);
+    let detail = inspect(&path, Some(1), None);
+    let notifications = watch.try_iter().count();
+    let mut expected = Vec::new();
+    if ready {
+        expected.push(json!({"event":"ready","openings":[
+            {"opening":1,"gain":true,"ceiling":false,"mute":false,"channels":false,"map":false}
+        ]}));
+    }
+    expected.push(json!({"event":"end","reason":reason}));
+    assert_eq!(
+        signals, expected,
+        "watchdog={notifications} raw={raw:?} summary={summary}"
+    );
+    assert_eq!(notifications, usize::from(ready));
+    assert_eq!(raw.remove(0), json!({"version":1,"epoch":1}));
+    assert_eq!(footer["records"], raw.len());
+    assert_eq!(footer["end"], summary["end"]);
+    assert_eq!(summary["end"]["reason"], json!(reason));
+    assert_eq!(summary["ready"], json!(ready.then_some(3)));
+    assert_eq!(raw[0]["event"], json!({"open":1}));
+    if ready {
+        assert_eq!(raw[2]["event"], "ready");
+    }
+    let broken = matches!(reason, Reason::Gap | Reason::Lost);
+    assert_eq!(
+        summary["end"]["break_received"],
+        json!(broken.then_some(last_received))
+    );
+    assert_eq!(summary["openings"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["openings"][0]["opening"], 1);
+    assert_eq!(
+        raw.len(),
+        1 + usize::from(ready) + gains.len(),
+        "raw={raw:?} detail={detail}"
+    );
+    let readings = detail["readings"].as_array().unwrap();
+    assert_eq!(readings.len(), gains.len());
+    for (row, &(received, expected)) in readings.iter().zip(gains) {
+        let record = &raw[received - 1];
+        assert_eq!(record["received"], received);
+        assert_eq!(record["event"]["reading"][0], 1);
+        assert_eq!(record["event"]["reading"][1]["gain"], expected);
+        assert_eq!(row["received"], received);
+        assert_eq!(row["gain"], expected);
+    }
+    let last = &readings.last().unwrap()["received"];
+    assert_eq!(summary["end"]["last_received"], *last);
+    assert_eq!(summary["openings"][0]["last"], *last);
+}
+
+#[test]
+fn stop_during_first_ready_poll_suppresses_discovery() {
+    scripted_capture(vec![Input::Ready], Some(1), Reason::Stop, false, &[(2, 1.)]);
+}
+
+#[test]
+fn stop_during_props_poll_keeps_previous_gain() {
+    scripted_capture(
+        vec![Input::Ready, gain(1, 0.25)],
+        Some(1),
+        Reason::Stop,
+        true,
+        &[(2, 1.)],
+    );
+}
+
+#[test]
+fn stop_during_exclusion_withdraws_the_entire_opening() {
+    let reserved = Identity::new(None, None, None, None).reserved_player();
+    scripted_capture(
+        vec![
+            Input::Ready,
+            Input::Added(stream(2)),
+            gain(2, 0.5),
+            gain(2, 0.125),
+            Input::Identified(stream(2), reserved),
+        ],
+        Some(1),
+        Reason::Stop,
+        true,
+        &[(2, 1.)],
+    );
+}
+
+#[test]
+fn deadlines_and_observed_breaks_take_priority_over_stop() {
+    for (event, seconds, reason) in [
+        (Input::Ready, 5, Reason::DiscoveryTimeout),
+        (Input::Lost, 5, Reason::DiscoveryTimeout),
+        (Input::Gap, 60, Reason::Duration),
+        (Input::Gap, 1, Reason::Gap),
+        (Input::Lost, 1, Reason::Lost),
+    ] {
+        scripted_capture(vec![event], Some(seconds), reason, false, &[(2, 1.)]);
+    }
+    scripted_capture(
+        vec![Input::Ready, gain(1, 0.25)],
+        Some(60),
+        Reason::Duration,
+        true,
+        &[(2, 1.)],
+    );
+}
+
+#[test]
+fn without_stop_file_discovery_and_gain_change_are_retained() {
+    scripted_capture(
+        vec![Input::Ready, gain(1, 0.25), Input::Lost],
+        None,
+        Reason::Lost,
+        true,
+        &[(2, 1.), (4, 0.25)],
+    );
+}
+
+#[test]
+fn stop_precedes_quota_for_the_returned_reading() {
+    for (marker, reason) in [(Some(1), Reason::Stop), (None, Reason::Quota)] {
+        let levels = Levels {
+            channels: Some(vec![1. / 3.; 64]),
+            ..Levels::default()
+        };
+        scripted_capture(
+            vec![Input::Ready, Input::Props(stream(1), levels)],
+            marker,
+            reason,
+            true,
+            &[(2, 1.)],
+        );
+    }
 }

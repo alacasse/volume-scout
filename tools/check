@@ -458,6 +458,12 @@ capture::tests::broken_or_blocked_reader_cannot_hold_the_recorder
 capture::tests::discovery_and_duration_are_independent
 capture::tests::contradictory_identification_resets_only_the_affected_series
 capture::tests::poll_at_deadline_can_withdraw_but_cannot_extend_evidence
+capture::tests::stop_during_first_ready_poll_suppresses_discovery
+capture::tests::stop_during_props_poll_keeps_previous_gain
+capture::tests::stop_during_exclusion_withdraws_the_entire_opening
+capture::tests::deadlines_and_observed_breaks_take_priority_over_stop
+capture::tests::without_stop_file_discovery_and_gain_change_are_retained
+capture::tests::stop_precedes_quota_for_the_returned_reading
 """.split(),
     "audio-engine": """
 tests::exhausted_ids_preserve_openings_and_never_wrap

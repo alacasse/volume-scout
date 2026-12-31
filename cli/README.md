@@ -64,8 +64,14 @@ example, a successful discovery and a subsequent manual stop could emit
   An identification still queued at shutdown cannot be observed.
 - To stop early, create a regular file at the specified stop path and
   leave it there until the command exits. No signal is necessary. The CLI
-  never creates or removes the marker. A stop before discovery emits only
-  `end`. The same applies to other early endings with writable stdout.
+  never creates or removes the marker. It checks before each poll and
+  again when a poll returns a transition. If the marker is visible at
+  that check, the CLI still withdraws any excluded opening, but records
+  no new reading and sends no new `ready`. A deadline takes precedence,
+  followed by a `gap` or `lost` already observed in that poll, then `stop`.
+  The marker cannot cancel a write already in progress or make the CLI
+  process queued events. With writable stdout, a stop or other ending
+  before discovery emits only `end`.
 - Wait for `end` and exit status 0 before relying on a completed run.
   Inspect the reason even on success. The file is created exclusively
   with mode 0600 (subject to umask) after observation and all processed
