@@ -325,6 +325,8 @@ def check_rejections(rows, changes, nodes):
 
 
 class Client:
+    STARTUP_TIMEOUT = 20
+
     def __init__(self, stack, stop, initial):
         self.graph = initial
         self.nodes = {ref.serial: name for name, ref in initial.nodes.items()}
@@ -342,6 +344,9 @@ class Client:
         stack.callback(stop, self.process)
         self.queue = Queue()
         Thread(target=self.read, daemon=True).start()
+        # The first poll starts the worker. GTK may build its private font
+        # cache before that poll, so allow the same wait as for the first view.
+        self.relay.listener.settimeout(self.STARTUP_TIMEOUT)
         self.relay.accept()
         self.names = {}
         self.views = {}
@@ -567,7 +572,7 @@ class Client:
         # On first presentation GTK may still be building private font caches.
         self.wait(lambda e: self.views == target and (self.held or
                   (e == "gtk" and self.frames and self.frames[-1] == target)),
-                  timeout=6 if self.frames else 20)
+                  timeout=6 if self.frames else self.STARTUP_TIMEOUT)
         print(f"Matched rx={self.received} GTK frames={len(self.frames)} held={self.held} "
               f"IDs={self.names} A={target['A']}", flush=True)
         self.graph = graph

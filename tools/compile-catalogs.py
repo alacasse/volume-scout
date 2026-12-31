@@ -1,4 +1,4 @@
-"""Compile one domain of the shared inventory into immutable Rust tables."""
+"""Compile the backend domain of the shared inventory into immutable Rust tables."""
 
 import argparse
 import ast
@@ -80,7 +80,6 @@ def compile_language(path):
 
 
 def read_inventory(po):
-    # The UI must also build independently, without linking the config crate.
     entries = json.loads((po / "LINGUAS.json").read_text(encoding="utf-8"))
     if not isinstance(entries, list):
         raise ValueError("Expected a language list")
@@ -102,7 +101,7 @@ def read_inventory(po):
     return entries
 
 
-def main(domain, po, out):
+def main(po, out):
     inventory = read_inventory(po)
     languages, messages, rules = [], [], []
     for entry in inventory:
@@ -111,7 +110,7 @@ def main(domain, po, out):
         languages.append(f"({identity}, {literal(entry['name'])}),")
         if code == "en":
             continue
-        catalog, rule = compile_language(po / code / f"panel-{domain}.po")
+        catalog, rule = compile_language(po / code / "panel-rust.po")
         rules.append(f"{identity} => {rule},")
         messages.append(f"{identity} => &[")
         for (context, source), forms in sorted(catalog.items()):
@@ -131,8 +130,7 @@ fn plural_index(id: &str, n: usize) -> usize {
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("domain", choices=("rust", "ui"))
     parser.add_argument("po", type=Path)
     parser.add_argument("output_dir", type=Path)
     args = parser.parse_args()
-    main(args.domain, args.po, args.output_dir / "translations.rs")
+    main(args.po, args.output_dir / "translations.rs")

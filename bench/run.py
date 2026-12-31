@@ -21,9 +21,7 @@ DIAGNOSE = "/volume-scout-diagnose"
 X11 = Path("/tmp/.X11-unix")
 GTK_DATA = ("/usr/share/fonts", "/usr/share/icons/Adwaita", "/usr/share/icons/hicolor",
             "/usr/share/glib-2.0/schemas")
-UI = "/volume-scout-ui"
-UI_TEST = "/ui-test"
-UI_QAA = "/ui-qaa-test"
+MSGFMT = "/usr/bin/msgfmt"
 
 
 def readonly(source, target=None):
@@ -101,7 +99,8 @@ def client_command(program, *, probe_display=False):
             "XDG_STATE_HOME": "/inputs/state",
         }.items():
             args.extend(["--setenv", name, value])
-        args.extend(readonly(UI_TEST))
+        args.extend(readonly("/frontend"))
+        args.extend(readonly(MSGFMT))
         args.extend(readonly("/po"))
         args.extend(readonly("/bench/run.py"))
         if program == PANEL:
@@ -109,8 +108,6 @@ def client_command(program, *, probe_display=False):
             args.extend(readonly("/bench/gtk.py"))
             program = PYTHON
         else:
-            args.extend(readonly(UI))
-            args.extend(readonly(UI_QAA))
             args.extend(readonly("/bench/frontend.py"))
             args.extend(readonly("/bench/preferences.py"))
         args.extend(["--remount-ro", "/"])
@@ -198,9 +195,6 @@ def main():
     mode.add_argument("--self-test", action="store_true", help="exercise the driver alone")
     mode.add_argument("--wireplumber", action="store_true", help="check private persistence alone")
     mode.add_argument("--panel", type=Path, help="backend test executable for the integrated GTK bench")
-    parser.add_argument("--ui", type=Path, help="production UI executable for --panel")
-    parser.add_argument("--ui-test", type=Path, help="UI test executable for --panel")
-    parser.add_argument("--ui-qaa-test", type=Path, help="UI test executable with the additional catalog")
     mode.add_argument("--diagnose", type=Path, help="exercise the diagnosis CLI on a private server")
     parser.add_argument("--trial", choices=("1", "2", "3"), help="interactive diagnosis trial")
     parser.add_argument("--witness", type=Path, help="new supervisor log for --trial")
@@ -208,9 +202,6 @@ def main():
     parser.add_argument("--case", choices=("C1", "B0", "R1", *LINK_CASES, "diagnosis"),
                         help="run one subscription or direct-link check")
     options = parser.parse_args()
-    panel_inputs = (options.panel, options.ui, options.ui_test, options.ui_qaa_test)
-    if any(panel_inputs) and not all(panel_inputs):
-        parser.error("--panel requires --ui, --ui-test and --ui-qaa-test together")
     if options.xvfb and not options.panel:
         parser.error("--xvfb requires --panel")
     if (options.trial or options.witness) and not (options.trial and options.witness and options.diagnose):
@@ -237,7 +228,11 @@ def main():
             cmd.extend(readonly(HERE / script, "/bench/" + script))
         # Never bind a developer's source tree, caches or unlisted files.
         checks = runpy.run_path(str(HERE.parent / "tools/check"))
-        for name in sorted(checks["catalogs"](HERE.parent)):
+        cmd.extend(readonly(MSGFMT))
+        resources = checks["inventory"]("ui", HERE.parent)
+        for name in resources:
+            if not name.startswith(("panel/frontend/", "panel/po/")):
+                continue
             source = checks["regular"](HERE.parent, name)
             cmd.extend(readonly(source, name.removeprefix("panel")))
         for path in (*GTK_DATA, "/usr/share/X11/xkb"):
@@ -248,8 +243,7 @@ def main():
         cmd.extend(readonly("/usr/bin/pw-metadata"))
         cmd.extend(readonly("/usr/bin/sh", "/bin/sh"))
         for source, target in [(options.xvfb or Path("/usr/bin/Xvfb"), "/usr/bin/Xvfb"),
-                               (options.panel, PANEL), (options.ui, UI),
-                               (options.ui_test, UI_TEST), (options.ui_qaa_test, UI_QAA)]:
+                               (options.panel, PANEL)]:
             if not source.is_file() or not os.access(source, os.X_OK):
                 parser.error(f"expected an executable file: {source}")
             cmd.extend(readonly(source.resolve(), target))

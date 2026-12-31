@@ -10,14 +10,15 @@ in [observer](observer/src/lib.rs). The product [session](native/src/lib.rs)
 owns the catalog and orders audio and profile replies. Keep panel data
 and actions in the [Rust backend](panel/src/main.rs). Put widgets,
 layout, drawing, theme rules and interaction state in the
-[Rust frontend](ui/src/main.rs). Exchange typed messages through
+[Python frontend](panel/frontend). Match the [wire format](panel/frontend/wire.py)
+to the Rust types in
 [panel-contract](panel-contract/src/lib.rs). Keep GTK out of the backend
-and file, catalog and PipeWire access out of the UI. Keep
+and user data files, the application catalog and PipeWire out of the UI. Keep
 capture limits, the private file format and offline queries in
 [cli](cli/README.md). The [skill](skills/volume-scout-diagnose/SKILL.md)
 guides consent, reproduction and evidence selection. Use the CLI for
 validation and comparison. Never parse raw captures in the skill.
-Each package owns its manifest and lockfile. There is no root package
+Each Rust package owns its manifest and lockfile. There is no root package
 or Cargo workspace.
 
 ## Check a change
@@ -45,11 +46,11 @@ offline query does not prove a client saw readiness in time to guide
 a reproduction. Use the [diagnosis bench](docs/diagnosis-bench.md)
 to check that exchange. Report the [interactive trial](docs/testing.md#check-a-diagnosis-end-to-end)
 separately from automated checks.
-Register headless Rust tests in [tools/check](tools/check) and ignored
-widget tests in [the frontend runner](bench/frontend.py). Keep the
-integrated tests ignored and all GTK instrumentation behind `#[cfg(test)]`
-in [the UI bench](ui/src/bench/mod.rs). Only the
-[isolated GTK bench](docs/testing.md#integrated-gtk-panel) may run them.
+Register Rust tests in [tools/check](tools/check). List Python tests in
+[the frontend runner](bench/frontend.py) under `HEADLESS` or `GRAPHICAL`.
+Keep `bench::integrated` ignored, Rust hooks under `#[cfg(test)]` and GTK
+instrumentation in [the external driver](bench/gtk.py). Run the graphical
+tests only in the [isolated GTK bench](docs/testing.md#integrated-gtk-panel).
 Keep the protocol for the
 [bench client](native/examples/scout-bench.rs) in the example. The
 [Python driver](bench/run.py) checks its output against independent graph
@@ -72,13 +73,15 @@ only resource changes.
    examples. Set the language and plural rules for the new locale.
    Translate complete messages, including diagnostics and accessible
    names. Preserve named placeholders and message contexts.
-3. Check that `tools/check list` includes both files, rebuild both binaries
+3. Check that `tools/check list` includes both files, rebuild the panel
    and run `tools/check panel` and `tools/check ui`. In the [isolated GTK bench](docs/testing.md#integrated-gtk-panel),
    check a selection across two launches with disposable settings,
    including both a widget and a Rust diagnostic.
 
-Each build invokes [the catalog compiler](tools/compile-catalogs.py)
-with Python and GNU `msgfmt`. Keep both PO files installed. The launcher
+The [catalog compiler](tools/compile-catalogs.py) builds the backend
+messages with Python and GNU gettext. The [frontend](panel/frontend/i18n.py)
+loads the selected widget translation into memory at startup using
+`/usr/bin/msgfmt` and Python gettext. Keep both PO files installed. The launcher
 uses them to check which translations are available when a window opens.
 Keep decisions about data in typed fields, so translating a label cannot
 change how a reading is interpreted.

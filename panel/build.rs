@@ -1,7 +1,7 @@
 use std::{env, fs, process::Command};
 
 fn main() {
-    println!("cargo:rerun-if-changed=po");
+    println!("cargo:rerun-if-changed=po/LINGUAS.json");
     println!("cargo:rerun-if-changed=../tools/compile-catalogs.py");
     let inventory: Vec<Language> =
         serde_json::from_slice(&fs::read("po/LINGUAS.json").unwrap()).unwrap();
@@ -12,6 +12,9 @@ fn main() {
             volume_scout_config::valid_language_id(id),
             "Invalid language ID: {id}"
         );
+        if id != "en" {
+            println!("cargo:rerun-if-changed=po/{id}/panel-rust.po");
+        }
         assert!(
             seen.insert(id.to_ascii_lowercase().replace('_', "-")),
             "Duplicate language: {id}"
@@ -23,7 +26,7 @@ fn main() {
         "Missing English source"
     );
     let status = Command::new("python3")
-        .args(["-I", "-B", "../tools/compile-catalogs.py", "rust", "po"])
+        .args(["-I", "-B", "../tools/compile-catalogs.py", "po"])
         .arg(env::var_os("OUT_DIR").unwrap())
         .status()
         .expect("Python 3 is required to compile panel translations");

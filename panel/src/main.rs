@@ -60,7 +60,7 @@ struct Window {
     lang: Lang,
 }
 
-// Resolve both paths once. Language restarts reuse the same sibling,
+// Resolve both paths once. Language restarts reuse the same package,
 // independently of the current directory or PATH.
 struct Resources {
     root: PathBuf,
@@ -128,14 +128,16 @@ impl Resources {
             return Err(io::Error::other("Expected absolute panel resource paths"));
         }
         Ok(Self {
+            frontend: root.join("frontend"),
             root,
-            frontend: executable.with_file_name("volume-scout-ui"),
             locales: NativeLocales::detect(),
         })
     }
 
     fn command(&self, lang: Lang, demo: bool) -> io::Result<Command> {
-        if !self.frontend.is_file() {
+        if !self.frontend.join("__main__.py").is_file()
+            || !self.frontend.join("__init__.py").is_file()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!(
@@ -145,7 +147,8 @@ impl Resources {
                 ),
             ));
         }
-        let mut command = Command::new(&self.frontend);
+        let mut command = Command::new("/usr/bin/python3");
+        command.args(["-I", "-B"]).arg(&self.frontend);
         if demo {
             command.arg("--demo");
         }
@@ -308,12 +311,7 @@ mod cli {
     #[test]
     fn resource_location_matches_the_build() {
         let Resources { root, frontend, .. } = Resources::locate().unwrap();
-        assert_eq!(
-            frontend,
-            std::env::current_exe()
-                .unwrap()
-                .with_file_name("volume-scout-ui")
-        );
+        assert_eq!(frontend, root.join("frontend"));
         #[cfg(feature = "installed")]
         assert_eq!(
             root,
@@ -327,10 +325,10 @@ mod cli {
     fn missing_sibling_never_falls_back_to_a_source_or_path_lookup() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Volume Scout");
-        let frontend = root.join("bin");
+        let frontend = root.join("frontend");
         let resources = Resources {
             root: root.clone(),
-            frontend: frontend.join("volume-scout-ui"),
+            frontend: frontend.clone(),
             locales: NativeLocales::default(),
         };
         let fr = root.join("po/fr");
@@ -346,10 +344,16 @@ mod cli {
         std::fs::write(fr.join("panel-ui.po"), "").unwrap();
         std::fs::write(fr.join("panel-rust.po"), "").unwrap();
         assert!(has_french());
-        std::fs::write(&resources.frontend, "").unwrap();
+        std::fs::write(frontend.join("__main__.py"), "").unwrap();
+        assert!(resources.command(i18n::EN, true).is_err());
+        std::fs::write(frontend.join("__init__.py"), "").unwrap();
         let command = resources.command(i18n::FR, true).unwrap();
-        assert_eq!(command.get_program(), resources.frontend.as_os_str());
-        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--demo"]);
+        assert_eq!(command.get_program(), "/usr/bin/python3");
+        let path = frontend.to_str().unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-I", "-B", path, "--demo"]
+        );
         let language = command
             .get_envs()
             .find(|(k, _)| *k == "LANGUAGE")
@@ -357,7 +361,7 @@ mod cli {
             .1;
         assert_eq!(language.unwrap(), "fr");
         let normal = resources.command(i18n::EN, false).unwrap();
-        assert_eq!(normal.get_args().count(), 0);
+        assert_eq!(normal.get_args().collect::<Vec<_>>(), ["-I", "-B", path]);
     }
 
     #[test]
@@ -369,9 +373,13 @@ mod cli {
 
         // Initial launch and repeated handovers must use the same inventory,
         // including when the optional locale program was unavailable.
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["__main__.py", "__init__.py"] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
         let mut resources = Resources {
             root: PathBuf::new(),
-            frontend: std::env::current_exe().unwrap(),
+            frontend: dir.path().to_owned(),
             locales: NativeLocales {
                 installed: "en_XA.utf8\nfr_XB.utf8\n".into(),
                 all: Some("C.UTF-8".into()),

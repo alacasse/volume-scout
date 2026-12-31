@@ -22,15 +22,15 @@ for a source build with Rust 1.92 or later are:
 
 ```sh
 sudo dnf install git cargo rust gcc pkgconf-pkg-config clang-devel \
-  pipewire-devel glib2-devel gettext python3 gtk4-devel libadwaita-devel
+  pipewire-devel glib2-devel gettext python3-gobject python3-cairo gtk4 libadwaita
 ```
 
 Only the system package step needs administrator privileges. On other
 distributions see the [build and runtime requirements](docs/testing.md#prerequisites).
-The panel runs with GTK 4.10+, libadwaita 1.4+, SVG support, GLib
-and the PipeWire runtime libraries. Python 3.11+ is used for the source
-build, installation and removal. The installed panel and CLI run without
-Python or gettext tools.
+Keep Python 3.11+ at `/usr/bin/python3`, PyGObject with Cairo bindings,
+pycairo, GTK 4.10+, libadwaita 1.4+, SVG support, GNU gettext
+(`/usr/bin/msgfmt`) and the GLib and PipeWire runtime libraries installed.
+The diagnostic CLI works independently of Python and GTK.
 
 **2. Get the source.** [Download the ZIP](https://github.com/alacasse/volume-scout/archive/refs/heads/main.zip)
 and open a terminal in the extracted folder, or use Git:
@@ -59,7 +59,9 @@ above without `--demo` to open the live panel directly. The installer
 prints the [agent skill path](#investigate-with-your-agent) too.
 
 **Update.** Close Volume Scout and run the installer from a fresh copy
-of the new version. It replaces the app, CLI and skill together, keeping
+of the new version. If your previous version used a standalone UI
+binary, install the Python and gettext prerequisites above first.
+The installer replaces the app, CLI and skill together, keeping
 your existing launcher choice. Use the same account and `XDG_DATA_HOME`.
 Keep the installation directory separate from your sources and personal
 files. The installer refuses unexpected or edited files and requires
@@ -120,15 +122,14 @@ the repository root.
 
 ```sh
 cargo build --locked --manifest-path panel/Cargo.toml --target-dir panel/target
-cargo build --locked --manifest-path ui/Cargo.toml --target-dir panel/target \
-  --features "$(tools/check ui-features)"
 ```
 
-Keep both binaries together. The launcher starts the adjacent
-[volume-scout-ui](ui/src/main.rs) by absolute path. The UI embeds the
-styles and icon. Development builds check the [translation resources](panel/po)
-at their build-time location. Rebuild both packages after moving the
-checkout or changing the catalogs. Start with fictional data first.
+The launcher runs the [frontend](panel/frontend) with
+`/usr/bin/python3 -I -B`. Keep that directory and the
+[translation resources](panel/po) at their build-time paths. After editing
+Python, CSS or a widget translation, close the demo and run the command
+below again. Rebuild after moving the checkout or changing Rust code,
+the language inventory or backend translations.
 
 ```sh
 panel/target/debug/volume-scout-panel --demo
@@ -168,7 +169,7 @@ These commands are for **development builds only**. If you installed
 with `install.py`, manage the launcher with that installer instead.
 
 The window and **About Volume Scout** load the magnifying glass from
-[the frontend](ui/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg),
+[the frontend](panel/frontend/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg),
 including in the demo. For the desktop to match windows to that icon in
 the taskbar and overview, register the normal panel after building it.
 From the repository root, using the debug build above, run
@@ -183,7 +184,7 @@ This writes or replaces two files under `$XDG_DATA_HOME` (default
 - `applications/io.github.alacasse.VolumeScout.desktop`
 - `icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg`
 
-The launcher opens the live panel. Keep the checkout and both executables in
+The launcher opens the live panel. Keep the checkout and the executable in
 place. You can pass a different build path, including spaces. Avoid
 `%`, `=`, tabs and line breaks in the executable path. After moving the
 checkout, rebuild and register again. Reopen the panel and refresh any
@@ -238,7 +239,7 @@ the offline catalog checks from the repository root.
 tools/check core
 ```
 
-Each package has its own Cargo manifest and lockfile. For an example of
+Each Rust package has its own Cargo manifest and lockfile. For an example of
 using the catalog with the observer, see the [profile tests](observer/tests/profiles.rs).
 They show how a saved gain can change while the live readings, history
 and favorites stay the same. No GTK or audio session is required.
@@ -251,9 +252,9 @@ With PipeWire development files, `tools/check audio-pipewire` checks the
 adapter, `tools/check native` also builds the bench client and
 `tools/check cli` checks diagnosis without GTK. Run `tools/check panel-contract`
 for the shared message types. With GLib development files and GNU
-gettext, `tools/check panel` checks the backend and launcher. With
-the [window prerequisites](docs/testing.md#prerequisites),
-`tools/check ui` checks the Rust frontend without a display.
+gettext, `tools/check panel` checks the backend and launcher. With Python 3.11+ and
+GNU gettext, `tools/check ui` runs the headless frontend tests without
+Cargo, GTK or the PipeWire SDK.
 None connects to an audio server.
 The [isolated bench](docs/testing.md#isolated-pipewire-bench)
 is a separate check that creates synthetic streams on a disposable server.

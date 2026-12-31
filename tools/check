@@ -2,6 +2,7 @@
 """List public inputs or check packages in a temporary copy without an audio server."""
 
 import argparse
+import ast
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,57 @@ docs/observation-example.md
 docs/testing.md
 tools/check
 """.split()
+
+# The installer consumes only production modules and resources.
+FRONTEND = {"panel/frontend/" + name for name in """
+    __init__.py
+    __main__.py
+    common.css
+    common.py
+    demo.py
+    dialogs.py
+    focus.py
+    history.css
+    history.py
+    history_inspector.py
+    history_records.py
+    history_rows.py
+    home.css
+    home.py
+    home_cards.py
+    home_comparison.py
+    home_measurements.py
+    home_reading.py
+    home_report.py
+    home_selection.py
+    home_sources.py
+    home_widgets.py
+    i18n.py
+    icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg
+    preferences.py
+    profiles.css
+    profiles.py
+    profiles_lookup.py
+    profiles_rows.py
+    protocol.py
+    window.py
+    wire.py
+""".split()}
+UI_TESTS = {"panel/frontend/tests/" + name for name in """
+    frames.py
+    test_focus.py
+    test_history.py
+    test_home.py
+    test_home_measurements.py
+    test_home_reading.py
+    test_i18n.py
+    test_preferences.py
+    test_profiles.py
+    test_protocol.py
+    test_window.py
+    test_window_demo.py
+    test_wire.py
+""".split()}
 
 # A path dependency needs only the manifest and library sources.
 LIBRARIES = {
@@ -80,60 +132,6 @@ LIBRARIES = {
         src/lib.rs
         src/profiles.rs
     """.split(),
-    "ui": """
-        Cargo.toml
-        build.rs
-        icons.gresource.xml
-        icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg
-        src/bench/history.rs
-        src/bench/home.rs
-        src/bench/mod.rs
-        src/bench/selector.rs
-        src/common.css
-        src/common.rs
-        src/demo.rs
-        src/dialogs.rs
-        src/focus.rs
-        src/gauge.rs
-        src/history.css
-        src/history.rs
-        src/history/inspector.rs
-        src/history/links.rs
-        src/history/matrix.rs
-        src/history/model.rs
-        src/history/receipt.rs
-        src/history/rows.rs
-        src/history/tests.rs
-        src/home.css
-        src/home.rs
-        src/home/cards.rs
-        src/home/comparison.rs
-        src/home/comparison/sizing.rs
-        src/home/matrix.rs
-        src/home/model.rs
-        src/home/reading.rs
-        src/home/sources.rs
-        src/home/sources/report.rs
-        src/home/tests.rs
-        src/home/widgets.rs
-        src/i18n.rs
-        src/i18n/resources.py
-        src/i18n/tests.rs
-        src/main.rs
-        src/navigation.rs
-        src/profiles.css
-        src/profiles.rs
-        src/profiles/lookup.rs
-        src/profiles/row.rs
-        src/profiles/tests.rs
-        src/profiles/tests/fixtures.rs
-        src/profiles/tests/lookup.rs
-        src/session.rs
-        src/session/tests.rs
-        src/session/transport.rs
-        src/tests.rs
-        src/window.rs
-    """.split(),
     "panel": """
         Cargo.toml
         build.rs
@@ -179,7 +177,7 @@ LIBRARIES = {
 }
 
 DEFAULT_PACKAGES = ("audio-engine", "core", "config", "observer")
-BINARIES = {"ui": "volume-scout-ui", "panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
+BINARIES = {"panel": "volume-scout-panel", "cli": "volume-scout-diagnose"}
 LIST_ONLY = {
     "install.py", "bench/installation.py",
     "bench/diagnosis.py", "bench/gtk.py", "bench/links.py", "bench/panel.py", "bench/relay.py",
@@ -195,7 +193,6 @@ LOCAL = {
     "observer": ("audio-engine", "core", "config"),
     "native": ("audio-engine", "audio-pipewire", "core", "observer"),
     "panel-contract": (),
-    "ui": ("panel-contract",),
     "panel": ("core", "config", "observer", "native", "panel-contract"),
     "cli": ("audio-engine", "core", "native", "observer"),
 }
@@ -207,7 +204,6 @@ EXTERNAL = {
     "observer": ("serde", "serde_json"),
     "native": ("serde_json",),
     "panel-contract": ("serde", "serde_json"),
-    "ui": ("glib", "gtk4", "libadwaita", "rustix", "serde_json", "syn"),
     "panel": ("glib", "rustix", "serde", "serde_json", "tempfile"),
     "cli": ("rustix", "serde", "serde_json", "tempfile"),
 }
@@ -220,11 +216,12 @@ FIXTURES = {
     "observer": (EXAMPLE,),
     "native": ("native/examples/scout-bench.rs",),
     "panel-contract": (),
-    "ui": ("bench/frontend.py", "tools/compile-catalogs.py"),
     "panel": (
         "bench/preferences.py",
         "tools/compile-catalogs.py",
-        "ui/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg",
+        "panel/frontend/icons/hicolor/scalable/apps/io.github.alacasse.VolumeScout.svg",
+        "panel/frontend/__init__.py",
+        "panel/frontend/__main__.py",
     ),
     "cli": (),
 }
@@ -440,7 +437,6 @@ preference_acknowledgement_is_distinct_from_saves_and_restart
 startup_preserves_both_the_saved_choice_and_the_effective_language
 """.split(),
     },
-    "ui": {},
     "panel": {},
     "cli": {
         "command": """
@@ -452,45 +448,6 @@ capture_requires_explicit_bounds_and_new_files
 }
 
 UNIT_TESTS = {
-    "ui": """
-gauge::tests::gauge_scale_and_markers
-history::tests::captions_and_aliases
-history::tests::corrections_by_opening
-history::tests::exact_opening_and_import
-history::tests::journal_identity
-history::tests::link_search_and_occurrences
-history::tests::mixed_counts_and_selection
-home::reading::tests::only_confirmed_stereo_changes_the_display_order
-home::reading::tests::tiny_levels_keep_nonzero_digits_in_both_languages
-home::tests::comparison_plurals
-home::tests::exact_playback_search
-home::tests::highlights_follow_playback_rows_and_keep_independent_facts
-home::tests::partial_positions_and_links_compare_only_proven_facts
-home::tests::pin_and_isolation_follow_backend_order_and_matches
-home::tests::short_columns_and_surplus
-i18n::tests::catalog_format_and_coverage
-i18n::tests::parameters_are_inserted_only_once
-i18n::tests::resource_only_language_and_plural_rules
-i18n::tests::window_catalog_and_fallback
-profiles::tests::lookup::exact_keys_are_distinct_from_free_search
-profiles::tests::lookup::only_the_current_opening_can_supply_its_criteria
-profiles::tests::lookup::translated_missing_origin
-profiles::tests::lookup::unknown_or_masked_scans_never_supply_rows
-session::tests::choices_respect_read_only_and_preserve_unavailable_language
-session::tests::demo_is_per_window_and_delivers_each_frame_even_in_a_burst
-session::tests::eof_truncation_corruption_or_incompatible_reply_disables_actions
-session::tests::latest_pair_waits_for_confirmation_and_failure_restores_last_success
-session::tests::lost_session_uses_the_window_language
-session::tests::missing_save_error_never_confirms_a_favorite_or_closes_the_window
-session::tests::only_final_effective_language_prompts_and_later_keeps_polling
-session::tests::ordered_pipe_waits_for_large_frame_and_preserves_state_on_null
-session::tests::prior_poll_cannot_acknowledge_favorite_and_refresh_can_complete_it
-session::tests::refresh_waits_for_a_post_acknowledgement_frame
-session::tests::rejected_action_is_recoverable_missing_favorite_result_is_fatal
-session::tests::simultaneous_writes_settle_independently_in_both_orders
-session::tests::startup_requires_exact_args_and_valid_catalogs
-session::tests::unseen_event_reprompts_failed_handover_recovers_and_retry_closes_on_ack
-""".split(),
     "cli": """
 capture::tests::common_example_discovery_through_reopening
 capture::tests::withdraw_before_and_after_ready_even_without_a_change
@@ -748,7 +705,7 @@ def catalogs(root):
 
 def inputs(package, root=Path(".")):
     paths = {f"{package}/Cargo.lock", *FIXTURES[package]}
-    if package in ("panel", "ui"):
+    if package == "panel":
         paths.update(catalogs(root))
     paths.update(f"{package}/tests/{suite}.rs" for suite in TESTS[package])
     for library in libraries(package):
@@ -757,13 +714,23 @@ def inputs(package, root=Path(".")):
 
 
 def inventory(mode, root=Path(".")):
-    if mode in LIBRARIES:
+    if mode in ("list", "ui"):
+        ui = FRONTEND | UI_TESTS | catalogs(root) | {"tools/check", "bench/frontend.py"}
+        # Do not silently skip a new module, style, image or test on export.
+        found = {str(path.relative_to(root)) for path in (root / "panel/frontend").rglob("*")
+                 if path.suffix in (".py", ".css", ".svg")}
+        extra = found - FRONTEND - UI_TESTS
+        if extra:
+            raise ValueError(f"unregistered frontend inputs: {sorted(extra)}")
+    if mode == "ui":
+        paths = ui
+    elif mode in LIBRARIES:
         paths = inputs(mode, root) | {"tools/check"}
     else:
         packages = LIBRARIES if mode == "list" else DEFAULT_PACKAGES
         paths = set(PUBLIC).union(*(inputs(package, root) for package in packages))
         if mode == "list":
-            paths.update(LIST_ONLY)
+            paths.update(LIST_ONLY, ui)
     for name in sorted(paths):
         path = regular(root, name)
         if name == "tools/check" and not os.access(path, os.X_OK):
@@ -771,13 +738,42 @@ def inventory(mode, root=Path(".")):
     return sorted(paths)
 
 
-def ui_features():
-    # Keep the 1.4-compatible build on older systems and use newer dialogs
-    # where the installed development libraries provide them.
-    for version in ("1.8", "1.5"):
-        if subprocess.run(["pkg-config", f"--atleast-version={version}", "libadwaita-1"]).returncode == 0:
-            return "adw-" + version.replace(".", "-")
-    return ""
+def check_ui(paths):
+    # Resolve every production import, including imports in GTK callbacks,
+    # without loading GTK, running Cargo or requiring the backend.
+    modules = {Path(name).stem for name in FRONTEND if name.endswith(".py")}
+    for name in paths:
+        if name.endswith(".po"):
+            subprocess.run(["/usr/bin/msgfmt", "--check", "--check-format", "-o", os.devnull, name],
+                           check=True)
+        if not name.endswith(".py"):
+            continue
+        tree = ast.parse(Path(name).read_bytes(), filename=name)
+        compile(tree, name, "exec")
+        if name not in FRONTEND:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imports = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level == 1:
+                    imports = ["frontend." + node.module] if node.module else [
+                        "frontend." + alias.name for alias in node.names if alias.name != "APP_ID"]
+                elif node.level:
+                    raise ValueError(f"import outside frontend in {name}")
+                else:
+                    imports = [node.module]
+            else:
+                continue
+            for module in imports:
+                base = module.split(".")[0]
+                if base == "frontend" and module.removeprefix("frontend.") in modules:
+                    continue
+                if base not in sys.stdlib_module_names and base not in ("gi", "cairo"):
+                    raise ValueError(f"unexpected frontend import in {name}: {module}")
+    subprocess.run(["/usr/bin/python3", "-I", "-B", "bench/frontend.py"], check=True,
+                   env={"PATH": os.defpath, "HOME": str(Path.cwd()), "LANG": "C.UTF-8"})
+    print("OK ui", flush=True)
 
 
 def cargo(package, command, *args, capture=False):
@@ -813,8 +809,6 @@ def check_manifest(package):
     development = {"tempfile"}
     if package in ("native", "panel-contract"):
         development.add("serde_json")
-    if package == "ui":
-        development.add("syn")
     dependencies = {(name, "dev" if name in development else None): path
                     for name, path in expected.items()}
     if package == "panel":
@@ -827,14 +821,10 @@ def check_manifest(package):
 
 
 def test(package, required, *target):
-    features = ("--features", ui_features()) if package == "ui" else ("--all-features",)
-    args = ("--frozen", *features, *target, "--")
-    if package in ("panel", "ui"):
+    args = ("--frozen", "--all-features", *target, "--")
+    if package == "panel":
         # Never initialize GTK or start the private bench in a package check.
         expected = {"bench::integrated"}
-        if package == "ui":
-            expected.add("bench::selector")
-            expected.update(runpy.run_path("bench/frontend.py")["GRAPHICAL"])
         ignored = cargo(package, "test", *args, "--list", "--ignored", capture=True)
         registered = set(re.findall(r"^([\w:]+): test$", ignored, re.MULTILINE))
         if registered != expected:
@@ -896,10 +886,10 @@ def check_graph(package, metadata):
                 raise ValueError(f"unexpected local dependency for {package}: {name}")
         elif name.startswith(("volume-scout-", "audio-engine", "audio-pipewire")):
             raise ValueError(f"unexpected product dependency for {package}: {name}")
-        if package != "ui" and name.startswith(
+        if name.startswith(
                 ("gtk", "gdk", "gsk", "libadwaita", "pango", "cairo", "graphene")):
             raise ValueError(f"unexpected desktop dependency for {package}: {name}")
-        if package in ("panel-contract", "ui") and name.startswith(
+        if package == "panel-contract" and name.startswith(
                 ("pipewire", "libspa", "wireplumber")):
             raise ValueError(f"unexpected audio dependency for {package}: {name}")
 
@@ -907,18 +897,17 @@ def check_graph(package, metadata):
 def check(package):
     if package not in ("audio-engine", "core"):
         cargo(package, "fetch", "--locked")
-    if package in ("audio-pipewire", "observer", "native", "panel", "cli", "panel-contract", "ui"):
+    if package in ("audio-pipewire", "observer", "native", "panel", "cli", "panel-contract"):
         # Keep the feature and duplicate-version diagnostics for the full dependency graph.
         cargo(package, "tree", "--frozen", "-e", "features")
         cargo(package, "tree", "--frozen", "-d")
         metadata = cargo(package, "metadata", "--frozen", "--all-features", "--format-version", "1",
                          capture=True)
-        if package in ("cli", "panel", "panel-contract", "ui"):
+        if package in ("cli", "panel", "panel-contract"):
             check_graph(package, json.loads(metadata))
     cargo(package, "fmt", "--all", "--", "--check")
-    build_features = ("--features", ui_features()) if package == "ui" else ()
-    cargo(package, "build", "--frozen", *build_features)
-    if package in ("panel", "ui"):
+    cargo(package, "build", "--frozen")
+    if package == "panel":
         for name in inputs(package):
             if name.endswith(".py"):
                 compile(Path(name).read_bytes(), name, "exec")
@@ -933,7 +922,7 @@ def check(package):
         test(package, required, "--test", suite)
     if package not in BINARIES:
         cargo(package, "test", "--frozen", "--all-features", "--doc")
-    cargo(package, "clippy", "--frozen", "--all-targets", *(build_features or ("--all-features",)),
+    cargo(package, "clippy", "--frozen", "--all-targets", "--all-features",
           "--", "-D", "warnings")
     if package == "panel":
         executable = Path(os.environ["CARGO_TARGET_DIR"]) / "debug" / BINARIES[package]
@@ -943,14 +932,11 @@ def check(package):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("list", "ui-features", *LIBRARIES, "all"),
+    parser.add_argument("mode", choices=("list", "ui", *LIBRARIES, "all"),
                         help="all checks audio-engine, core, config and observer. "
                              "audio-pipewire, native, cli and panel need the PipeWire SDK. "
-                             "Panel needs GLib, ui needs GTK and libadwaita. Both need GNU msgfmt.")
+                             "Panel needs GLib. The Python ui check needs no display or GTK. Both need GNU msgfmt.")
     mode = parser.parse_args().mode
-    if mode == "ui-features":
-        print(ui_features())
-        return
     paths = inventory(mode)
     if mode == "list":
         print(*paths, sep="\n")
@@ -963,7 +949,9 @@ def main():
         os.environ.update(CARGO_TARGET_DIR=str(Path(tmp) / "target"), CARGO_TERM_COLOR="never",
                           CARGO_BUILD_WARNINGS="deny")
         os.chdir(root)
-        if mode == "all":
+        if mode == "ui":
+            check_ui(paths)
+        elif mode == "all":
             for package in DEFAULT_PACKAGES:
                 check_manifest(package)
                 check(package)

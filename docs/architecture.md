@@ -673,12 +673,13 @@ the result and stays open on failure so you can read the diagnostic.
 
 ### Panel data flow
 
-Each window has two Rust processes. The [launcher](../panel/src/main.rs)
-starts `volume-scout-ui` beside its own executable, including on a
-language restart. It never looks for a UI on PATH or in the working
-directory. The [installer](../install.py) enables the backend's
-`installed` feature so it looks for `po/` under the parent of `bin/`.
-Development builds use the panel source directory for this inventory.
+Each window has its own Rust backend and Python frontend. The
+[launcher](../panel/src/main.rs) runs `/usr/bin/python3 -I -B` with the
+absolute path of the `frontend/` directory, including on a language
+restart. The [installer](../install.py) enables the backend's `installed`
+feature so it finds `frontend/` and `po/` under the parent of `bin/`.
+Development builds resolve both under the build-time panel source
+directory. Neither launch depends on PATH or the working directory.
 The two processes exchange UTF-8 JSON Lines v1 over anonymous pipes.
 [Shared types](../panel-contract/src/lib.rs) define startup settings,
 requests, replies and views without GTK or the audio engine. No shared
@@ -688,28 +689,38 @@ The GTK application ID, Wayland app ID, X11 window class, icon name
 and [desktop entry](../README.md#add-the-desktop-launcher-optional)
 share `io.github.alacasse.VolumeScout`. The frontend keeps
 `G_APPLICATION_NON_UNIQUE` so launches and language restarts can overlap.
-The UI embeds the icon as a GTK resource. The shell needs its own entry
-and icon in the user's data directory to associate windows.
+The UI adds its bundled icons to the GTK icon search path. The shell
+needs its own entry and icon in the user's data directory to associate windows.
 
 The launcher sends both stored choices, the available languages and the
 effective language at startup. In system mode it uses GLib's language
 order, trying regional variants before their base language and falling
 back to English. The [catalog compiler](../tools/compile-catalogs.py) builds
-separate UI and backend messages from the same language inventory. The
-launcher supplies the effective language before GTK starts. The UI
-checks the language of each reply. The Journal uses field IDs and
+the Rust messages. The [frontend](../panel/frontend/i18n.py) reads the
+same inventory and compiles the selected widget translation in memory
+with `/usr/bin/msgfmt`. The launcher supplies the effective language
+before GTK starts. The [decoder](../panel/frontend/wire.py) checks the
+protocol version. The session checks each reply against the window's
+language and demo mode. The Journal uses field IDs and
 the mute value (on, off or unknown) to interpret readings independently
 of translated labels.
 
-Before initializing GTK, the [UI](../ui/src/main.rs)
+Before initializing GTK, the [UI](../panel/frontend/__main__.py)
 duplicates the original stdout pipe for requests and redirects native
 stdout to stderr. This keeps library diagnostics out of the protocol.
-The [channel](../ui/src/session/transport.rs) writes to that private
+The [channel](../panel/frontend/protocol.py) writes to that private
 descriptor and reads replies on stdin, one exchange at a time off the
 GTK thread. The first poll starts observation or the demo. The
-[window](../ui/src/main.rs) checks
+[window](../panel/frontend/window.py) checks
 for updates every 40 ms when idle. A reply with a null update leaves
 the previous snapshot in place. Actions can also return a new snapshot.
+A profile refresh stays pending across pages. A poll sent before the
+request cannot clear it. After acceptance, the first new snapshot, even
+one in the same reply, tells the window whether scanning continues.
+If the private channel closes unexpectedly or a reply is incompatible,
+the window shows an error, disables actions and can still be closed.
+A lost audio connection leaves the session running so it can reconnect.
+
 When closing during a save, the frontend waits for the result before
 requesting shutdown. The [backend](../panel/src/protocol.rs) refuses
 to quit while a save is pending and drains queued work on EOF.
@@ -784,14 +795,14 @@ The worker publishes the latest
 The [projection](../panel/src/projection.rs) gives the window stable
 application handles, readings, comparison evidence, [localized
 descriptions](../panel/src/i18n.rs) and the available actions. GTK can
-skip intermediate frames. The [frontend](../ui/src/main.rs) keeps cards
+skip intermediate frames. The [frontend](../panel/frontend/window.py) keeps cards
 by application handle and manages navigation, filters, selection, focus
 and scrolling. It builds GTK and libadwaita widgets and draws with Cairo.
 The backend has no GTK dependency.
 
 Each page adapts to the available space and its content. For example,
 the window measures the translated tabs to decide when to stack their
-icons above the labels. The [common helpers](../ui/src/common.rs)
+icons above the labels. The [common helpers](../panel/frontend/common.py)
 apply a light or dark palette to the root independently of high contrast.
 In high contrast, the desktop supplies the accessible colors. Changing
 appearance leaves the page widgets and their layout rules in place.

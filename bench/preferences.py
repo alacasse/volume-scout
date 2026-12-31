@@ -3,12 +3,12 @@
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
+from types import SimpleNamespace
 
 
 if not __debug__:
@@ -59,45 +59,55 @@ msgstr "{DIAGNOSTIC}"
     return languages
 
 
-def prepare_ui(target):
-    """Create a clean second UI build tree with a resource-only language."""
-    root = Path(__file__).resolve().parents[1]
-    inventory = runpy.run_path(str(root / "tools/check"))["inventory"]
-    names = inventory("ui", root)
-    target.mkdir()
-    for name in names:
-        destination = target / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / name, destination)
-    add_language(target / "panel/po")
-
-
 def check_selector():
     """Run only after the bench has verified the nested display."""
-    languages = json.loads(Path("/po/LINGUAS.json").read_bytes())
-    settings = dict(appearance="system", language="system", lang="qaa", editable=True,
-                    error=None, languages=[*languages, EXTRA], version="1.0.0", license="MIT")
-    result = subprocess.run(
-        ["/ui-qaa-test", "--ignored", "--exact", "bench::selector", "--nocapture",
-         "--test-threads=1"],
-        env={**os.environ, "BENCH_STARTUP": json.dumps(settings), "BENCH_TITLE": TITLE,
-             "LANGUAGE": "qaa"},
-        text=True, stdout=subprocess.PIPE, timeout=10,
-    )
-    print(result.stdout, flush=True)
-    result.check_returncode()
-    assert "Third language selected in GTK with its own plural rule and long title." in result.stdout
-    assert "test result: ok. 1 passed;" in result.stdout
+    from frontend.common import Adw
+    from frontend.dialogs import Dialogs
+    from frontend.i18n import Translator
+    from frontend.preferences import Preferences, defaults
+
+    Adw.init()
+    with tempfile.TemporaryDirectory() as tmp:
+        po = shutil.copytree("/po", Path(tmp) / "po")
+        settings = dict(defaults("qaa"), languages=add_language(po))
+        tr = Translator("qaa", po)
+        assert tr.plural("{count} event", "{count} events", 2, count=2) == "pair of 2"
+        requests = []
+
+        def send(request):
+            requests.append(request)
+            return True
+
+        app = SimpleNamespace(window=Adw.ApplicationWindow(), header=Adw.HeaderBar(),
+                              demo=False, failed=False, tr=tr, preferences=Preferences(settings, False, send, lambda: None))
+        try:
+            dialogs = Dialogs(app)
+            app.window.present()
+            assert app.window.activate_action("win.preferences", None)
+            assert dialogs.active.get_title() == TITLE
+            row, ids = dialogs.rows["language"]
+            index = ids.index("qaa")
+            assert row.get_model().get_string(index) == EXTRA["name"]
+            assert not requests
+            row.set_selected(index)
+            assert requests == [change("system", "qaa")]
+            dialogs.active.close()
+            print("Third language selected in GTK with its own plural rule and long title.", flush=True)
+        finally:
+            app.window.destroy()
 
 
 # This file is the entry point in the disposable copy only. It exercises the
 # launch arguments and the two real protocol pipes without importing GTK.
-CLIENT = '''#!/usr/bin/python3 -I
+CLIENT = '''
 import json
 import os
 from pathlib import Path
 import sys
 
+assert sys.flags.isolated and sys.dont_write_bytecode
+assert os.path.samefile(sys.executable, "/usr/bin/python3")
+assert Path(sys.argv[0]).is_absolute() and Path(sys.argv[0]).name == "frontend"
 args = sys.argv[1:]
 demo = args[:1] == ["--demo"]
 if demo:
@@ -248,23 +258,24 @@ def check_launches(root, executable, po, languages):
     print("Panel launch, isolated XDG saves, restart, failed startup, third language, missing catalog, demo and stdio passed.")
 
 
-def copy_pair(directory, executable):
-    directory.mkdir()
-    binary = directory / executable.name
-    shutil.copy(executable, binary)
-    client = directory / "volume-scout-ui"
-    client.write_text(CLIENT)
-    client.chmod(0o700)
-    return binary
-
-
 def check_desktop(root, executable):
     panel = Path.cwd() / "panel"
     name = "io.github.alacasse.VolumeScout"
     data = root / "XDG data"
     env = dict(PATH=os.defpath, HOME=str(root), XDG_DATA_HOME=str(data))
-    command = [sys.executable, "-I", str(panel / "desktop.py")]
-    binary = copy_pair(root / "test build", executable)
+    # Exercise registration and cache invalidation without importing GTK.
+    # The real dependency probe belongs to the installation check.
+    command = [sys.executable, "-I", "-B", "-c", """
+import runpy, sys
+from unittest.mock import patch
+sys.argv.pop(0)
+main = runpy.run_path(sys.argv[0])["main"]
+with patch.dict(main.__globals__, check_frontend=lambda icon: None):
+    main()
+""", str(panel / "desktop.py")]
+    binary = root / "test build" / executable.name
+    binary.parent.mkdir()
+    shutil.copy(executable, binary)
     launcher = data / "applications" / (name + ".desktop")
     icon = Path("icons/hicolor/scalable/apps") / (name + ".svg")
     theme = data / "icons/hicolor"
@@ -279,7 +290,7 @@ def check_desktop(root, executable):
     lines = launcher.read_text(encoding="utf-8").splitlines()
     assert f'Exec="{binary}"' in lines
     assert f"StartupWMClass={name}" in lines and f"Icon={name}" in lines
-    assert (data / icon).read_bytes() == (Path("ui") / icon).read_bytes()
+    assert (data / icon).read_bytes() == (panel / "frontend" / icon).read_bytes()
     os.utime(theme, (1, 1))
     subprocess.run([*command, "remove"], cwd=root, env=env, check=True)
     assert int(theme.stat().st_mtime) > cached
@@ -297,11 +308,8 @@ def check(cargo, executable):
         panel = copy / "panel"
         po = panel / "po"
         languages = add_language(po)
+        frontend = panel / "frontend"
+        (frontend / "__main__.py").write_text(CLIENT)
         cargo(panel, "build", "--frozen")
-        check_launches(root, copy_pair(root / "bin", executable), po, languages)
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "--prepare-ui":
-        sys.exit("usage: preferences.py --prepare-ui NEW_DIRECTORY")
-    prepare_ui(Path(sys.argv[2]))
+        check_launches(root, executable, po, languages)
+        assert not list(frontend.rglob("*.pyc"))

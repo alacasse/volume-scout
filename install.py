@@ -22,7 +22,6 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = Path.home() / ".local/opt/volume-scout"
 PANEL = Path("bin/volume-scout-panel")
-UI = Path("bin/volume-scout-ui")
 CLI = Path("bin/volume-scout-diagnose")
 SKILL = Path("skills/volume-scout-diagnose/SKILL.md")
 MANIFEST = ".manifest.json"
@@ -40,46 +39,45 @@ def helper(name):
 
 
 def preflight():
-    # Check the interpreter the installed uninstaller will use.
+    # Use the system interpreter for both the frontend and standalone removal.
     if (not sys.flags.isolated or sys.prefix != sys.base_prefix
             or not os.path.samefile(sys.executable, "/usr/bin/python3")):
         raise ValueError("Run /usr/bin/python3 -I install.py install with your chosen options")
     if sys.version_info < (3, 11):
         raise ValueError("Volume Scout requires Python 3.11 or later")
-    tools = ("cargo", "rustc", "cc", "pkg-config", "msgfmt", "glib-compile-resources")
+    tools = ("cargo", "rustc", "cc", "pkg-config", "msgfmt", "/usr/bin/msgfmt")
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
         raise ValueError("Missing required tools: " + ", ".join(missing))
     subprocess.run(["pkg-config", "--print-errors", "--exists",
-                    "libpipewire-0.3", "libspa-0.2", "glib-2.0",
-                    "gtk4 >= 4.10", "libadwaita-1 >= 1.4"], check=True)
+                    "libpipewire-0.3", "libspa-0.2", "glib-2.0"], check=True)
 
 
-def check_svg(icon):
-    # Check the actual SVG loader without starting GTK or requiring Python bindings.
-    pixbuf = ctypes.CDLL("libgdk_pixbuf-2.0.so.0")
-    load = pixbuf.gdk_pixbuf_new_from_file_at_size
-    load.restype = ctypes.c_void_p
-    image = load(os.fsencode(icon), 48, 48, None)
-    if not image:
-        raise ValueError("Cannot load the application icon. Check the SVG image loader.")
-    pixbuf.g_object_unref(ctypes.c_void_p(image))
-
-
-def prepare(stage, target):
+def checked_sources():
     inventory = helper("tools/check")
-    resources = inventory["catalogs"](HERE)
-    icon = inventory["regular"](HERE, Path("ui") / ICON)
-    check_svg(icon)
-    (stage / ICON.parent).mkdir(parents=True)
-    shutil.copyfile(icon, stage / ICON)
-    for package, binary in (("panel", PANEL), ("ui", UI), ("cli", CLI)):
+    names = inventory["FRONTEND"] | inventory["catalogs"](HERE) | {str(SKILL)}
+    files = {name: inventory["regular"](HERE, name) for name in sorted(names)}
+    helper("panel/desktop.py")["check_frontend"](files[f"panel/frontend/{ICON}"])
+    # Only the Rust catalogs are compiled by Cargo. Exercise the same tool
+    # and flags as the installed frontend for every translated UI.
+    for path in files.values():
+        if path.suffix == ".py":
+            try:
+                compile(path.read_bytes(), str(path), "exec")
+            except SyntaxError as error:
+                raise ValueError(f"Invalid frontend module: {error}") from error
+        elif path.name == "panel-ui.po":
+            subprocess.run(["/usr/bin/msgfmt", "--check", "--check-format",
+                            "-o", os.devnull, path], check=True)
+    return files
+
+
+def prepare(stage, target, files):
+    for package, binary in (("panel", PANEL), ("cli", CLI)):
         command = ["cargo", "build", "--locked", "--release",
                    "--manifest-path", HERE / package / "Cargo.toml", "--target-dir", target]
         if package == "panel":
             command.extend(["--features", "installed"])
-        elif package == "ui":
-            command.extend(["--features", inventory["ui_features"]()])
         subprocess.run(command, cwd=HERE, check=True)
         built = target / "release" / binary.name
         if not os.access(built, os.X_OK):
@@ -87,8 +85,7 @@ def prepare(stage, target):
         (stage / binary.parent).mkdir(exist_ok=True)
         shutil.copy(built, stage / binary)
 
-    for name in sorted(resources | {str(SKILL)}):
-        source = inventory["regular"](HERE, name)
+    for name, source in files.items():
         destination = stage / name.removeprefix("panel/")
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
@@ -167,7 +164,7 @@ def owned(path, hashes):
 def register(previous, stage, rollback):
     desktop = helper("panel/desktop.py")
     base = desktop_base(previous)
-    assets = {base / ICON: (stage / ICON).read_bytes(),
+    assets = {base / ICON: (stage / "frontend" / ICON).read_bytes(),
               base / LAUNCHER: desktop["launcher_bytes"](ROOT / PANEL)}
     for path in assets:
         if path.resolve() != path or path.is_symlink() or (path.exists() and not owned(path, previous)):
@@ -197,11 +194,12 @@ def installation_lock():
 
 def install(with_desktop):
     preflight()
+    inputs = checked_sources()
     ROOT.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT.parent) as tmp:
         stage = Path(tmp) / "new"
         stage.mkdir()
-        prepare(stage, Path(tmp) / "build")
+        prepare(stage, Path(tmp) / "build", inputs)
         files = {str(path.relative_to(stage)): digest(path)
                  for path in stage.rglob("*") if path.is_file()}
         with installation_lock():
