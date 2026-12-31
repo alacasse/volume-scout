@@ -1,7 +1,8 @@
 # Contributing to Volume Scout
 
-Read the [architecture](docs/architecture.md) for the data flow from files
-and playback events. Keep opening lifetimes, measurement validation and
+For the panel, start with the [Rust and Python boundary](docs/architecture.md#panel-data-flow).
+For audio and stored data, see the [code map](README.md#code-map).
+Keep opening lifetimes, measurement validation and
 inventory state in [audio-engine](audio-engine/src/lib.rs). Keep PipeWire
 subscriptions, decoding and synchronization in [audio-pipewire](audio-pipewire/src/lib.rs).
 Neither library depends on Volume Scout. Keep catalog decisions in [core](core/src/lib.rs),
@@ -21,10 +22,31 @@ validation and comparison. Never parse raw captures in the skill.
 Each Rust package owns its manifest and lockfile. There is no root package
 or Cargo workspace.
 
+## Release preparation
+
+The [source installer](README.md#install-on-linux) builds the Rust panel
+and CLI and installs the Python frontend, translations and diagnostic
+skill together. A source install does not establish binary package support.
+
+| Area | Work to verify before recommending a release |
+| --- | --- |
+| Quality | Check stop requests during discovery and validate offline capture boundaries against the [CLI contract](cli/README.md). Include every package and the frontend in CI. |
+| First use | Give actionable guidance when offline or idle. Make the installed skill discoverable from the panel, including after first use. |
+| Distribution | Build and test Fedora RPM and Ubuntu DEB packages in GitHub Actions. Exercise the same DEB on Debian and Linux Mint before claiming support. Verify source instructions on Arch Linux. |
+| Guided diagnosis | Explain what comparisons reveal about earlier readings. Verify readiness, consent and early stop in an [interactive trial](docs/testing.md#check-a-diagnosis-end-to-end). |
+| Documentation | Show a volume change, a quick demo and both investigation paths. Check the instructions from a clean system. |
+| Release | [Verify the candidate](docs/testing.md#verify-a-commit), test upgrades and removal, and identify the exact artifacts and versions tested in the release notes. |
+
+Keep packaging separate from publication. Distribute the tested files
+through GitHub Releases for manual updates. Report verified platforms
+and remaining gaps with the revision and test results.
+
 ## Check a change
 
 Run the [package checks](docs/testing.md) from the repository root. Update
 [tools/check](tools/check) for new inputs, dependencies or test cases.
+The [installer](install.py) also uses its `FRONTEND` inventory to select
+the Python modules and assets to ship.
 Keep the [preferences guide](docs/configuration.md) and its
 [tested example](docs/config.example.toml) in sync. Write public guides
 and code in English. See also [AGENTS.md](AGENTS.md).

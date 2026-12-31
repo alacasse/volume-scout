@@ -1,5 +1,12 @@
 # How Volume Scout tracks playback gain
 
+**Panel** — [Rust backend and Python GTK frontend](#panel-data-flow) ·
+[Live playbacks](#current-playbacks) · [Saved settings](#sources-and-saved-settings) ·
+[Journal](#journal-and-history)
+
+**Diagnosis** — [Independent Rust CLI](#on-demand-diagnosis) ·
+[Comparisons](#comparing-measurements) · [PipeWire session](#native-pipewire-session)
+
 The [catalog](../core/src/lib.rs) is the in-memory model. The
 [configuration library](../config/src/lib.rs) reads and saves preferences.
 The [observer](../observer/src/lib.rs) reads files at explicit paths and

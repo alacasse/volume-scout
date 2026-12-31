@@ -1,12 +1,26 @@
 # Working on Volume Scout
 
-Read the [architecture](docs/architecture.md) and [contributor guide](CONTRIBUTING.md).
-Write code and public documentation in English. Update the relevant guides
-when behavior changes.
+The panel has two processes. **Rust** owns observation, state, persistence
+and action validation. **Python** owns GTK 4, libadwaita and interaction.
+The diagnostic CLI works independently with its own observation session.
+
+## Start with the affected path
+
+| Change | Read first |
+| --- | --- |
+| Widgets, layout, focus, theme | [Python frontend](panel/frontend/window.py) and [panel behavior](docs/architecture.md#using-the-panel) |
+| Panel actions or data | [Rust backend](panel/src/backend.rs) and [data flow](docs/architecture.md#panel-data-flow). Keep [Rust types](panel-contract/src/lib.rs) and [Python decoding](panel/frontend/wire.py) in sync. |
+| Playback, profiles, history | [Package map](README.md#code-map) and [event ordering](docs/architecture.md#ordered-playback-events) |
+| Guided diagnosis | [CLI contract](cli/README.md), [skill](skills/volume-scout-diagnose/SKILL.md) and [diagnosis guide](docs/diagnosis.md) |
+| Installation or release | [Installer](install.py), [installation checks](docs/testing.md#installation-checks) and [release preparation](CONTRIBUTING.md#release-preparation) |
+
+Use the relevant sections of the [architecture](docs/architecture.md)
+and [contributor guide](CONTRIBUTING.md). Write code and public docs in
+English. Update the affected guides when behavior changes.
 
 ## Boundaries
 
-- Keep the three Rust packages independently buildable with their own
+- Keep Rust packages independently buildable with their own
   lockfiles. Keep the catalog in `core/` free of I/O and dependencies.
   Put TOML persistence in `config/` and read-only file and event adapters
   in `observer/`. Keep checks independent of GTK and audio services.
@@ -25,7 +39,11 @@ when behavior changes.
 
 ## Checks
 
-Run `tools/check list`, `tools/check core`, `tools/check config` and
-`tools/check observer` from the repository root. Follow the
-[testing guide](docs/testing.md) for prerequisites and clean exports.
-Report which checks ran, any missing prerequisites and any skipped scenarios.
+From the repository root run `tools/check list`, `tools/check audio-engine`,
+`tools/check core`, `tools/check config` and `tools/check observer`.
+Add the [checks for the
+affected components](CONTRIBUTING.md#check-a-change). `tools/check all`
+covers only four packages. `tools/check ui` is headless. Use the
+[isolated bench](docs/testing.md#integrated-gtk-panel) for GTK tests.
+Follow the [clean export procedure](docs/testing.md#verify-a-commit).
+Report checks run, missing prerequisites and skipped scenarios.

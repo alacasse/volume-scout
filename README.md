@@ -10,6 +10,10 @@ For example, a gain of 1 after a missing reading is a new reference,
 not evidence of when the gain returned. See [five readings of one
 playback](docs/observation-example.md) for what you can conclude.
 
+[Install from source](#install-on-linux) · [Use the panel](#inspect-playback-in-the-panel) ·
+[Use your agent](#investigate-with-your-agent) · [Code map](#code-map) ·
+[Release preparation](CONTRIBUTING.md#release-preparation)
+
 ## Install on Linux
 
 This builds the desktop app and diagnostic CLI for your account. You
@@ -219,11 +223,23 @@ You can also [run the CLI yourself](docs/diagnosis.md#run-from-a-terminal)
 or [inspect an existing capture offline](docs/diagnosis.md#verify-a-claim-offline)
 without an agent or the panel.
 
+## Code map
+
+Each window runs a Rust backend and a separate Python GTK frontend.
+They exchange [JSON Lines over pipes](docs/architecture.md#panel-data-flow).
+Change the interface in [`panel/frontend/`](panel/frontend), then relaunch
+the [development build](#run-from-a-development-checkout). Python and CSS
+edits do not require a Rust rebuild.
+
+For a change, start with [AGENTS.md](AGENTS.md) and the
+[contributor guide](CONTRIBUTING.md#check-a-change).
+
 | Package | Use it to |
 | --- | --- |
 | [`audio-engine`](audio-engine/src/lib.rs) | Track openings, direct links, node states, ordered measurements and inventory loss without I/O or product dependencies. |
 | [`audio-pipewire`](audio-pipewire/src/lib.rs) | Supply playback events from a connected PipeWire socket without loading Volume Scout. |
-| [`volume-scout-panel`](panel/src/main.rs) | Compare current playbacks, inspect changes and saved settings, and save favorites. |
+| [`volume-scout-panel`](panel/src/main.rs) | Launch the frontend, observe playback, prepare views and validate actions such as saving a favorite. |
+| [`volume-scout-panel-contract`](panel-contract/src/lib.rs) | Define the Rust messages exchanged with the [Python frontend](panel/frontend/wire.py). |
 | [`volume-scout-diagnose`](cli/src/main.rs) | Capture a bounded observation on request or inspect its readings offline. |
 | [`volume-scout-core`](core/src/lib.rs) | Recognize applications, group identities and track playbacks and favorites in memory. |
 | [`volume-scout-config`](config/src/lib.rs) | Load, validate and explicitly save [TOML preferences](docs/configuration.md). |
